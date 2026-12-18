@@ -63,11 +63,20 @@ public final class SymbolReadingHelper {
         if (context != null) {
             try {
                 SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+                if (VoiceSettings.isEnabled(context)) {
+                    // Each voice reads symbols at its own level.
+                    primary = levelOf(VoiceSettings.getString(context, VoiceSettings.idOf(context,
+                            VoiceSelectorHelper.resolveVoice(context, null)), VoiceSettings.PUNCTUATION));
+                    secondary = levelOf(VoiceSettings.getString(context, VoiceSettings.idOf(context,
+                            VoiceSelectorHelper.resolveSecondaryVoice(context)), VoiceSettings.PUNCTUATION));
+                    return apply(text, primary, secondary);
+                }
                 primary = levelOf(prefs.getString(PREF_LEVEL, DEFAULT_LEVEL));
                 // As on the settings screens: separate only when a secondary voice is installed.
                 boolean separate = prefs.getBoolean("use_bilingual", true)
                         && prefs.getBoolean("separate_secondary_settings", false)
-                        && !VoiceCatalog.getInstalledSecondaryVoices(context).isEmpty();
+                        && !VoiceCatalog.getInstalledSecondaryVoices(context).isEmpty()
+                        && !VoiceCatalog.isBilingualPrimary(context);
                 secondary = separate ? levelOf(prefs.getString(PREF_SECONDARY_LEVEL, DEFAULT_LEVEL)) : primary;
             } catch (Throwable ignored) {
             }
@@ -91,7 +100,9 @@ public final class SymbolReadingHelper {
      */
     public static String apply(String text, int primaryLevel, int secondaryLevel) {
         int highest = Math.max(primaryLevel, secondaryLevel);
-        if (text == null || text.isEmpty() || !containsHandled(text, highest)) {
+        int lowest = Math.min(primaryLevel, secondaryLevel);
+        if (text == null || text.isEmpty() || !containsHandled(text, highest, lowest)
+                || lowest == LEVEL_NONE && isLoneMark(text)) {
             return text;
         }
         Levels levels = new Levels(primaryLevel, secondaryLevel);
@@ -136,15 +147,24 @@ public final class SymbolReadingHelper {
         return -1;
     }
 
-    private static boolean containsHandled(String text, int highestLevel) {
+    private static boolean containsHandled(String text, int highestLevel, int lowestLevel) {
         for (int i = 0; i < text.length(); i++) {
             int needed = levelNeeded(text.charAt(i));
-            // At "none" the symbols are still looked at: they are removed.
-            if (needed == LEVEL_SOME || needed > 0 && needed <= highestLevel) {
+            if (needed < 0) {
+                continue;
+            }
+            // At "none" every mark is looked at: it is removed, so that nothing is read or paused.
+            if (lowestLevel == LEVEL_NONE || needed == LEVEL_SOME || needed > 0 && needed <= highestLevel) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** A lone mark (a key pressed on the keyboard) is named by the engine, whatever the level. */
+    private static boolean isLoneMark(String text) {
+        String t = text.trim();
+        return t.length() == 1 && levelNeeded(t.charAt(0)) >= 0;
     }
 
     /** Reads text[start, end); the characters around it decide spacing and language at its edges. */
@@ -206,6 +226,13 @@ public final class SymbolReadingHelper {
                     runEnd++;
                 }
             }
+            if (c == '.' && runEnd == i + 1 && isArabicAbbreviationDot(segment, i)) {
+                // "أ." "د." "ج.ب" "م.ب" "ل.س": the dot marks an abbreviation, not the end of a sentence. It is
+                // left as it is at every level, for the rules that read the abbreviation.
+                out.append(c);
+                i++;
+                continue;
+            }
             String original = segment.substring(i, runEnd);
             char before = i > 0 ? segment.charAt(i - 1) : prevChar;
             char after = runEnd < segment.length() ? segment.charAt(runEnd) : nextChar;
@@ -215,13 +242,34 @@ public final class SymbolReadingHelper {
         return out.substring(1);
     }
 
+    /**
+     * A dot right after a one-letter Arabic word ("أ." "د." the "ج" of "ج.ب", "هـ."): the letter stands
+     * alone (nothing Arabic before it), so the dot shortens a word. A word of two letters or more is
+     * never taken for an abbreviation.
+     */
+    static boolean isArabicAbbreviationDot(String segment, int dot) {
+        int letter = dot - 1;
+        // marks or the tatweel of "هـ" between the letter and the dot
+        while (letter >= 0 && isArabicMark(segment.charAt(letter))) {
+            letter--;
+        }
+        if (letter < 0 || !isArabicLetter(segment.charAt(letter))) {
+            return false;
+        }
+        // nothing of an Arabic word just before the letter
+        return letter == 0 || !isArabicLetter(segment.charAt(letter - 1)) && !isArabicMark(segment.charAt(letter - 1));
+    }
+
+    private static boolean isArabicLetter(char c) {
+        return c >= '\u0621' && c <= '\u064A' && c != '\u0640' || c == '\u0671';
+    }
+
+    private static boolean isArabicMark(char c) {
+        return c >= '\u064B' && c <= '\u0652' || c == '\u0670' || c == '\u0640';
+    }
+
     private static void readSymbol(StringBuilder out, char c, String original, int runLength, char before, char after,
                                    String segment, int index, int needed, Levels levels) {
-        if (isNumberPart(c, segment, index, before, after) || isWordInternal(c, before, after)
-                || isUnitRate(c, segment, index)) {
-            out.append(original);                                // read with the number or the word
-            return;
-        }
         boolean alone = Character.isWhitespace(before) && Character.isWhitespace(after);
         Script script;
         if (alone) {
@@ -237,14 +285,23 @@ public final class SymbolReadingHelper {
         }
         int level = levels.forScript(script);
 
-        if (level == LEVEL_NONE && needed == LEVEL_SOME) {
-            // Removed so that the engine does not read it either.
+        if (level == LEVEL_NONE) {
+            // Nothing is read and nothing is paused; only what belongs to a number or a rate stays.
+            if (isNumberPart(c, segment, index, before, after) || isUnitRate(c, segment, index)) {
+                out.append(original);
+                return;
+            }
             boolean spaceBefore = Character.isWhitespace(out.charAt(out.length() - 1));
             if (spaceBefore && Character.isWhitespace(after) && out.length() > 1) {
                 out.setLength(out.length() - 1);                 // "a + b" → "a b"
             } else if (!spaceBefore && !Character.isWhitespace(after)) {
                 out.append(' ');                                 // "x+y" → "x y"
             }
+            return;
+        }
+        if (isNumberPart(c, segment, index, before, after) || isWordInternal(c, before, after)
+                || isUnitRate(c, segment, index)) {
+            out.append(original);                                // read with the number or the word
             return;
         }
         if (level < needed || !alone && needed == LEVEL_SOME && script == Script.OTHER
@@ -303,6 +360,7 @@ public final class SymbolReadingHelper {
 
     private static final Pattern LATIN_UNIT_BEFORE_RATE = Pattern.compile(
             "[0-9][ \\u00A0]?(?:[kKMG]B|[KMG]b|kb|[kKMG]bit|[KMG]o|m)$");
+    private static final Pattern ARABIC_UNIT_BEFORE_HOUR = Pattern.compile("[0-9\\u0660-\\u0669\\u06F0-\\u06F9][ \\u00A0]?كم$");
     private static final Pattern LATIN_UNIT_BEFORE_HOUR = Pattern.compile("[0-9][ \\u00A0]?km$");
 
     /**
@@ -314,7 +372,7 @@ public final class SymbolReadingHelper {
             return false;
         }
         char next = segment.charAt(index + 1);
-        if (next != 'ث' && next != 's' && next != 'h') {
+        if (next != 'ث' && next != 'س' && next != 's' && next != 'h') {
             return false;
         }
         if (index + 2 < segment.length() && Character.isLetterOrDigit(segment.charAt(index + 2))) {
@@ -323,6 +381,9 @@ public final class SymbolReadingHelper {
         String before = segment.substring(Math.max(0, index - 8), index);
         if (next == 'ث') {
             return UNIT_BEFORE_RATE.matcher(before).find();
+        }
+        if (next == 'س') {
+            return ARABIC_UNIT_BEFORE_HOUR.matcher(before).find();      // 80 كم/س
         }
         return (next == 's' ? LATIN_UNIT_BEFORE_RATE : LATIN_UNIT_BEFORE_HOUR).matcher(before).find();
     }
@@ -362,6 +423,9 @@ public final class SymbolReadingHelper {
     private enum Script { ARABIC, LATIN, CYRILLIC, OTHER }
 
     private static Script scriptOf(String word) {
+        if (android.os.Build.VERSION.SDK_INT < 24) {
+            return scriptByBlock(word);                 // Character.UnicodeScript needs Android 7
+        }
         for (int i = 0; i < word.length(); i++) {
             Character.UnicodeScript script = Character.UnicodeScript.of(word.codePointAt(i));
             if (script == Character.UnicodeScript.ARABIC) {
@@ -374,6 +438,31 @@ public final class SymbolReadingHelper {
                 return Script.CYRILLIC;
             }
             if (Character.isLetter(word.codePointAt(i))) {
+                return Script.OTHER;
+            }
+        }
+        return Script.OTHER;
+    }
+
+    private static Script scriptByBlock(String word) {
+        for (int i = 0; i < word.length(); i++) {
+            int cp = word.codePointAt(i);
+            Character.UnicodeBlock block = Character.UnicodeBlock.of(cp);
+            if (block == Character.UnicodeBlock.ARABIC || block == Character.UnicodeBlock.ARABIC_SUPPLEMENT
+                    || block == Character.UnicodeBlock.ARABIC_PRESENTATION_FORMS_A
+                    || block == Character.UnicodeBlock.ARABIC_PRESENTATION_FORMS_B) {
+                return Script.ARABIC;
+            }
+            if (Character.isLetter(cp) && (block == Character.UnicodeBlock.BASIC_LATIN
+                    || block == Character.UnicodeBlock.LATIN_1_SUPPLEMENT || block == Character.UnicodeBlock.LATIN_EXTENDED_A
+                    || block == Character.UnicodeBlock.LATIN_EXTENDED_B
+                    || block == Character.UnicodeBlock.LATIN_EXTENDED_ADDITIONAL)) {
+                return Script.LATIN;
+            }
+            if (block == Character.UnicodeBlock.CYRILLIC || block == Character.UnicodeBlock.CYRILLIC_SUPPLEMENTARY) {
+                return Script.CYRILLIC;
+            }
+            if (Character.isLetter(cp)) {
                 return Script.OTHER;
             }
         }

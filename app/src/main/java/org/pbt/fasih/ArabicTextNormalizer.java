@@ -369,7 +369,9 @@ public final class ArabicTextNormalizer {
                     return singleName;
                 }
             }
-            text = ArNorm.normalize(ArNorm.foldDigits(text));
+            // numbers, dates, times, money, units, codes and abbreviations as Fasih 2.1 reads them
+            // (after the app's own clean-up of running text)
+            text = AddonNumbers.normalize(ArabicSymbolHelper.preprocessContinuous(AddonNumbers.preMath(text)));
         } catch (Exception ignored) {
             // keep the tatweel-free text
         }

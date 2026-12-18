@@ -69,18 +69,34 @@
                 app:cardElevation="1dp"
                 app:strokeColor="@color/outline"
                 app:strokeWidth="1dp">
-                <org.pbt.fasih.LabeledSeekBar
-                    android:id="@+id/seek_speed"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:contentDescription="@string/speed_label"
-                    android:max="350"
-                    android:paddingBottom="16dp"
-                    android:paddingLeft="20dp"
-                    android:paddingRight="20dp"
-                    android:paddingTop="16dp"
-                    android:progress="50"
-                    android:text="@string/speed_label" />
+                    android:orientation="vertical">
+                    <org.pbt.fasih.LabeledSeekBar
+                        android:id="@+id/seek_speed"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:contentDescription="@string/speed_label"
+                        android:max="350"
+                        android:paddingBottom="16dp"
+                        android:paddingLeft="20dp"
+                        android:paddingRight="20dp"
+                        android:paddingTop="16dp"
+                        android:progress="50"
+                        android:text="@string/speed_label" />
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switch_rate_boost"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingBottom="16dp"
+                        android:paddingLeft="20dp"
+                        android:paddingRight="20dp"
+                        android:paddingTop="4dp"
+                        android:text="@string/rate_boost_title"
+                        android:textColor="@color/on_surface"
+                        android:textSize="16sp" />
+                </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/card_seek_pitch"
@@ -154,6 +170,7 @@
                         android:progress="0"
                         android:text="@string/high_pass_title" />
                     <TextView
+                        android:id="@+id/tv_high_pass_desc"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:lineSpacingExtra="3dp"
@@ -269,6 +286,15 @@
                     android:textSize="16sp"
                     android:textStyle="bold" />
             </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_listen_sample"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
+                android:text="@string/voice_action_listen_sample"
+                android:textSize="16sp"
+                android:visibility="gone"
+                style="@style/Widget.Material3.Button.TonalButton" />
         </LinearLayout>
     </ScrollView>
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

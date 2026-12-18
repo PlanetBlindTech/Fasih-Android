@@ -26,7 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 
 public final class CheckTTSData extends Activity {
-    private static final String TAG = "RHVoiceCheckDataActivity";
+    private static final String TAG = "RHVoiceCheckData";
 
     @Override
     protected void onCreate(Bundle state) {

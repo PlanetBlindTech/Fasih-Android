@@ -2,15 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- onnxruntime-android declares minSdk 24. Fasih keeps minSdk 21 as in
-         every previous release; ArabicDiacritizer catches any load failure, so
-         on Android 5/6 the diacritizer is simply unavailable. -->
-    <uses-sdk tools:overrideLibrary="ai.onnxruntime" />
-
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -62,7 +56,8 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="@string/app_name">
+            android:label="@string/app_name"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -88,6 +83,32 @@
             android:theme="@style/Theme.RHVoice" />
 
         <activity
+            android:name=".ConvertAudioActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/convert_title"
+            android:theme="@style/Theme.RHVoice"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".ConvertResultActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/convert_finished"
+            android:parentActivityName=".ConvertAudioActivity"
+            android:theme="@style/Theme.RHVoice" />
+        <activity
+            android:name=".VoiceNetworksActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/voice_networks_title"
+            android:theme="@style/Theme.RHVoice" />
+        <activity
+            android:name=".BackupRestoreActivity"
+            android:exported="false"
+            android:label="@string/backup_restore_title"
+            android:theme="@style/Theme.RHVoice" />
+
+        <activity
             android:name=".AdvancedSettingsActivity"
             android:exported="false"
             android:label="@string/advanced_settings_title"
@@ -99,16 +120,37 @@
             android:label="@string/secondary_voice_settings"
             android:theme="@style/Theme.RHVoice" />
 
-        <activity
-            android:name=".VoiceCustomizationActivity"
-            android:exported="false"
-            android:label="@string/voice_customization_settings"
-            android:theme="@style/Theme.RHVoice" />
 
         <activity
             android:name=".PreprocessingSettingsActivity"
             android:exported="false"
             android:label="@string/preprocessing_settings"
+            android:theme="@style/Theme.RHVoice" />
+
+        <activity
+            android:name=".VoicesSettingsActivity"
+            android:exported="false"
+            android:label="@string/voices_settings"
+            android:theme="@style/Theme.RHVoice" />
+
+        <activity
+            android:name=".VoiceOwnSettingsActivity"
+            android:exported="false"
+            android:label="@string/voices_settings"
+            android:theme="@style/Theme.RHVoice" />
+
+        <activity
+            android:name=".DiacritizeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/diacritize_tool_title"
+            android:theme="@style/Theme.RHVoice"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".PronunciationRulesActivity"
+            android:exported="false"
+            android:label="@string/pronunciation_rules"
             android:theme="@style/Theme.RHVoice" />
 
         <activity
@@ -125,6 +167,50 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/json" android:scheme="file" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".DiacritizeResultActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/diacritize_done_text"
+            android:theme="@style/Theme.RHVoice" />
+
+        <activity
+            android:name=".DefaultDictionaryActivity"
+            android:exported="false"
+            android:label="@string/dict_default_title"
+            android:theme="@style/Theme.RHVoice" />
+
+        <activity
+            android:name=".VoicePackImportActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/voice_import_app_label"
+            android:theme="@style/Theme.RHVoice.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/zip" android:scheme="content" />
+                <data android:mimeType="application/x-zip-compressed" android:scheme="content" />
+                <data android:mimeType="application/zip" android:scheme="file" />
+                <data android:mimeType="application/x-zip-compressed" android:scheme="file" />
+            </intent-filter>
+            <!-- NVDA add-ons (.nvda-addon): a file manager knows no type for them, only their name. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/vnd.nvda.addon" />
+                <data android:pathPattern=".*\\.nvda-addon" />
+                <data android:pathPattern=".*\\..*\\.nvda-addon" />
+                <data android:pathPattern=".*\\..*\\..*\\.nvda-addon" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.nvda-addon" />
             </intent-filter>
         </activity>
 
@@ -154,6 +240,12 @@
             android:theme="@style/Theme.RHVoice" />
 
         <activity
+            android:name=".VoicePackageActivity"
+            android:exported="false"
+            android:label=""
+            android:theme="@style/Theme.RHVoice" />
+
+        <activity
             android:name=".VoiceDownloadActivity"
             android:enableOnBackInvokedCallback="false"
             android:exported="false"
@@ -178,6 +270,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <service
+            android:name=".BackgroundJobService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <service
             android:name=".ImportConfigService"

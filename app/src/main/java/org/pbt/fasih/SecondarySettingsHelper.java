@@ -37,6 +37,7 @@ public final class SecondarySettingsHelper {
         SettingsBinder.bindSlider(activity, R.id.seek_high_pass, prefs, "sec_high_pass_filter", 0, null, 0, changed);
         SettingsBinder.bindSwitch(activity, R.id.switch_use_48khz, prefs, "sec_use_48khz", false, changed);
         SettingsBinder.bindSwitch(activity, R.id.switch_boost_volume, prefs, "sec_boost_volume", false, changed);
+        SettingsBinder.bindSwitch(activity, R.id.switch_rate_boost, prefs, "sec_rate_boost", false, changed);
         SettingsBinder.bindScreenReaderControl(activity, R.id.switch_sec_allow_screen_reader_rate_pitch, prefs,
                 "sec_allow_screen_reader_rate_pitch", changed);
         FasihQualityHelper.setupSecondarySettingsCard(activity);

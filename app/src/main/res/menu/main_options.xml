@@ -21,6 +21,18 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/action_diacritize_text"
+        android:contentDescription="@string/diacritize_tool_title"
+        android:title="@string/diacritize_tool_title"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_convert_audio"
+        android:contentDescription="@string/convert_title"
+        android:title="@string/convert_title"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_check_updates"
         android:contentDescription="@string/action_check_updates"
         android:title="@string/action_check_updates"

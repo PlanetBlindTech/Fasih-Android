@@ -50,10 +50,6 @@ public final class EmojiPipelineHelper {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Code point classes
-    // ---------------------------------------------------------------------
-
     public static boolean isEmojiBaseCodePoint(int cp) {
         if (cp >= 0x1F000 && cp <= 0x1F9FF) {   // pictographs, emoticons, transport, ...
             return true;
@@ -111,10 +107,6 @@ public final class EmojiPipelineHelper {
     private static boolean isTagChar(int cp) {
         return cp >= 0xE0020 && cp <= 0xE007F;
     }
-
-    // ---------------------------------------------------------------------
-    // Finding emoji
-    // ---------------------------------------------------------------------
 
     /**
      * Keycaps (1️⃣, #⃣) and the text-default symbols © ® ↔ ↩ ↪ written with
@@ -272,10 +264,6 @@ public final class EmojiPipelineHelper {
         return false;
     }
 
-    // ---------------------------------------------------------------------
-    // Punctuation-only checks
-    // ---------------------------------------------------------------------
-
     /** True when the text has no letter, digit, emoji or protected placeholder. */
     private static boolean hasNothingSpeakable(String text) {
         int len = text.length();
@@ -349,9 +337,7 @@ public final class EmojiPipelineHelper {
         return true;
     }
 
-    // ---------------------------------------------------------------------
     // Replacing emoji with names
-    // ---------------------------------------------------------------------
 
     /** Spoken name of an emoji or symbol, trying again without variation selectors. */
     public static String getEmojiOrSymbolName(String text) {
@@ -526,9 +512,7 @@ public final class EmojiPipelineHelper {
         return sb.toString();
     }
 
-    // ---------------------------------------------------------------------
     // Voice routing for emoji
-    // ---------------------------------------------------------------------
 
     /** True when emoji are read and a specific voice is chosen for them. */
     public static boolean hasCustomEmojiVoice(Context context) {
@@ -581,29 +565,13 @@ public final class EmojiPipelineHelper {
         return voice != null && !voice.isEmpty() && !BilingualHelper.isArabicVoice(context, voice);
     }
 
-    // ---------------------------------------------------------------------
-    // Diacritizing emoji names
-    // ---------------------------------------------------------------------
-
     /** Normalizes, diacritizes and applies pausal endings to Arabic text. */
     public static String diacritizeArabicText(RHVoiceService service, String text,
                                               boolean diacritize, boolean pausalEnding) {
         if (text == null || text.trim().isEmpty()) {
             return text;
         }
-        String normalized = ArabicTextNormalizer.normalize(text, false);
-        if (ArabicTextNormalizer.isPreDiacritizedSpelling(normalized)) {
-            return FasihPrepHelper.markWasl(formatFlagMicroBreak(normalized));
-        }
-        String result = normalized;
-        if (diacritize && service != null) {
-            result = service.diacritizeArabicChunk(normalized);
-        }
-        result = FasihPrepHelper.tanweenPost(result);
-        if (pausalEnding && !PausePunctuationHelper.isSuppressSukunActive()) {
-            result = FasihPrepHelper.tanweenPost(FasihPrepHelper.pausalEnding(result));
-        }
-        return FasihPrepHelper.markWasl(formatFlagMicroBreak(result));
+        return FasihPrepHelper.arabicCore(service, formatFlagMicroBreak(text), diacritize, pausalEnding, true);
     }
 
     /** Diacritizes the name of a single symbol unless it already has diacritics. */
@@ -678,7 +646,7 @@ public final class EmojiPipelineHelper {
             try {
                 SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
                 diacritize = prefs.getBoolean("diacritize_arabic", true);
-                pausalEnding = prefs.getBoolean("pause_sukoon", true);
+                pausalEnding = PronunciationRules.on(PronunciationRules.PAUSE_SUKOON);
             } catch (Throwable ignored) {
             }
         }

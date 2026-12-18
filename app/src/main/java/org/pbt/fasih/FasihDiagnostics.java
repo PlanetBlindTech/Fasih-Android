@@ -16,8 +16,6 @@ public final class FasihDiagnostics {
     private FasihDiagnostics() {
     }
 
-    // ------------------------------------------------------- crash reporting
-
     public static String appVersionLabel(Context context) {
         Context ctx = context != null ? context : FasihCache.app();
         try {

@@ -9,7 +9,11 @@ import android.widget.CompoundButton;
 import android.widget.Spinner;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
-/** Binds the "text preprocessing settings" screen: diacritization, its model, pause sukoon, phone numbers. */
+/**
+ * Binds the "text preprocessing and diacritization settings" screen: diacritization and its model,
+ * the punctuation level, emojis, the voices for numbers and emojis, and "use custom pronunciation
+ * rules" with the entry to those rules.
+ */
 public final class PreprocessingSettingsHelper {
 
     private PreprocessingSettingsHelper() {
@@ -44,40 +48,56 @@ public final class PreprocessingSettingsHelper {
             });
         }
 
-        Spinner modelSpinner = activity.findViewById(R.id.spinner_diacritizer_model);
-        if (modelSpinner != null) {
-            DiacritizerModelHelper.setupModelSpinner(activity, modelSpinner, R.string.diacritizer_model_rawi, R.string.diacritizer_model_barq);
-        }
+        DiacritizerModelHelper.setupModelButton(activity, R.string.diacritizer_model_rawi_barq,
+                R.string.diacritizer_model_rawi, R.string.diacritizer_model_barq);
 
-        CompoundButton pauseSukoon = activity.findViewById(R.id.switch_pause_sukoon);
-        if (pauseSukoon != null) {
-            pauseSukoon.setChecked(prefs.getBoolean("pause_sukoon", true));
-            pauseSukoon.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-                @Override
-                public void onCheckedChanged(CompoundButton button, boolean checked) {
-                    prefs.edit().putBoolean("pause_sukoon", checked).apply();
-                    notifyChange(activity);
-                }
+        CompoundButton shortBarq = activity.findViewById(R.id.switch_short_text_barq);
+        if (shortBarq != null) {
+            shortBarq.setChecked(DiacritizerModelHelper.isShortTextBarqOn(activity));
+            // the explanation is read with the switch, not as a separate item
+            shortBarq.setContentDescription(activity.getString(R.string.short_text_barq_title) + ". "
+                    + activity.getString(R.string.short_text_barq_summary));
+            shortBarq.setOnCheckedChangeListener((button, checked) -> {
+                prefs.edit().putBoolean(DiacritizerModelHelper.PREF_SHORT_TEXT_BARQ, checked).apply();
+                notifyChange(activity);
             });
         }
 
-        setupPhoneNumberCard(activity, prefs);
+        Runnable changed = () -> notifyChange(activity);
+        // the general level; each voice keeps its own while "independent settings for each voice" is on
+        PunctuationLevelSetting.bind(activity, SymbolReadingHelper.PREF_LEVEL, changed);
+        SettingsBinder.bindSwitch(activity, R.id.switch_read_emojis, prefs, DictionaryManager.PREF_READ_EMOJIS, true,
+                () -> {
+                    VoiceCustomizationHelper.updateVoiceCards(activity);
+                    notifyChange(activity);
+                });
+        VoiceCustomizationHelper.setupVoiceCards(activity);
+
+        CompoundButton custom = activity.findViewById(R.id.switch_custom_rules);
+        if (custom != null) {
+            custom.setChecked(PronunciationRules.isCustom(prefs));
+            // the explanation is read with the switch, not as a separate item
+            custom.setContentDescription(activity.getString(R.string.custom_rules_title) + ". "
+                    + activity.getString(R.string.custom_rules_summary));
+            custom.setOnCheckedChangeListener((button, checked) -> {
+                prefs.edit().putBoolean(PronunciationRules.PREF_CUSTOM, checked).commit();
+                PronunciationRules.reload(activity);
+                updateUi(activity);
+                notifyChange(activity);
+            });
+        }
+        View rules = activity.findViewById(R.id.btn_pronunciation_rules);
+        if (rules != null) {
+            rules.setOnClickListener(v -> activity.startActivity(new Intent(activity, PronunciationRulesActivity.class)));
+        }
         updateUi(activity);
     }
 
-    private static void setupPhoneNumberCard(final Activity activity, final SharedPreferences prefs) {
-        String[] labels = {
-                activity.getString(R.string.phone_numbers_digits),
-                activity.getString(R.string.phone_numbers_pairs),
-                activity.getString(R.string.phone_numbers_groups),
-                activity.getString(R.string.phone_numbers_plain)
-        };
-        ChoiceCard.bind(activity, R.id.card_phone_numbers, R.id.tv_phone_numbers_label,
-                R.string.phone_numbers_title, PhoneNumberHelper.PREF_STYLE, PhoneNumberHelper.STYLES, labels,
-                PhoneNumberHelper.STYLE_DIGITS, () -> notifyChange(activity));
-    }
-
-    /** The model and pause-sukoon cards are shown only while diacritization is on. */
+    /**
+     * The model card only while diacritization is on, the punctuation level only while the voices
+     * do not each have their own, the emoji voice only while emojis are read, and the entry to the
+     * rules only while the custom rules are used.
+     */
     public static void updateUi(Activity activity) {
         if (activity == null) {
             return;
@@ -88,9 +108,25 @@ public final class PreprocessingSettingsHelper {
         if (modelCard != null) {
             modelCard.setVisibility(visibility);
         }
-        View sukoonCard = activity.findViewById(R.id.card_pause_sukoon);
-        if (sukoonCard != null) {
-            sukoonCard.setVisibility(visibility);
+        // short texts by Barq: offered only when Rawi or Rawi + Barq is chosen (with Barq it changes nothing)
+        int shortVisibility = DiacritizerModelHelper.isBarqSelected(activity) ? View.GONE : View.VISIBLE;
+        View shortSwitch = activity.findViewById(R.id.switch_short_text_barq);
+        if (shortSwitch != null) {
+            shortSwitch.setVisibility(shortVisibility);
+        }
+        View shortSummary = activity.findViewById(R.id.tv_short_text_barq_summary);
+        if (shortSummary != null) {
+            shortSummary.setVisibility(shortVisibility);
+        }
+        View punctuation = activity.findViewById(R.id.card_punctuation_level);
+        if (punctuation != null) {
+            punctuation.setVisibility(VoiceSettings.isEnabled(activity) ? View.GONE : View.VISIBLE);
+        }
+        VoiceCustomizationHelper.updateVoiceCards(activity);
+        View rules = activity.findViewById(R.id.btn_pronunciation_rules);
+        if (rules != null) {
+            rules.setVisibility(PronunciationRules.isCustom(PreferenceManager.getDefaultSharedPreferences(activity))
+                    ? View.VISIBLE : View.GONE);
         }
     }
 }

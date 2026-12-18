@@ -1,3 +1,9 @@
+buildscript {
+    dependencies {
+        classpath files('libs/xz-1.10.jar')
+    }
+}
+
 plugins {
     id 'com.android.application'
 }
@@ -21,8 +27,8 @@ android {
         applicationId 'org.pbt.fasih'
         minSdk rootProject.ext.fasihMinSdk
         targetSdk rootProject.ext.fasihTargetSdk
-        versionCode 1
-        versionName '1.0'
+        versionCode 47
+        versionName '1.1'
         multiDexEnabled true
         ndk {
             abiFilters 'armeabi-v7a', 'arm64-v8a'
@@ -37,6 +43,23 @@ android {
 
     buildFeatures {
         buildConfig true
+    }
+
+    // Where updates come from (StoreUpdates in src/github): the APK in the repository's releases,
+    // which the app downloads and installs.
+    flavorDimensions 'store'
+    productFlavors {
+        github {
+            dimension 'store'
+            isDefault true
+        }
+    }
+
+    bundle {
+        language {
+            // The interface language is chosen inside the app, so every translation must be installed.
+            enableSplit = false
+        }
     }
 
     signingConfigs {
@@ -72,6 +95,16 @@ android {
         }
     }
 
+    androidResources {
+        // Already compressed: stored as they are, so reading them does not inflate twice, and the voice samples
+        // (mp3) can be played straight from the APK.
+        noCompress += ['xz', 'mp3']
+        // Only the app's own interface languages: the libraries' translations into other languages are never
+        // shown and only made resources.arsc (stored uncompressed) larger.
+        localeFilters += ['en', 'ar', 'be', 'cs', 'eo', 'es', 'fr', 'hr', 'ka', 'ky', 'lb', 'mk', 'ne', 'pl',
+                          'pt-rBR', 'ro', 'ru', 'sk', 'sq', 'sr', 'tk', 'tn', 'tt', 'uk', 'uz', 'vi']
+    }
+
     lint {
         abortOnError false
         checkReleaseBuilds false
@@ -101,18 +134,106 @@ dependencies {
     implementation 'com.google.android.exoplayer:exoplayer-core:2.18.7'
     implementation 'com.google.android.exoplayer:exoplayer-ui:2.18.7'
 
-    // ONNX Runtime 1.27.1 built for Fasih with only the operators of the Rawi model and without
-    // KleidiAI (see the ort-build workflow); its native libraries are in src/main/jniLibs.
-    implementation files('libs/onnxruntime-1.27.1.jar')
-
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.3'
+
+    // Reads the data files that the build stores xz-compressed (see xzAssets below).
+    implementation files('libs/xz-1.10.jar')
+
+    // Cadence Pulse 7.2 by GFF: its Java interface; the native library (libcadence_pulse.so) is in jniLibs.
+    implementation files('libs/cadence-pulse-7.2.0.jar')
+
 }
 
 // Development helper: copies the runtime dependency jars to build/deps so the
 // JVM differential tests can load the app classes outside Android.
 tasks.register('copyRuntimeJars', Copy) {
-    from(configurations.releaseRuntimeClasspath.incoming.artifactView {
+    from(configurations.githubReleaseRuntimeClasspath.incoming.artifactView {
         attributes { attribute(Attribute.of('artifactType', String), 'android-classes-jar') }
     }.files)
     into layout.buildDirectory.dir('deps')
+}
+
+// The largest bundled data files are stored xz-compressed in the APK; AssetExtractor writes them
+// out under their own name on first start. Only files that gain more than 20 KB over the APK's
+// own compression are listed. The dictionary is capped at 8 MiB so decoding needs little memory.
+// The output is the same on every build.
+def xzAssets = [
+        'data/languages/English/cmulex.fst',
+        'data/languages/English/cmulex.lts',
+        'data/voices/Arabic/Zayd/24000/voice.data',
+        'data/voices/English/BDL/24000/voice.data',
+]
+
+def xzCompress = { File src, File dest ->
+    def options = new org.tukaani.xz.LZMA2Options(9)
+    int dict = 1 << 16
+    while (dict < src.length() && dict < (8 << 20)) {
+        dict <<= 1
+    }
+    options.setDictSize(dict)
+    options.setNiceLen(org.tukaani.xz.LZMA2Options.NICE_LEN_MAX)
+    options.setDepthLimit(512)
+    dest.withOutputStream { out ->
+        def xz = new org.tukaani.xz.XZOutputStream(new BufferedOutputStream(out, 1 << 16), options,
+                org.tukaani.xz.XZ.CHECK_CRC64)
+        src.withInputStream { xz << it }
+        xz.close()
+    }
+}
+
+tasks.matching { it.name ==~ /merge\w+Assets/ && it.hasProperty('outputDir') }.configureEach { task ->
+    task.doLast {
+        File out = task.outputDir.get().asFile
+        xzAssets.each { rel ->
+            File src = new File(out, rel)
+            if (src.isFile()) {
+                File dest = new File(out, rel + '.xz')
+                xzCompress(src, dest)
+                if (!src.delete()) {
+                    throw new GradleException("Cannot remove ${src} after compressing it")
+                }
+            }
+        }
+    }
+}
+
+// Release APKs are recompressed with Zopfli (zipalign -z): the same zip format and the same
+// content, about 1 MB smaller. The APK is then signed again with the release key and the same
+// schemes as the build (v1 + v2).
+def buildToolsDir = {
+    File dir = new File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}")
+    if (!new File(dir, 'zipalign').exists()) {
+        dir = new File(android.sdkDirectory, 'build-tools').listFiles()
+                .findAll { new File(it, 'zipalign').exists() && new File(it, 'apksigner').exists() }
+                .max { a, b -> a.name <=> b.name }
+    }
+    return dir
+}
+
+tasks.matching { it.name ==~ /package\w+Release/ && it.hasProperty('outputDirectory') }.configureEach { task ->
+    task.doLast {
+        if (!keystoreProps['storeFile']) {
+            return
+        }
+        File tools = buildToolsDir()
+        task.outputDirectory.get().asFile.listFiles().findAll { it.name.endsWith('.apk') }.each { File apk ->
+            File tmp = new File(apk.parentFile, apk.name + '.zopfli')
+            providers.exec {
+                commandLine new File(tools, 'zipalign').path, '-f', '-z', '-P', '16', '4', apk.path, tmp.path
+            }.result.get().assertNormalExitValue()
+            providers.exec {
+                commandLine new File(tools, 'apksigner').path, 'sign',
+                        '--ks', file(keystoreProps['storeFile']).path,
+                        '--ks-pass', "pass:${keystoreProps['storePassword']}",
+                        '--ks-key-alias', keystoreProps['keyAlias'],
+                        '--key-pass', "pass:${keystoreProps['keyPassword']}",
+                        '--v1-signing-enabled', 'true', '--v2-signing-enabled', 'true',
+                        '--v3-signing-enabled', 'false', '--v4-signing-enabled', 'false',
+                        tmp.path
+            }.result.get().assertNormalExitValue()
+            if (!apk.delete() || !tmp.renameTo(apk)) {
+                throw new GradleException("Cannot replace ${apk}")
+            }
+        }
+    }
 }

@@ -41,11 +41,14 @@ public final class FasihQualityHelper {
     public static final boolean DEFAULT_REPAIR = false;
     public static final String EXTRA_SECONDARY_MODE = "secondary_mode";
     public static final String EXTRA_SHOW_REPAIR = "show_repair";
-    private static final String FASIH_RAW_BASE = "https://raw.githubusercontent.com/riadassoum/Fasih/main/";
+    // Fasih 2.2 exactly (its French language and Elise), not whatever the repository holds later.
+    private static final String FASIH_RAW_BASE = "https://raw.githubusercontent.com/riadassoum/Fasih/v2.2/";
     /** Size estimate used for the progress bar when the tree API gives no sizes. */
-    private static final long FALLBACK_TOTAL_BYTES = 49399411L;
+    private static final long FALLBACK_TOTAL_BYTES = 96285417L;
     public static final String FASIH_REPO_VOICE_PREFIX = "https://github.com/riadassoum/Fasih/tree/main/voices/";
-    private static final String FASIH_TREE_API = "https://api.github.com/repos/riadassoum/Fasih/git/trees/main?recursive=1";
+    /** Repository files from this size are downloaded over several connections. */
+    private static final long LARGE_REPO_FILE_BYTES = 8L * 1024L * 1024L;
+    private static final String FASIH_TREE_API = "https://api.github.com/repos/riadassoum/Fasih/git/trees/v2.2?recursive=1";
     private static final long MIN_MEANINGFUL_REPAIR_BYTES = 64;
     public static final String PREF_BREATHINESS = "fasih_breathiness";
     public static final String PREF_CLARITY = "fasih_clarity";
@@ -135,10 +138,23 @@ public final class FasihQualityHelper {
         }
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-            return prefs.getBoolean("use_bilingual", true) && prefs.getBoolean("separate_secondary_settings", false);
+            return prefs.getBoolean("use_bilingual", true) && prefs.getBoolean("separate_secondary_settings", false)
+                    && !VoiceSettings.isEnabled(context);
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /**
+     * The quality a voice folder should have: its own settings when each voice has its own,
+     * otherwise the primary or secondary state.
+     */
+    private static QualityState stateFor(Context context, File voiceDir, boolean arabic, boolean perVoice,
+                                         QualityState primary, QualityState secondary) {
+        if (perVoice && voiceDir != null) {
+            return VoiceSettings.qualityState(context, voiceDir.getName(), arabic);
+        }
+        return arabic ? primary : secondary;
     }
 
     public static QualityState readStateFromPrefs(Context context) {
@@ -324,10 +340,14 @@ public final class FasihQualityHelper {
             if (!secondaryStamp.equals(readTextSafe(getGlobalSecondaryStampFile(context)))) {
                 return true;
             }
+            boolean perVoice = VoiceSettings.isEnabled(context);
             for (File file : listAllVoiceDirs(context)) {
                 if (isCompatibleVoiceDir(file)) {
                     File parentFile = file.getParentFile();
-                    if (!(parentFile != null && isArabicLangDirName(parentFile.getName()) ? primaryStamp : secondaryStamp).equals(readTextSafe(new File(file, "variants/quality.txt")))) {
+                    boolean arabic = parentFile != null && isArabicLangDirName(parentFile.getName());
+                    String wanted = perVoice ? stateFor(context, file, arabic, true, primary, secondary).stamp()
+                            : (arabic ? primaryStamp : secondaryStamp);
+                    if (!wanted.equals(readTextSafe(new File(file, "variants/quality.txt")))) {
                         return true;
                     }
                 }
@@ -353,7 +373,8 @@ public final class FasihQualityHelper {
                     File languageDir = file.getParentFile();
                     boolean arabic = languageDir != null && isArabicLangDirName(languageDir.getName());
                     try {
-                        applyToVoice(context, file, arabic ? currentWantedState(context) : currentWantedSecondaryState(context), arabic);
+                        applyToVoice(context, file, stateFor(context, file, arabic, VoiceSettings.isEnabled(context),
+                                currentWantedState(context), currentWantedSecondaryState(context)), arabic);
                     } catch (Throwable t) {
                         Log.e(TAG, "Failed to prepare quality for " + file.getName(), t);
                     }
@@ -384,15 +405,17 @@ public final class FasihQualityHelper {
                 boolean secondaryChanged = !secondaryStamp.equals(readTextSafe(getGlobalSecondaryStampFile(context)));
                 boolean repairChanged = primary.repair != getRepairMarkerFile(context).exists();
                 boolean anyApplied = false;
+                boolean perVoice = VoiceSettings.isEnabled(context);
                 for (File voiceDir : listAllVoiceDirs(context)) {
                     if (!isCompatibleVoiceDir(voiceDir)) {
                         continue;
                     }
                     File langDir = voiceDir.getParentFile();
                     boolean arabic = langDir != null && isArabicLangDirName(langDir.getName());
-                    QualityState state = arabic ? primary : secondary;
-                    String stamp = arabic ? primaryStamp : secondaryStamp;
-                    boolean globalChanged = arabic ? primaryChanged : secondaryChanged;
+                    QualityState state = stateFor(context, voiceDir, arabic, perVoice, primary, secondary);
+                    String stamp = state.stamp();
+                    // With settings per voice, only the voice's own stamp tells whether it changed.
+                    boolean globalChanged = !perVoice && (arabic ? primaryChanged : secondaryChanged);
                     String voiceStamp = readTextSafe(new File(voiceDir, "variants/quality.txt"));
                     if (onlyIfChanged && !globalChanged && stamp.equals(voiceStamp)) {
                         continue;
@@ -642,8 +665,33 @@ public final class FasihQualityHelper {
                     return false;
                 }
                 RepoFile file = files.get(i);
-                long n = downloadRawGithubFile(FASIH_RAW_BASE + file.repoPath, new File(file.destRoot, file.relPath),
-                        buffer, cancelled, doneBytes, totalBytes, progressCallback);
+                File dest = new File(file.destRoot, file.relPath);
+                long n;
+                if (file.size >= LARGE_REPO_FILE_BYTES) {
+                    // Large files over several connections, with retries (see DownloadResilienceHelper).
+                    final long before = doneBytes;
+                    final long all = totalBytes;
+                    final int[] last = {-1};
+                    boolean ok = DownloadResilienceHelper.downloadFileWithResume(FASIH_RAW_BASE + file.repoPath, dest,
+                            null, null, file.size, false, cancelled, new VoiceManagerHelper.ProgressCallback() {
+                                @Override
+                                public void onProgress(int percent) {
+                                }
+
+                                @Override
+                                public void onBytes(long downloaded, long total) {
+                                    int pct = (int) Math.min(92L, Math.max(1L, (before + downloaded) * 92L / Math.max(1L, all)));
+                                    if (progressCallback != null && pct != last[0]) {
+                                        last[0] = pct;
+                                        progressCallback.onProgress(pct);
+                                    }
+                                }
+                            });
+                    n = ok ? dest.length() : -1L;
+                } else {
+                    n = downloadRawGithubFile(FASIH_RAW_BASE + file.repoPath, dest,
+                            buffer, cancelled, doneBytes, totalBytes, progressCallback);
+                }
                 if (n < 0) {
                     return false;
                 }

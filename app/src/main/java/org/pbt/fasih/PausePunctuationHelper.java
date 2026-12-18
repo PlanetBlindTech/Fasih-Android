@@ -40,7 +40,9 @@ public final class PausePunctuationHelper {
     /** URLs and e-mail addresses are never split. */
     private static final Pattern PAT_PROTECTED = Pattern.compile(
             "(?:https?://|ftp://|www\\.)[^\\s<>()\\[\\]{}\"«»]+"
-                    + "|[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}");
+                    // an address starts where its run of letters starts (and the run is not given back): the same
+                    // matches, but a long run of digits is no longer tried again from each of its characters
+                    + "|(?<![A-Za-z0-9._%+\\-])[A-Za-z0-9._%+\\-]++@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}");
 
     private static final Object LOCK = new Object();
     private static final Map<Object, PauseSession> SESSIONS = new WeakHashMap<>();
@@ -79,10 +81,6 @@ public final class PausePunctuationHelper {
 
     private PausePunctuationHelper() {
     }
-
-    // ---------------------------------------------------------------------
-    // Sessions
-    // ---------------------------------------------------------------------
 
     /**
      * Plans the chunks of {@code text}, registers their pauses for
@@ -183,9 +181,7 @@ public final class PausePunctuationHelper {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Pausal-ending suppression while a chunk is processed
-    // ---------------------------------------------------------------------
 
     public static void enterChunk(String chunk) {
         if (chunk == null) {
@@ -235,10 +231,6 @@ public final class PausePunctuationHelper {
         return depth != null && depth > 0;
     }
 
-    // ---------------------------------------------------------------------
-    // Planning
-    // ---------------------------------------------------------------------
-
     public static String[] splitSentencesSafely(String text) {
         if (text == null || text.isEmpty()) {
             return new String[0];
@@ -251,12 +243,121 @@ public final class PausePunctuationHelper {
         return sentences;
     }
 
+    /** A Qur'anic pause mark (ۖ ۗ ۘ ۙ ۚ ۛ ۜ) or Mushaf sign (۞ ۩) written on its own, after a space or at the start. */
+    private static final java.util.regex.Pattern QURAN_MARK = java.util.regex.Pattern.compile(
+            "(^|[ \\t\u00A0]+)([\u06D6-\u06DC\u06DE\u06E9])(?=$|[\\s\u060C,.\u061B;:!?\u061F)\\]\u00BB\uFD3E\uFD3F])",
+            java.util.regex.Pattern.MULTILINE);
+
+    /** The same marks attached to the end of a word ("رَبِّهِمْۖ"). */
+    private static final java.util.regex.Pattern QURAN_ATTACHED_MARK = java.util.regex.Pattern.compile(
+            "(?<=[\u0621-\u064A\u064B-\u0652\u0670])([\u06D6-\u06DC\u06DE\u06E9])"
+                    + "(?=$|[\\s\u060C,.\u061B;:!?\u061F)\\]\u00BB\uFD3E\uFD3F])", java.util.regex.Pattern.MULTILINE);
+
+    /**
+     * Fasih Android: Qur'anic marks written on their own follow the "Qur'anic marks" rules, all off by default
+     * (otherwise they would be named as lone characters): a pause mark is left out, or named; with
+     * "pause at the pause marks" the stop marks (ۖ ۗ ۘ ۚ ۜ) pause like a comma, ۙ (no stop) and ۛ do not; ۞ and ۩ are
+     * left out unless they are to be read. A mark attached to its word keeps the Uthmani reading (a pause at ۗ ۚ ۘ)
+     * unless "treat attached marks like separate ones" is on; a mark asked for alone (letter by letter) is still named.
+     */
+    static String quranMarks(String text) {
+        boolean any = false;
+        for (int i = 0; i < text.length() && !any; i++) {
+            char c = text.charAt(i);
+            any = c >= '\u06D6' && c <= '\u06DC' || c == '\u06DE' || c == '\u06E9';
+        }
+        if (!any) {
+            return text;
+        }
+        if (PronunciationRules.on(PronunciationRules.QURAN_ATTACHED)) {
+            // a mark attached to the end of its word is treated like one written after a space
+            text = QURAN_ATTACHED_MARK.matcher(text).replaceAll(" $1");
+        }
+        java.util.regex.Matcher m = QURAN_MARK.matcher(text);
+        if (!m.find()) {
+            return text;
+        }
+        boolean names = PronunciationRules.on(PronunciationRules.QURAN_PAUSE_NAMES);
+        boolean pause = PronunciationRules.on(PronunciationRules.QURAN_PAUSE);
+        boolean mushaf = PronunciationRules.on(PronunciationRules.QURAN_MUSHAF);
+        StringBuffer sb = new StringBuffer(text.length());
+        do {
+            char mark = m.group(2).charAt(0);
+            String out;
+            if (mark == '\u06DE' || mark == '\u06E9') {
+                out = mushaf ? m.group() : m.group(1).isEmpty() ? "" : " ";
+            } else {
+                boolean stop = mark != '\u06D9' && mark != '\u06DB';
+                String comma = pause && stop ? "\u060C" : "";
+                out = names ? m.group() + comma : comma.isEmpty() ? (m.group(1).isEmpty() ? "" : " ") : comma;
+            }
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(out));
+        } while (m.find());
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /** The visible end of a masked card or account number: "****1234", "xxxx 5678", "•••• 4321". */
+    private static final java.util.regex.Pattern MASKED = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\d])((?:\\*{3,}|[\u2022\u25CF]{3,}|[xX]{4,})[ \\-]?)(\\d{2,6})(?![\\d.,:/]\\d|\\d)");
+
+    /**
+     * Fasih Android: the digits after a mask are read one by one, not as one number (the stars would otherwise act as
+     * a separator); the mask itself stays as it is.
+     */
+    static String maskedDigits(String text) {
+        if (text.indexOf('*') < 0 && text.indexOf('x') < 0 && text.indexOf('X') < 0
+                && text.indexOf('\u2022') < 0 && text.indexOf('\u25CF') < 0) {
+            return text;
+        }
+        java.util.regex.Matcher m = MASKED.matcher(text);
+        if (!m.find()) {
+            return text;
+        }
+        StringBuffer sb = new StringBuffer(text.length() + 16);
+        do {
+            StringBuilder spaced = new StringBuilder();
+            for (char c : m.group(2).toCharArray()) {
+                spaced.append(spaced.length() > 0 ? " " : "").append(c);
+            }
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(1) + " " + spaced));
+        } while (m.find());
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /** A list letter at the start of a line, then ")" or "-" and a space: "أ) النص", "ب- النص". */
+    private static final java.util.regex.Pattern LIST_LABEL = java.util.regex.Pattern.compile(
+            "(?m)^([ \\t]*)([\u0623\u0628\u062C\u062F\u0647\u0648\u0632\u062D\u0637\u064A])[)\\-](?=[ \\t]+[\\p{L}\\d])");
+
+    /**
+     * With "read list letters" on, a list letter is read by its name before the text is split ("ألف، النص"), so
+     * the bracket does not leave it alone to be named as a lone character ("همزة على الألف").
+     */
+    static String listLabels(String text) {
+        if (text.indexOf(')') < 0 && text.indexOf('-') < 0 || !PronunciationRules.on(PronunciationRules.LIST_LETTERS)) {
+            return text;
+        }
+        java.util.regex.Matcher m = LIST_LABEL.matcher(text);
+        if (!m.find()) {
+            return text;
+        }
+        StringBuffer sb = new StringBuffer(text.length() + 16);
+        do {
+            String name = AddonNumbers.listLetterName(m.group(2));
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(
+                    name != null ? m.group(1) + name + "\u060C" : m.group()));
+        } while (m.find());
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
     public static List<ChunkPlan> planSegments(String text, boolean splitEmoji) {
         if (text == null) {
             return Collections.emptyList();
         }
         String s = KeyboardDiacriticHelper.expandStandaloneMarksInContext(
-                text.replace("\r\n", "\n").replace('\r', '\n'));
+                quranMarks(maskedDigits(listLabels(text.replace("\r\n", "\n").replace('\r', '\n')))));
         if (s.trim().isEmpty()) {
             return Collections.emptyList();
         }
@@ -275,10 +376,16 @@ public final class PausePunctuationHelper {
             }
             char c = s.charAt(i);
 
-            // Line break.
             if (c == '\n') {
-                int[] cluster = consumeBoundaryCluster(s, i, PAUSE_NEWLINE_MS, true);
-                flushBuffer(plans, buf, cluster[1], false, false);
+                int[] cluster = consumeBoundaryCluster(s, i, PronunciationRules.pauseMs(PronunciationRules.NEWLINE), true);
+                String mode = PronunciationRules.pauseMode(PronunciationRules.NEWLINE);
+                if (PronunciationRules.MODE_CONNECT.equals(mode) && isSingleLineBreak(s, i, cluster[0])) {
+                    // The user joins lines: the line goes on as if there were a space.
+                    buf.append(' ');
+                    i++;
+                    continue;
+                }
+                flushBuffer(plans, buf, cluster[1], PronunciationRules.MODE_KEEP.equals(mode), false);
                 i = cluster[0];
                 continue;
             }
@@ -326,11 +433,17 @@ public final class PausePunctuationHelper {
                 }
             }
 
-            // Ellipsis.
             int ellipsisEnd = checkEllipsisEnd(s, i, len);
             if (ellipsisEnd > i) {
-                int[] cluster = consumeBoundaryCluster(s, ellipsisEnd, PAUSE_MEDIUM_MS, true);
-                flushBuffer(plans, buf, cluster[1], false, false);
+                String mode = PronunciationRules.pauseMode(PronunciationRules.ELLIPSIS);
+                if (PronunciationRules.MODE_CONNECT.equals(mode)) {
+                    buf.append(' ');
+                    i = ellipsisEnd;
+                    continue;
+                }
+                int[] cluster = consumeBoundaryCluster(s, ellipsisEnd,
+                        PronunciationRules.pauseMs(PronunciationRules.ELLIPSIS), true);
+                flushBuffer(plans, buf, cluster[1], PronunciationRules.MODE_KEEP.equals(mode), false);
                 i = cluster[0];
                 continue;
             }
@@ -345,15 +458,41 @@ public final class PausePunctuationHelper {
                 // A dot between Arabic letters right after a one-letter word (e.g. "د.محمد").
                 boolean arabicAbbrev = c == '.' && i >= 1 && isArabicLetter(prev) && isArabicLetter(after)
                         && (i == 1 || !isArabicLetter(s.charAt(i - 2)));
-                if (decimalPoint || latinAbbrev || arabicAbbrev) {
+                // A one-letter title before a name ("د. محمد", "م. علي"): the add-on reads it as a word.
+                boolean titleAbbrev = false;
+                if (c == '.' && !arabicAbbrev && (prev == 'د' || prev == 'م' || prev == 'أ' || prev == 'ت' || prev == 'ش')
+                        && (i == 1 || !isArabicLetter(s.charAt(i - 2)))) {
+                    int j = next;
+                    while (j < len && isHorizontalSpace(s.charAt(j))) {
+                        j++;
+                    }
+                    titleAbbrev = j > next && j < len && isArabicLetter(s.charAt(j));
+                }
+                if (decimalPoint || latinAbbrev || arabicAbbrev || titleAbbrev) {
                     buf.append(c);
                     i = next;
                     continue;
                 }
                 boolean listItem = c == '.' && isAnyDigit(prev) && !isAnyDigit(after) && isOnlyDigits(buf.toString());
+                if (listItem && latinListItem(buf, s, next)) {
+                    // Fasih 2.2: "1. Open file": the number stays with its English item, for the English voice
+                    buf.append(c);
+                    i = next;
+                    continue;
+                }
+                String mark = c == '!' ? PronunciationRules.EXCLAMATION
+                        : (c == '?' || c == '؟') ? PronunciationRules.QUESTION : PronunciationRules.PERIOD;
+                String mode = listItem ? PronunciationRules.MODE_STOP : PronunciationRules.pauseMode(mark);
+                if (PronunciationRules.MODE_CONNECT.equals(mode)) {
+                    // Read on without stopping: the mark is left out so the voice does not stop either.
+                    buf.append(' ');
+                    i = next;
+                    continue;
+                }
                 buf.append(c == '۔' ? '.' : c);
-                int[] cluster = consumeBoundaryCluster(s, next, listItem ? PAUSE_LIST_ITEM_MS : PAUSE_SENTENCE_MS, true);
-                flushBuffer(plans, buf, cluster[1], false, false);
+                int[] cluster = consumeBoundaryCluster(s, next, listItem
+                        ? PronunciationRules.pauseMs(PronunciationRules.LIST) : PronunciationRules.pauseMs(mark), true);
+                flushBuffer(plans, buf, cluster[1], PronunciationRules.MODE_KEEP.equals(mode), false);
                 i = cluster[0];
                 continue;
             }
@@ -363,11 +502,19 @@ public final class PausePunctuationHelper {
                 char prev = i > 0 ? s.charAt(i - 1) : 0;
                 i++;
                 char after = i < len ? s.charAt(i) : 0;
-                buf.append(c);
                 if (c != ':' || !isAnyDigit(prev) || !isAnyDigit(after)) {
-                    int[] cluster = consumeBoundaryCluster(s, i, PAUSE_MEDIUM_MS, true);
-                    flushBuffer(plans, buf, cluster[1], false, false);
+                    String mark = c == ':' ? PronunciationRules.COLON : PronunciationRules.SEMICOLON;
+                    String mode = PronunciationRules.pauseMode(mark);
+                    if (PronunciationRules.MODE_CONNECT.equals(mode)) {
+                        buf.append(' ');
+                        continue;
+                    }
+                    buf.append(c);
+                    int[] cluster = consumeBoundaryCluster(s, i, PronunciationRules.pauseMs(mark), true);
+                    flushBuffer(plans, buf, cluster[1], PronunciationRules.MODE_KEEP.equals(mode), false);
                     i = cluster[0];
+                } else {
+                    buf.append(c);
                 }
                 continue;
             }
@@ -377,11 +524,18 @@ public final class PausePunctuationHelper {
                 char prev = i > 0 ? s.charAt(i - 1) : 0;
                 i++;
                 char after = i < len ? s.charAt(i) : 0;
-                buf.append(c);
                 if (!isAnyDigit(prev) || !isAnyDigit(after)) {
-                    int[] cluster = consumeBoundaryCluster(s, i, PAUSE_COMMA_MS, true);
-                    flushBuffer(plans, buf, cluster[1], false, false);
+                    String mode = PronunciationRules.pauseMode(PronunciationRules.COMMA);
+                    if (PronunciationRules.MODE_CONNECT.equals(mode)) {
+                        buf.append(' ');
+                        continue;
+                    }
+                    buf.append(c);
+                    int[] cluster = consumeBoundaryCluster(s, i, PronunciationRules.pauseMs(PronunciationRules.COMMA), true);
+                    flushBuffer(plans, buf, cluster[1], PronunciationRules.MODE_KEEP.equals(mode), false);
                     i = cluster[0];
+                } else {
+                    buf.append(c);
                 }
                 continue;
             }
@@ -410,10 +564,16 @@ public final class PausePunctuationHelper {
                         || (c == '-' && !numericRange
                             && (Character.isWhitespace(prev) || prev == 0)
                             && (Character.isWhitespace(after) || after == 0));
+                String dashMode = pauses ? PronunciationRules.pauseMode(PronunciationRules.DASH) : null;
+                if (pauses && PronunciationRules.MODE_CONNECT.equals(dashMode)) {
+                    buf.append(' ');
+                    i = next;
+                    continue;
+                }
                 if (pauses) {
-                    int[] cluster = consumeBoundaryCluster(s, next, PAUSE_DASH_MS, true);
+                    int[] cluster = consumeBoundaryCluster(s, next, PronunciationRules.pauseMs(PronunciationRules.DASH), true);
                     if (isSpeakableChunk(buf.toString())) {
-                        flushBuffer(plans, buf, cluster[1], false, false);
+                        flushBuffer(plans, buf, cluster[1], PronunciationRules.MODE_KEEP.equals(dashMode), false);
                     } else {
                         buf.setLength(0);
                     }
@@ -455,6 +615,11 @@ public final class PausePunctuationHelper {
             }
 
             // Closing quote or bracket.
+            if (c == ')' && latinListItem(buf, s, i + 1)) {
+                buf.append(c);           // Fasih 2.2: "2) Save": the number stays with its English item
+                i++;
+                continue;
+            }
             if (isClosingBracketOrQuote(c, inQuote)) {
                 if (c == '"') {
                     inQuote = false;
@@ -468,7 +633,7 @@ public final class PausePunctuationHelper {
                     buf.append(mark);
                 }
                 if (j < len && s.charAt(j) == '\n') {
-                    int[] cluster = consumeBoundaryCluster(s, j, PAUSE_NEWLINE_MS, true);
+                    int[] cluster = consumeBoundaryCluster(s, j, PronunciationRules.pauseMs(PronunciationRules.NEWLINE), true);
                     flushBuffer(plans, buf, cluster[1], false, false);
                     i = cluster[0];
                 } else {
@@ -532,7 +697,8 @@ public final class PausePunctuationHelper {
                     break;
                 }
                 newlines++;
-                pause = Math.max(pause, newlines < 2 ? PAUSE_NEWLINE_MS : PAUSE_PARAGRAPH_MS);
+                pause = Math.max(pause, newlines < 2 ? PronunciationRules.pauseMs(PronunciationRules.NEWLINE)
+                        : PronunciationRules.pauseMs(PronunciationRules.PARAGRAPH));
                 pos++;
                 continue;
             }
@@ -544,16 +710,22 @@ public final class PausePunctuationHelper {
             }
             int ellipsisEnd = checkEllipsisEnd(text, pos, len);
             if (ellipsisEnd > pos) {
-                pause = Math.max(pause, PAUSE_MEDIUM_MS);
+                pause = Math.max(pause, PronunciationRules.pauseMs(PronunciationRules.ELLIPSIS));
                 pos = ellipsisEnd;
                 continue;
             }
-            if (c == '.' || c == '!' || c == '?' || c == '؟' || c == '۔') {
-                pause = Math.max(pause, PAUSE_SENTENCE_MS);
-            } else if (c == '؛' || c == ';' || c == ':') {
-                pause = Math.max(pause, PAUSE_MEDIUM_MS);
+            if (c == '.' || c == '۔') {
+                pause = Math.max(pause, PronunciationRules.pauseMs(PronunciationRules.PERIOD));
+            } else if (c == '!') {
+                pause = Math.max(pause, PronunciationRules.pauseMs(PronunciationRules.EXCLAMATION));
+            } else if (c == '?' || c == '؟') {
+                pause = Math.max(pause, PronunciationRules.pauseMs(PronunciationRules.QUESTION));
+            } else if (c == '؛' || c == ';') {
+                pause = Math.max(pause, PronunciationRules.pauseMs(PronunciationRules.SEMICOLON));
+            } else if (c == ':') {
+                pause = Math.max(pause, PronunciationRules.pauseMs(PronunciationRules.COLON));
             } else if (c == '،' || c == ',') {
-                pause = Math.max(pause, PAUSE_COMMA_MS);
+                pause = Math.max(pause, PronunciationRules.pauseMs(PronunciationRules.COMMA));
             } else if (c == '—' || c == '–' || c == ')' || c == ']' || c == '}'
                     || c == '»' || c == '”') {
                 pause = Math.max(pause, PAUSE_EMOJI_MS);
@@ -563,7 +735,7 @@ public final class PausePunctuationHelper {
                 if (next < len && !Character.isWhitespace(text.charAt(next))) {
                     break;
                 }
-                pause = Math.max(pause, PAUSE_DASH_MS);
+                pause = Math.max(pause, PronunciationRules.pauseMs(PronunciationRules.DASH));
                 pos = next;
                 continue;
             } else {
@@ -581,6 +753,20 @@ public final class PausePunctuationHelper {
         if (!text.isEmpty()) {
             plans.add(new ChunkPlan(text, pauseMs, suppressPausalEnding, preferSecondaryEmoji));
         }
+    }
+
+    /** True when {@code s[start, end)} holds one line break and nothing but spaces besides. */
+    private static boolean isSingleLineBreak(String s, int start, int end) {
+        int breaks = 0;
+        for (int k = start; k < end && k < s.length(); k++) {
+            char ch = s.charAt(k);
+            if (ch == '\n') {
+                breaks++;
+            } else if (!isHorizontalSpace(ch)) {
+                return false;
+            }
+        }
+        return breaks == 1;
     }
 
     private static boolean isSpeakableChunk(String text) {
@@ -825,6 +1011,27 @@ public final class PausePunctuationHelper {
     }
 
     /** A short list number like "1." or "١٢." (up to four digits). */
+    /**
+     * Fasih 2.2 (issue #3 of the add-on): a list number ({@code buf}, one to three digits on its own) whose item,
+     * after the "." or ")" just read, starts with a Latin letter: the two are kept in one piece so the English voice
+     * reads "1. Open file" whole, instead of «واحد» and then "Open file".
+     */
+    private static boolean latinListItem(StringBuilder buf, String s, int next) {
+        String number = buf.toString().trim();
+        if (number.isEmpty() || number.length() > 3 || !isOnlyDigits(number)) {
+            return false;
+        }
+        int j = next;
+        int len = s.length();
+        if (j >= len || !isHorizontalSpace(s.charAt(j))) {
+            return false;
+        }
+        while (j < len && isHorizontalSpace(s.charAt(j))) {
+            j++;
+        }
+        return j < len && isAsciiLetter(s.charAt(j));
+    }
+
     private static boolean isOnlyDigits(String text) {
         if (text == null) {
             return false;

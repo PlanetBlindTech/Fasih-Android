@@ -3,12 +3,11 @@
 # settings screens are all looked up by name.
 -keep class org.pbt.fasih.** { *; }
 
-# ONNX Runtime and the Barq diacritizer are reached through JNI.
--keep class ai.onnxruntime.** { *; }
--keep class com.microsoft.onnxruntime.** { *; }
+# The Barq diacritizer is reached through JNI.
 -keep class com.planetblindtech.barq.** { *; }
+
+# Cadence Pulse (GFF): its native library calls back into these classes by name.
+-keep class com.cadence.pulse.** { *; }
 
 -dontwarn com.android.org.conscrypt.SSLParametersImpl
 -dontwarn org.apache.harmony.xnet.provider.jsse.SSLParametersImpl
--dontwarn ai.onnxruntime.**
--dontwarn com.microsoft.onnxruntime.**

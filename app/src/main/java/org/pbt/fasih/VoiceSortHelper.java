@@ -22,7 +22,7 @@ public final class VoiceSortHelper {
         }
         if (language.voices != null) {
             for (VoiceCatalogData.VoiceSpec voice : language.voices) {
-                if (voice != null && isVoiceInstalledRobust(context, voice)) {
+                if (voice != null && VoiceCatalog.isVoiceInstalled(context, voice)) {
                     return true;
                 }
             }
@@ -102,7 +102,7 @@ public final class VoiceSortHelper {
         List<VoiceCatalogData.VoiceSpec> others = new ArrayList<>();
         for (VoiceCatalogData.VoiceSpec voice : voices) {
             if (voice != null) {
-                (isVoiceInstalledRobust(context, voice) ? installed : others).add(voice);
+                (VoiceCatalog.isVoiceInstalled(context, voice) ? installed : others).add(voice);
             }
         }
         voices.clear();

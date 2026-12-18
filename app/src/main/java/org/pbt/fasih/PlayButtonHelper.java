@@ -17,7 +17,7 @@ import java.util.WeakHashMap;
 public final class PlayButtonHelper {
     // Colors of the speak / stop button (ARGB).
     private static final int COLOR_DISABLED_BG = 0xFF334155;
-    private static final int COLOR_DISABLED_ON = 0xFF94A3B8;
+    private static final int COLOR_DISABLED_ON = 0xFFC2CCD8;   // readable while disabled
     private static final int COLOR_PRIMARY_BG = 0xFF38BDF8;
     private static final int COLOR_PRIMARY_ON = 0xFF0F172A;
     private static final int COLOR_STOP_BG = 0xFFEF4444;
@@ -40,6 +40,13 @@ public final class PlayButtonHelper {
         button.setIconTint(foreground);
         button.refreshDrawableState();
         button.invalidate();
+    }
+
+    /** The listen button's colors (readable when disabled too) for another main action button. */
+    public static void applyActionColors(MaterialButton button) {
+        if (button != null) {
+            applyMaterialButtonColors(button, false);
+        }
     }
 
     public static void forceToolbarWhiteTitle(Toolbar toolbar) {
@@ -105,7 +112,7 @@ public final class PlayButtonHelper {
         boolean enabled = speaking || hasText;
         button.setEnabled(enabled);
         button.setClickable(enabled);
-        button.setAlpha(enabled ? 1.0f : 0.45f);
+        button.setAlpha(enabled ? 1.0f : 0.8f);
         if (button instanceof MaterialButton) {
             applyMaterialButtonColors((MaterialButton) button, speaking);
         }

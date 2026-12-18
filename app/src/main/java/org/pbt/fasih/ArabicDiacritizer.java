@@ -1,7 +1,9 @@
 package org.pbt.fasih;
 
 import android.content.Context;
+import android.content.Intent;
 import android.util.Log;
+import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -11,40 +13,60 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-
-import ai.onnxruntime.OnnxTensor;
-import ai.onnxruntime.OnnxValue;
-import ai.onnxruntime.OrtEnvironment;
-import ai.onnxruntime.OrtSession;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.planetblindtech.barq.barq;
 
 /**
- * Arabic diacritization with one of two models, chosen in the settings
- * (see {@link DiacritizerModelHelper}): Rawi (ONNX Runtime) or Barq (native library).
- * Long texts are split by {@link LongTextSafetyHelper}, which calls back into
- * {@link #diacritizeSingleWindow(String)} for each window.
+ * Arabic diacritization with the diacritizer chosen in the settings (see {@link DiacritizerModelHelper}):
+ * Rawi + Barq, Rawi alone, or Barq alone. Rawi runs in its own native library ({@link RawiNative}),
+ * Barq in PlanetBlindTech's. Long texts are split by {@link LongTextSafetyHelper}, which calls back
+ * into {@link #diacritizeSingleWindow(String)} for each window.
  */
 public class ArabicDiacritizer {
 
     private final Context context;
     private static final String TAG = "ArabicDiacritizer";
     private static final String VOCAB_ASSET = "model/vocab.json";
-    private static final String MODEL_ASSET = "model/rawi_ensemble.onnx";
+    private static final String RAWN_ASSET = "model/rawi_fasih.rawn";
+    /** The copy of the int8 model (Fasih for NVDA 2.23, 2.5 MB); its own name, so an older fp32 copy is never taken for it. */
+    private static final String RAWN_FILE = "rawi_fasih_i8.rawn";
+    /** Copies of the model that earlier versions ran with ONNX Runtime: removed, they are no longer read. */
+    private static final String LEGACY_ONNX_FILE = "rawi_ensemble.onnx";
+    /** The fp32 copy of the model that versions up to 1.1 (46) extracted (9.7 MB): no longer read. */
+    private static final String LEGACY_FP32_FILE = "rawi_fasih.rawn";
 
     // Size limits that identify a usable copy of the bundled Rawi model.
-    private static final long MIN_RAWI_BYTES = 5_000_000L;
+    private static final long MIN_RAWI_BYTES = 2_000_000L;
     private static final long MAX_RAWI_BYTES = 12_000_000L;
 
+    /**
+     * Rawi + Barq: where Rawi's confidence on any character of a word is below this, the whole word is
+     * taken from Barq (the value of Fasih for NVDA 2.1, where the two make fewer mistakes than either one).
+     */
+    private static final float RAWI_BARQ_GATE = 0.75f;
+
     private barq barqEngine = null;
-    private OrtEnvironment ortEnv = null;
-    private OrtSession ortSession = null;
-    private final Object inferLock = new Object();
+    private volatile RawiNative rawi = null;
+    /** A load that failed is tried again only after RAWI_RETRY_NS (no retry on every sentence). */
+    private boolean rawiFailed = false;
+    private long rawiRetryAtNs = 0L;
+    private boolean rawiReported = false;
+    private static final long RAWI_RETRY_NS = 60_000_000_000L;
+    /**
+     * True while Rawi cannot run on this phone (its library or model cannot be loaded): Barq, which runs
+     * wherever the app runs, diacritizes in its place until Rawi loads, so the text is never left bare.
+     */
+    private volatile boolean barqStandIn = false;
+    private boolean barqFailed = false;
+    private boolean barqReported = false;
+    /** Why the last Rawi load failed, for the error report. */
+    private String rawiFailure = null;
 
     private Map<String, Integer> charToIdx = new HashMap<>();
     private Map<Integer, String> idxToDiac = new HashMap<>();
@@ -53,21 +75,55 @@ public class ArabicDiacritizer {
     private static final int CACHE_SIZE = 1500;
     private static final android.util.LruCache<String, String> DIACRITICS_CACHE = new android.util.LruCache<>(CACHE_SIZE);
 
+    /** A model fixed for this instance (the diacritization screen), or null for the one chosen in the settings. */
+    private final String model;
+
     public ArabicDiacritizer(Context context) {
+        this(context, null);
+    }
+
+    /** A diacritizer that always uses {@code model} (one of DiacritizerModelHelper.MODEL_*), whatever the settings say. */
+    public ArabicDiacritizer(Context context, String model) {
         this.context = context;
+        this.model = model;
+    }
+
+    private boolean barqSelected() {
+        return model != null ? DiacritizerModelHelper.MODEL_BARQ.equals(model) : DiacritizerModelHelper.isBarqSelected(context);
+    }
+
+    private boolean rawiBarqSelected() {
+        return model != null ? DiacritizerModelHelper.MODEL_RAWI_BARQ.equals(model)
+                : DiacritizerModelHelper.isRawiBarqSelected(context);
     }
 
     public synchronized boolean isLoaded() {
-        if (DiacritizerModelHelper.isBarqSelected(context)) {
+        boolean rawiReady = isLoaded && rawi != null;
+        if (barqSelected()) {
+            return DiacritizerModelHelper.isBarqOpen(barqEngine) || (rawiStandsInForBarq() && rawiReady);
+        }
+        if (barqStandIn) {
             return DiacritizerModelHelper.isBarqOpen(barqEngine);
         }
-        return isLoaded && ortSession != null;
+        if (rawiBarqSelected()) {
+            // Fasih 2.2: when Barq cannot be loaded, Rawi alone diacritizes, rather than nothing
+            return rawiReady && (DiacritizerModelHelper.isBarqOpen(barqEngine) || rawiStandsInForBarq());
+        }
+        return rawiReady;
+    }
+
+    /**
+     * Fasih 2.2: for speech, when the chosen Barq (or Rawi + Barq) cannot be loaded, Rawi diacritizes instead of
+     * nothing. Not for a diacritizer fixed to one model (the diacritization screen), which shows that model's work.
+     */
+    private boolean rawiStandsInForBarq() {
+        return model == null && barqFailed;
     }
 
     public void warmup() {
         if (!isLoaded()) return;
         try {
-            // Run a minimal dummy inference to initialize ONNX execution memory and JIT kernels
+            // A first pass allocates the model's working memory before the first real sentence
             diacritizeWhole("بسم");
             Log.d(TAG, "Diacritizer warmup completed");
         } catch (Throwable t) {
@@ -76,24 +132,150 @@ public class ArabicDiacritizer {
     }
 
     public synchronized boolean load() {
-        if (DiacritizerModelHelper.isBarqSelected(context)) {
-            releaseRawiLocked();
-            if (DiacritizerModelHelper.isBarqOpen(barqEngine)) return true;
-            barqEngine = DiacritizerModelHelper.loadBarq(context);
-            return DiacritizerModelHelper.isBarqOpen(barqEngine);
+        if (barqSelected()) {
+            if (DiacritizerModelHelper.isBarqOpen(barqEngine)) {
+                releaseRawiLocked();
+                return true;
+            }
+            if (!barqFailed || model != null) {
+                openBarqLocked();
+            }
+            if (!barqFailed) {
+                releaseRawiLocked();
+                return true;
+            }
+            if (!rawiStandsInForBarq()) {
+                return false;
+            }
+            boolean rawiReady = (isLoaded && rawi != null) || loadRawiLocked();
+            if (rawiReady) {
+                Log.w(TAG, "Barq cannot be loaded: Rawi diacritizes in its place");
+            }
+            return rawiReady;
         }
-        releaseBarqLocked();
-        if (isLoaded && ortSession != null) return true;
-        return loadRawiLocked();
+        if (!rawiBarqSelected()) {
+            if ((isLoaded && rawi != null) || loadRawiLocked()) {
+                barqStandIn = false;
+                releaseBarqLocked();
+                return true;
+            }
+            return standInLocked();
+        }
+        boolean rawiReady = (isLoaded && rawi != null) || loadRawiLocked();
+        if (!rawiReady) {
+            return standInLocked();
+        }
+        barqStandIn = false;
+        if (!DiacritizerModelHelper.isBarqOpen(barqEngine) && !barqFailed) {
+            openBarqLocked();
+            if (barqFailed && rawiStandsInForBarq()) {
+                Log.w(TAG, "Barq cannot be loaded: Rawi alone diacritizes");
+            }
+        }
+        return DiacritizerModelHelper.isBarqOpen(barqEngine) || rawiStandsInForBarq();
     }
 
-    /** Loads the Rawi model and its ONNX Runtime session; false when that is not possible here. */
+    /** Rawi cannot run here: Barq takes its place. False when Barq cannot be opened either. */
+    private boolean standInLocked() {
+        if (!DiacritizerModelHelper.isBarqOpen(barqEngine) && !barqFailed) {
+            openBarqLocked();
+        }
+        barqStandIn = DiacritizerModelHelper.isBarqOpen(barqEngine);
+        if (barqStandIn) {
+            Log.w(TAG, "Rawi cannot run on this device: Barq diacritizes in its place");
+        }
+        return barqStandIn;
+    }
+
+    /** While Barq stands in, Rawi is tried again once its retry time has come. */
+    private synchronized void retryRawiIfDue() {
+        if (!barqStandIn || barqSelected() || (rawiFailed && System.nanoTime() - rawiRetryAtNs < 0)) {
+            return;
+        }
+        if (loadRawiLocked()) {
+            barqStandIn = false;
+            if (!rawiBarqSelected()) {
+                releaseBarqLocked();
+            }
+        }
+    }
+
+    /**
+     * Opens Barq and records the result. When Barq is the model in use (Barq, or Rawi + Barq) and cannot be opened,
+     * the Barq error dialog is shown, as for Rawi: with Barq chosen the setting moves to Rawi, with Rawi + Barq Rawi
+     * alone diacritizes until Barq works.
+     */
+    private void openBarqLocked() {
+        barqEngine = DiacritizerModelHelper.loadBarq(context);
+        barqFailed = !DiacritizerModelHelper.isBarqOpen(barqEngine);
+        if (!barqFailed) {
+            if (model == null) {
+                DiacritizerModelHelper.barqLoaded(context);
+            }
+            return;
+        }
+        if (barqReported || !(barqSelected() || rawiBarqSelected())) {
+            return;
+        }
+        barqReported = true;
+        boolean switched = model == null && DiacritizerModelHelper.switchToRawiAfterBarqFailure(context);
+        try {
+            CrashReporter.reportBarqFailure(context, "Barq could not be loaded: " + DiacritizerModelHelper.lastBarqError, switched);
+        } catch (Throwable ignored) {
+        }
+        if (switched) {
+            try {
+                LocalBroadcastManager.getInstance(context.getApplicationContext())
+                        .sendBroadcast(new Intent(RHVoiceService.ACTION_CONFIG_CHANGE));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Loads the Rawi model into its native library; false when that is not possible here. */
     private boolean loadRawiLocked() {
+        if (rawiFailed && System.nanoTime() - rawiRetryAtNs < 0) return false;
+        rawiFailure = null;
+        boolean ok = loadRawiOnce();
+        rawiFailed = !ok;
+        if (!ok) {
+            rawiRetryAtNs = System.nanoTime() + RAWI_RETRY_NS;
+        }
+        if (ok) {
+            if (model == null) {
+                DiacritizerModelHelper.rawiLoaded(context);
+            }
+        } else if (!rawiReported) {
+            rawiReported = true;
+            boolean switched = model == null && DiacritizerModelHelper.switchToBarqAfterRawiFailure(context);
+            try {
+                CrashReporter.reportRawiFailure(context, rawiFailure != null ? rawiFailure : "Rawi could not be loaded",
+                        switched);
+            } catch (Throwable ignored) {
+            }
+            if (switched) {
+                try {
+                    LocalBroadcastManager.getInstance(context.getApplicationContext())
+                            .sendBroadcast(new Intent(RHVoiceService.ACTION_CONFIG_CHANGE));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return ok;
+    }
+
+    private boolean loadRawiOnce() {
+        if (!RawiNative.isAvailable()) {
+            rawiFailure = "libfasih_rawi cannot be loaded: " + RawiNative.loadError();
+            isLoaded = false;
+            return false;
+        }
         try {
             if (charToIdx.isEmpty() || idxToDiac.isEmpty()) {
                 JSONObject vocabJson = loadVocab();
                 if (vocabJson == null) {
                     Log.e(TAG, "Failed to load vocab.json");
+                    rawiFailure = "vocab.json cannot be read";
                     return false;
                 }
 
@@ -112,54 +294,62 @@ public class ArabicDiacritizer {
                 }
             }
 
-            int cpuCores = Math.max(2, Runtime.getRuntime().availableProcessors());
-            // Balanced thread scaling to prevent battery drain or lag on weak phones
-            int threads = (cpuCores <= 2) ? 1 : ((cpuCores <= 4) ? 2 : 3);
+            // With 4 cores or more the two directions of the model run side by side (same result, sooner).
+            int cpuCores = Runtime.getRuntime().availableProcessors();
+            int threads = cpuCores >= 4 ? 2 : 1;
 
-            ortEnv = OrtEnvironment.getEnvironment();
-            OrtSession.SessionOptions sessionOptions = new OrtSession.SessionOptions();
-            sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.EXTENDED_OPT);
-            sessionOptions.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL);
-            sessionOptions.setInterOpNumThreads(1);
-            try {
-                // Idle threads must not spin between short inferences (battery, latency jitter).
-                sessionOptions.addConfigEntry("session.intra_op.allow_spinning", "0");
-            } catch (Throwable ignored) {}
-
-            boolean xnnpack;
-            try {
-                // XNNPACK gets the worker threads; ORT's own pool stays single-threaded.
-                sessionOptions.setIntraOpNumThreads(1);
-                sessionOptions.addXnnpack(Collections.singletonMap("intra_op_num_threads", String.valueOf(threads)));
-                xnnpack = true;
-            } catch (Throwable t) {
-                try {
-                    sessionOptions.setIntraOpNumThreads(threads);
-                } catch (Throwable ignored) {}
-                xnnpack = false;
-            }
-
-            File modelFile = new File(new File(context.getFilesDir(), "model"), "rawi_ensemble.onnx");
-            File legacyCacheFile = new File(context.getCacheDir(), "rawi_ensemble.onnx");
+            File modelDir = new File(context.getFilesDir(), "model");
+            File modelFile = new File(modelDir, RAWN_FILE);
             if (!isUsableRawiFile(modelFile)) {
-                if (isUsableRawiFile(legacyCacheFile)) {
-                    modelFile = legacyCacheFile;
-                } else {
-                    Log.i(TAG, "Extracting ONNX model from assets...");
-                    copyAssetToFile(MODEL_ASSET, modelFile);
-                }
+                Log.i(TAG, "Extracting the Rawi model from assets...");
+                copyAssetToFile(RAWN_ASSET, modelFile);
             }
-
-            ortSession = ortEnv.createSession(modelFile.getAbsolutePath(), sessionOptions);
+            RawiNative opened = RawiNative.open(modelFile.getAbsolutePath(), threads);
+            if (opened == null) {
+                // A damaged copy (an interrupted update, a full disk): extract it once more.
+                Log.w(TAG, "Rawi model unreadable, extracting it again");
+                copyAssetToFile(RAWN_ASSET, modelFile);
+                opened = RawiNative.open(modelFile.getAbsolutePath(), threads);
+            }
+            if (opened == null) {
+                rawiFailure = "The Rawi model cannot be opened (" + modelFile.length() + " bytes)";
+                isLoaded = false;
+                return false;
+            }
+            int maxId = unkForVocab();
+            for (Integer id : charToIdx.values()) {
+                if (id != null && id > maxId) maxId = id;
+            }
+            if (maxId >= opened.vocabSize()) {
+                Log.e(TAG, "Rawi vocabulary (" + (maxId + 1) + ") larger than the model's (" + opened.vocabSize() + ")");
+                rawiFailure = "Rawi vocabulary (" + (maxId + 1) + ") larger than the model's (" + opened.vocabSize() + ")";
+                opened.close();
+                isLoaded = false;
+                return false;
+            }
+            rawi = opened;
             isLoaded = true;
-            Log.i(TAG, "Rawi Diacritizer loaded (xnn=" + xnnpack + ", threads=" + threads + ", cores=" + cpuCores + ")");
+            deleteLegacyOnnxCopies();
+            Log.i(TAG, "Rawi Diacritizer loaded (threads=" + threads + ", cores=" + cpuCores + ")");
             return true;
         } catch (Throwable e) {
-            // Throwable, not Exception: on devices where ONNX Runtime cannot load (e.g. its
-            // native library needs a newer Android) this must not stop the engine from starting.
+            // Throwable, not Exception: a native library that cannot load here must not stop the engine.
             Log.e(TAG, "Error loading Rawi diacritizer", e);
+            rawiFailure = String.valueOf(e);
             isLoaded = false;
             return false;
+        }
+    }
+
+    /** Copies earlier versions kept: the model for ONNX Runtime and the fp32 Rawi model (each about 10 MB), no longer used. */
+    private void deleteLegacyOnnxCopies() {
+        File[] legacy = {new File(new File(context.getFilesDir(), "model"), LEGACY_ONNX_FILE),
+                new File(context.getCacheDir(), LEGACY_ONNX_FILE),
+                new File(new File(context.getFilesDir(), "model"), LEGACY_FP32_FILE)};
+        for (File f : legacy) {
+            if (f.exists() && !f.delete()) {
+                Log.w(TAG, "Could not delete " + f);
+            }
         }
     }
 
@@ -196,7 +386,71 @@ public class ArabicDiacritizer {
      * the caller, in the same order as Windows, so the two platforms match.
      */
     public String diacritizeWhole(String text) {
+        if (shortTextForBarq(text)) {
+            String byBarq = diacritizeShortWithBarq(text);
+            if (byBarq != null) {
+                return byBarq;
+            }
+        }
         return LongTextSafetyHelper.diacritizePreservingContext(this, text);
+    }
+
+    /**
+     * Fasih 2.2 (O-09): Rawi reads a word from the sentence around it, and with too little sentence it guesses.
+     * Measured by Riad on 250 sentences, a word alone is right 57.9% of the time with Rawi and 93.0% with Barq
+     * (Rawi + Barq 91.9%); 5 words 90.4% / 96.1%; 8 words 94.0% / 97.7%; a whole sentence 99.5% / 97.9%. So when
+     * Rawi or Rawi + Barq is chosen, a text of fewer than eight Arabic words (a list item, a button, a short line)
+     * goes to Barq. Not when the text is a piece of a longer one read with its neighbours as context, and not for
+     * the diacritization screen, which shows the chosen model's own work.
+     */
+    private static final int SHORT_TEXT_WORDS = 8;
+    private static final Pattern AR_WORD = Pattern.compile("[\u0621-\u064A]{2,}");
+
+    private boolean shortTextForBarq(String text) {
+        if (model != null || text == null || barqSelected() || !DiacritizerModelHelper.isShortTextBarqOn(context)
+                || LongTextSafetyHelper.hasNeighborContext()) {
+            return false;
+        }
+        Matcher m = AR_WORD.matcher(stripMarks(text));
+        int words = 0;
+        while (m.find()) {
+            if (++words >= SHORT_TEXT_WORDS) {
+                return false;
+            }
+        }
+        return words > 0;
+    }
+
+    /** Barq's marks for a short text, or null when Barq cannot be used here (then the chosen model reads it). */
+    private String diacritizeShortWithBarq(String text) {
+        if (SpeechRequests.isStale()) {
+            return text;
+        }
+        String cacheKey = "short-barq:" + text;
+        synchronized (DIACRITICS_CACHE) {
+            String cached = DIACRITICS_CACHE.get(cacheKey);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        barq engine;
+        synchronized (this) {
+            if (!DiacritizerModelHelper.isBarqOpen(barqEngine) && !barqFailed) {
+                openBarqLocked();
+            }
+            engine = barqEngine;
+        }
+        if (!DiacritizerModelHelper.isBarqOpen(engine)) {
+            return null;
+        }
+        String result = DiacritizerModelHelper.diacritizeBarq(engine, text);
+        if (result == null || result.trim().isEmpty()) {
+            return null;
+        }
+        synchronized (DIACRITICS_CACHE) {
+            DIACRITICS_CACHE.put(cacheKey, result);
+        }
+        return result;
     }
 
     /**
@@ -206,9 +460,14 @@ public class ArabicDiacritizer {
     public String diacritizeSingleWindow(String text) {
         if (text == null || text.trim().isEmpty() || SpeechRequests.isStale()) return text;
         if (!isLoaded() && !load()) return text;
+        if (barqStandIn) {
+            retryRawiIfDue();
+        }
+        boolean standIn = barqStandIn;
 
         // The key includes the selected model, so switching models never returns stale marks.
-        String cacheKey = DiacritizerModelHelper.makeCacheKey(context, text);
+        String cacheKey = standIn ? "barq-stand-in:" + text
+                : (model != null ? model + ":" + text : DiacritizerModelHelper.makeCacheKey(context, text));
         synchronized (DIACRITICS_CACHE) {
             String cached = DIACRITICS_CACHE.get(cacheKey);
             if (cached != null) {
@@ -216,7 +475,15 @@ public class ArabicDiacritizer {
             }
         }
 
-        if (DiacritizerModelHelper.isBarqSelected(context)) {
+        if (barqSelected() && !standIn && !DiacritizerModelHelper.isBarqOpen(barqEngine) && rawiStandsInForBarq()
+                && rawi != null) {
+            RawiPass alone = runRawi(text, false);     // Fasih 2.2: Barq cannot be loaded, Rawi takes its place
+            if (alone == null || alone.bare.isEmpty()) {
+                return text;
+            }
+            return decode(alone.bare, alone.classes, 0, alone.bare.length());
+        }
+        if (standIn || barqSelected()) {
             String result = diacritizeWithBarq(text);
             if (result == null) return text;
             synchronized (DIACRITICS_CACHE) {
@@ -225,9 +492,31 @@ public class ArabicDiacritizer {
             return result;
         }
 
-        String result = runRawi(text);
-        if (result == null) {
+        boolean withBarq = rawiBarqSelected();
+        RawiPass pass = runRawi(text, withBarq);
+        if (pass == null && model == null && !SpeechRequests.isStale()) {
+            // Fasih 2.22: Rawi did not answer for this text: Barq diacritizes it instead of it being read bare,
+            // which is a different text in Arabic (not cached, so Rawi is used again for the next one)
+            String standInText = barqForFailedRawi(text);
+            return standInText != null ? standInText : text;
+        }
+        if (pass == null || pass.bare.isEmpty()) {
             return text;
+        }
+        String result;
+        if (withBarq) {
+            String theirs = diacritizeWithBarqIfOpen(pass.bare);
+            if (theirs != null) {
+                result = mergeWithBarq(pass, theirs);
+            } else if (rawiStandsInForBarq()) {
+                // Fasih 2.2: Barq cannot be loaded: Rawi alone, rather than no harakat at all (not cached, so Rawi +
+                // Barq is used again as soon as Barq can be)
+                return decode(pass.bare, pass.classes, 0, pass.bare.length());
+            } else {
+                return text;
+            }
+        } else {
+            result = decode(pass.bare, pass.classes, 0, pass.bare.length());
         }
         synchronized (DIACRITICS_CACHE) {
             DIACRITICS_CACHE.put(cacheKey, result);
@@ -235,10 +524,21 @@ public class ArabicDiacritizer {
         return result;
     }
 
-    /** One Rawi pass over {@code text}; null when the model fails. */
-    private String runRawi(String text) {
-        // Strip only Arabic diacritics and tatweel, keeping all base letters
-        // (including أ إ آ ؤ ئ ء ى ا ٱ) exactly as they are in the input.
+    /** What one Rawi pass gives: the text without its diacritics, and per character a class and a confidence. */
+    private static final class RawiPass {
+        final String bare;
+        final int[] classes;
+        final float[] confidence;
+
+        RawiPass(String bare, int[] classes, float[] confidence) {
+            this.bare = bare;
+            this.classes = classes;
+            this.confidence = confidence;
+        }
+    }
+
+    /** {@code text} without its Arabic diacritics and tatweel, every base letter kept as it is. */
+    private static String stripMarks(String text) {
         StringBuilder bareSb = new StringBuilder(text.length());
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -246,8 +546,17 @@ public class ArabicDiacritizer {
                 bareSb.append(c);
             }
         }
-        String bare = bareSb.toString();
-        if (bare.isEmpty()) return text;
+        return bareSb.toString();
+    }
+
+    /** One Rawi pass over {@code text}; null when the model fails. */
+    private RawiPass runRawi(String text, boolean withConfidence) {
+        // Strip only Arabic diacritics and tatweel, keeping all base letters
+        // (including أ إ آ ؤ ئ ء ى ا ٱ) exactly as they are in the input.
+        String bare = stripMarks(text);
+        if (bare.isEmpty()) return new RawiPass(bare, new int[0], new float[0]);
+        RawiNative model = rawi;
+        if (model == null) return null;
 
         // Tokenize: flatten Hamza variants only for model vocabulary lookup,
         // but keep the original characters in 'bare' for reassembly.
@@ -258,45 +567,90 @@ public class ArabicDiacritizer {
             Integer id = charToIdx.get(String.valueOf(mapped));
             tokenIds[i] = id != null ? id : unkId;
         }
-        long[][] inputArray = new long[1][];
-        inputArray[0] = tokenIds;
-
+        int[] classes = new int[tokenIds.length];
+        float[] confidence = withConfidence ? new float[tokenIds.length] : null;
         try {
-            OnnxTensor inputTensor;
-            OrtSession.Result results;
-            synchronized (inferLock) {
-                inputTensor = OnnxTensor.createTensor(ortEnv, inputArray);
-                results = ortSession.run(Collections.singletonMap("input", inputTensor));
-            }
-            OnnxValue outputTensor = results.get(0);
-            Object outputValue = outputTensor.getValue();
-            long[] diacIds = extractIds(outputValue);
-            inputTensor.close();
-            results.close();
-            if (diacIds == null) return null;
-
-            // Reassemble: attach predicted diacritics to the ORIGINAL characters
-            // (preserving أ إ آ ؤ ئ ء ى ا exactly as in the input).
-            StringBuilder out = new StringBuilder();
-            for (int i = 0; i < bare.length(); i++) {
-                char ch = bare.charAt(i);
-                out.append(ch);
-                if (i < diacIds.length && Character.isLetter(ch)) {
-                    String mark = idxToDiac.get((int) diacIds[i]);
-                    if (mark != null && !mark.isEmpty()) out.append(mark);
-                }
-            }
-            return out.toString();
+            if (!model.run(tokenIds, tokenIds.length, classes, confidence)) return null;
         } catch (Throwable e) {
             Log.e(TAG, "Error during whole-string diacritization", e);
             return null;
         }
+        return new RawiPass(bare, classes, confidence);
+    }
+
+    /**
+     * Characters {@code from} to {@code to} of {@code bare} with Rawi's diacritics: each predicted mark is
+     * attached to its ORIGINAL letter (أ إ آ ؤ ئ ء ى ا are kept exactly as in the input).
+     */
+    private String decode(String bare, int[] classes, int from, int to) {
+        StringBuilder out = new StringBuilder((to - from) * 2);
+        for (int i = from; i < to; i++) {
+            char ch = bare.charAt(i);
+            out.append(ch);
+            if (i < classes.length && Character.isLetter(ch)) {
+                String mark = idxToDiac.get(classes[i]);
+                if (mark != null && !mark.isEmpty()) out.append(mark);
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * Rawi + Barq, as in Fasih for NVDA 2.1: Rawi's diacritics, except that a word of two characters or more
+     * on which Rawi is unsure anywhere (confidence below {@link #RAWI_BARQ_GATE}) is taken whole from Barq
+     * ({@code theirsText}), since the two make different mistakes. When Barq splits the text into a different
+     * number of words, the words cannot be matched and Rawi's diacritics are used, as in Fasih for NVDA.
+     */
+    private String mergeWithBarq(RawiPass pass, String theirsText) {
+        if (pass.confidence == null) return decode(pass.bare, pass.classes, 0, pass.bare.length());
+        String[] pieces = pass.bare.split(" ", -1);
+        String[] theirs = theirsText.split(" ", -1);
+        if (theirs.length != pieces.length) return decode(pass.bare, pass.classes, 0, pass.bare.length());
+        StringBuilder out = new StringBuilder(pass.bare.length() * 2);
+        int pos = 0;
+        for (int k = 0; k < pieces.length; k++) {
+            String word = pieces[k];
+            int end = pos + word.length();
+            String seg = null;
+            if (word.length() > 1 && !theirs[k].isEmpty()) {
+                float min = 1f;
+                for (int i = pos; i < end; i++) min = Math.min(min, pass.confidence[i]);
+                if (min < RAWI_BARQ_GATE) seg = theirs[k];
+            }
+            if (k > 0) out.append(' ');
+            out.append(seg != null ? seg : decode(pass.bare, pass.classes, pos, end));
+            pos = end + 1;
+        }
+        return out.toString();
+    }
+
+    /** Barq's diacritics for {@code text} when Barq is loaded, else null (it is never loaded from here). */
+    /** Barq for one text Rawi did not answer, opened if needed and kept open, as for short texts. */
+    private String barqForFailedRawi(String text) {
+        barq engine;
+        synchronized (this) {
+            if (!DiacritizerModelHelper.isBarqOpen(barqEngine) && !barqFailed) {
+                openBarqLocked();
+            }
+            engine = barqEngine;
+        }
+        if (!DiacritizerModelHelper.isBarqOpen(engine)) {
+            return null;
+        }
+        String result = DiacritizerModelHelper.diacritizeBarq(engine, text);
+        return result == null || result.trim().isEmpty() ? null : result;
+    }
+
+    private String diacritizeWithBarqIfOpen(String text) {
+        barq engine = barqEngine;
+        if (!DiacritizerModelHelper.isBarqOpen(engine)) return null;
+        return DiacritizerModelHelper.diacritizeBarq(engine, text);
     }
 
     /**
      * Returns true for Arabic combining diacritical marks, Hamza combining
      * marks (U+0654/U+0655), superscript alef, and tatweel — characters that
-     * should be stripped before feeding text to the ONNX model, but that are
+     * should be stripped before feeding text to the Rawi model, but that are
      * NOT base letters. This deliberately does NOT strip Hamza seat characters
      * (أ إ آ ؤ ئ ء ٱ) which are base letters and must be preserved.
      */
@@ -312,24 +666,6 @@ public class ArabicDiacritizer {
     private int unkForVocab() {
         Integer unk = charToIdx.get("<UNK>");
         return unk != null ? unk : 1;
-    }
-
-    private static long[] extractIds(Object outputValue) {
-        if (outputValue instanceof long[][]) return ((long[][]) outputValue)[0];
-        if (outputValue instanceof long[]) return (long[]) outputValue;
-        if (outputValue instanceof int[][]) {
-            int[] a = ((int[][]) outputValue)[0];
-            long[] r = new long[a.length];
-            for (int i = 0; i < a.length; i++) r[i] = a[i];
-            return r;
-        }
-        if (outputValue instanceof int[]) {
-            int[] a = (int[]) outputValue;
-            long[] r = new long[a.length];
-            for (int i = 0; i < a.length; i++) r[i] = a[i];
-            return r;
-        }
-        return null;
     }
 
     private char mapCharForVocab(char c) {
@@ -501,6 +837,9 @@ public class ArabicDiacritizer {
     }
 
     private void releaseBarqLocked() {
+        barqFailed = false;
+        barqReported = false;
+        barqStandIn = false;
         if (barqEngine != null) {
             DiacritizerModelHelper.closeBarq(barqEngine);
             barqEngine = null;
@@ -508,19 +847,18 @@ public class ArabicDiacritizer {
     }
 
     private void releaseRawiLocked() {
-        try {
-            if (ortSession != null) {
-                ortSession.close();
-            }
-            if (ortEnv != null) {
-                ortEnv.close();
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "Error releasing ONNX resources", e);
-        }
-        ortSession = null;
-        ortEnv = null;
+        RawiNative model = rawi;
+        rawi = null;
         isLoaded = false;
+        rawiFailed = false;
+        rawiReported = false;
+        if (model != null) {
+            try {
+                model.close();
+            } catch (Throwable t) {
+                Log.w(TAG, "Error releasing Rawi", t);
+            }
+        }
     }
 
     public synchronized void release() {

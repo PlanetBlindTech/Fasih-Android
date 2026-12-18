@@ -3,6 +3,11 @@ package org.pbt.fasih;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuItem;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
@@ -17,6 +22,53 @@ public class VoiceLanguagesActivity extends AppCompatActivity {
     private LanguageAdapter adapter;
     private final List<VoiceCatalogData.LanguageSpec> languages = new ArrayList<>();
     private ListView listView;
+
+    private final ActivityResultLauncher<Intent> importLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() == RESULT_OK && result.getData() != null && result.getData().getData() != null) {
+                    VoicePackUi.importPack(this, result.getData().getData(), installed -> reloadLanguages());
+                }
+            });
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        getMenuInflater().inflate(R.menu.voice_languages_options, menu);
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(@NonNull MenuItem item) {
+        int id = item.getItemId();
+        if (id == R.id.action_pack_import) {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed",
+                    "application/octet-stream", "application/vnd.nvda.addon"});
+            try {
+                importLauncher.launch(intent);
+            } catch (Exception ignored) {
+            }
+            return true;
+        }
+        if (id == R.id.action_pack_export_all) {
+            VoicePackUi.exportAll(this);
+            return true;
+        }
+        if (id == R.id.action_pack_create) {
+            VoicePackUi.createPack(this);
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        // The "save as" screen of a voice pack export.
+        if (!VoicePackUi.onActivityResult(this, requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data);
+        }
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {

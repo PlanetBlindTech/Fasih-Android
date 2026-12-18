@@ -20,6 +20,7 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.preference.PreferenceManager;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -55,6 +56,16 @@ public final class ErrorReportHelper {
 
     /** Shows the error notification; tapping it opens the error dialog. */
     static void notifyError(Context context) {
+        notifyError(context, R.string.error_dialog_title);
+    }
+
+    /** The dialog and notification title for {@code report}: the Rawi or Barq one, or the general one. */
+    static int titleFor(String report) {
+        return CrashReporter.isRawiReport(report) ? R.string.rawi_error_title
+                : CrashReporter.isBarqReport(report) ? R.string.barq_error_title : R.string.error_dialog_title;
+    }
+
+    static void notifyError(Context context, int titleRes) {
         if (context == null) {
             return;
         }
@@ -84,7 +95,7 @@ public final class ErrorReportHelper {
             PendingIntent tap = PendingIntent.getActivity(app, NOTIFICATION_ID, open, flags);
             Notification notification = builder
                     .setSmallIcon(android.R.drawable.stat_notify_error)
-                    .setContentTitle(app.getString(R.string.error_dialog_title))
+                    .setContentTitle(app.getString(titleRes))
                     .setContentText(app.getString(R.string.error_notification_text))
                     .setContentIntent(tap)
                     .setOnlyAlertOnce(true)
@@ -133,8 +144,13 @@ public final class ErrorReportHelper {
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(pad, dp(activity, 8), pad, 0);
 
+            boolean rawi = CrashReporter.isRawiReport(report);
+            boolean barq = CrashReporter.isBarqReport(report);
             TextView message = new TextView(activity);
-            message.setText(R.string.error_dialog_message);
+            message.setText(rawi ? (switched(activity, CrashReporter.PREF_RAWI_SWITCHED) ? R.string.rawi_error_message_switched
+                    : R.string.rawi_error_message_kept)
+                    : barq ? (switched(activity, CrashReporter.PREF_BARQ_SWITCHED) ? R.string.barq_error_message_switched
+                    : R.string.barq_error_message_kept) : R.string.error_dialog_message);
             message.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
             box.addView(message, matchWidth(activity, 16));
 
@@ -151,7 +167,7 @@ public final class ErrorReportHelper {
             box.addView(ok, matchWidth(activity, 8));
 
             final AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
-                    .setTitle(R.string.error_dialog_title)
+                    .setTitle(titleFor(report))
                     .setView(box)
                     .create();
             email.setOnClickListener(v -> {
@@ -173,6 +189,15 @@ public final class ErrorReportHelper {
             Log.w(TAG, "Could not show the error dialog", t);
             dialogShowing = false;
             finishIfHost(activity);
+        }
+    }
+
+    private static boolean switched(Context context, String pref) {
+        try {
+            return PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext())
+                    .getBoolean(pref, true);
+        } catch (Throwable t) {
+            return true;
         }
     }
 

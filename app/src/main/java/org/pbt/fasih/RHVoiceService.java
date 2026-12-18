@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.media.AudioFormat;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -27,12 +28,15 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Future;
 
 public final class RHVoiceService extends TextToSpeechService implements LifecycleOwner {
@@ -208,10 +212,14 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
     private final BroadcastReceiver configReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            PronunciationRules.reload(RHVoiceService.this);
             if (userDictionary != null) {
                 // Reloads only when the dictionary file actually changed.
                 userDictionary.checkAndReload();
             }
+            // Default entries stopped or replaced from the default dictionary screen.
+            final Context appContext = getApplicationContext();
+            new Thread(() -> DictionaryManager.refreshDefaultRules(appContext), "fasih-default-dict").start();
             syncDiacritizerModel();
             if (ConsonantRepairHelper.shouldReloadEngine(RHVoiceService.this, intent)) {
                 ConsonantRepairHelper.submitReload(RHVoiceService.this::reloadEngineAfterRepair);
@@ -220,6 +228,41 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
             }
         }
     };
+
+    private volatile boolean clientBound;
+
+    private boolean diacritizationWanted() {
+        try {
+            return PreferenceManager.getDefaultSharedPreferences(getApplicationContext()).getBoolean("diacritize_arabic", true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private boolean diacritizerReady() {
+        return diacritizer != null && (diacritizer.isLoaded() || !diacritizationWanted());
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_BACKGROUND) {
+            releaseWhenMemoryLow();
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        releaseWhenMemoryLow();
+    }
+
+    private void releaseWhenMemoryLow() {
+        if (handler != null) {
+            handler.removeCallbacks(idleReleaseRunnable);
+            handler.post(idleReleaseRunnable);
+        }
+    }
 
     private void releaseIfIdle() {
         synchronized (initLock) {
@@ -238,6 +281,9 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
     }
 
     private void scheduleIdleRelease(long delayMs) {
+        if (clientBound && delayMs == IDLE_RELEASE_DELAY_MS) {
+            return;
+        }
         if (handler != null) {
             handler.removeCallbacks(idleReleaseRunnable);
             handler.postDelayed(idleReleaseRunnable, delayMs);
@@ -251,7 +297,7 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
     }
 
     private boolean modelsReady() {
-        return isInitComplete && ttsManager.isEngineReady() && diacritizer != null && diacritizer.isLoaded();
+        return isInitComplete && ttsManager.isEngineReady() && diacritizerReady();
     }
 
     private void triggerModelPreload() {
@@ -305,7 +351,9 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
             if (diacritizer == null) {
                 diacritizer = new ArabicDiacritizer(getApplicationContext());
             }
-            if (warmUp) {
+            if (!diacritizationWanted()) {
+                Log.i(TAG, "Automatic diacritization is off: the diacritizer loads when it is first needed");
+            } else if (warmUp) {
                 if (diacritizer.load()) {
                     diacritizer.warmup();
                 }
@@ -516,6 +564,15 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
         return speaking;
     }
 
+    /** Why the last request failed (for Convert text to audio's report); null once read. */
+    private static volatile String lastFailure;
+
+    static String takeLastFailure() {
+        String f = lastFailure;
+        lastFailure = null;
+        return f;
+    }
+
     /** Uptime of the last start, end or stop of a request. */
     private volatile long lastRequestActivity;
 
@@ -530,7 +587,14 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
 
     @Override
     public void onCreate() {
+        try {
+            AddonText.init(this);
+        } catch (Throwable t) {
+            Log.e(TAG, "Text rules not initialized", t);
+        }
         userDictionary = new DictionaryManager.UserDict(this);
+        VoiceSettings.init(this);
+        PronunciationRules.reload(this);
         LocalBroadcastManager.getInstance(this)
                 .registerReceiver(configReceiver, new IntentFilter(ACTION_CONFIG_CHANGE));
         diacritizer = new ArabicDiacritizer(this);
@@ -576,6 +640,115 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
         }
     }
 
+    /**
+     * Every voice the engine has spoken with stays in memory until the engine is shut down. Someone who tries
+     * voice after voice fills the memory, and on a 32-bit phone loading one more voice then crashed the process
+     * (HTS_calloc writes into a failed allocation). When voices that are no longer in use pile up, the engine is
+     * replaced by a fresh one before {@code keep} is loaded: the voices in use load again on their own.
+     */
+    void recycleEngineIfCrowded(Tts tts, String... keep) {
+        if (tts == null || tts.engine == null) {
+            return;
+        }
+        try {
+            Set<String> used = tts.engine.usedVoices();
+            if (used.size() < staleVoiceLimit()) {
+                return;                                   // too few voices loaded for any to be in the way
+            }
+            Set<String> wanted = new HashSet<>();
+            addVoiceKeys(wanted, VoiceSelectorHelper.getDefaultPrimaryVoice(this));
+            addVoiceKeys(wanted, VoiceSelectorHelper.resolveSecondaryVoice(this));
+            // the voices chosen for numbers and emojis are in use too
+            SharedPreferences voicePrefs = PreferenceManager.getDefaultSharedPreferences(this);
+            for (String key : new String[]{"voice_for_numbers", "voice_for_emojis"}) {
+                String chosen = voicePrefs.getString(key, "");
+                if (chosen != null && !chosen.trim().isEmpty()) {
+                    addVoiceKeys(wanted, VoiceCatalog.resolveEngineVoiceName(this, chosen.trim()));
+                }
+            }
+            if (keep != null) {
+                for (String voice : keep) {
+                    addVoiceKeys(wanted, voice);
+                    rememberRequestVoice(voice);
+                }
+            }
+            for (String voice : recentRequestVoices()) {
+                addVoiceKeys(wanted, voice);
+            }
+            int stale = 0;
+            for (String voice : used) {
+                if (!wanted.contains(voice)) {
+                    stale++;
+                }
+            }
+            if (stale < staleVoiceLimit() && used.size() <= staleVoiceLimit() + MAX_KEPT_VOICES) {
+                return;
+            }
+            TTSEngine fresh = new TTSEngine("", Config.getDir(this).getAbsolutePath(), paths, "", CoreLogger.instance);
+            TTSEngine old = tts.engine;
+            tts.engine = fresh;
+            old.shutdown();
+            Log.i(TAG, "Engine renewed: " + stale + " voices no longer in use were in memory");
+        } catch (Throwable e) {
+            Log.w(TAG, "Engine renewal failed; the current engine is kept", e);
+        }
+    }
+
+    private static final int MAX_KEPT_VOICES = 5;
+    private static final int RECENT_VOICES = 2;
+    private static final long RECENT_VOICE_MS = 10 * 60 * 1000;
+    private final java.util.LinkedHashMap<String, Long> recentVoices = new java.util.LinkedHashMap<>();
+
+    private void rememberRequestVoice(String voice) {
+        if (voice == null || voice.trim().isEmpty()) {
+            return;
+        }
+        synchronized (recentVoices) {
+            recentVoices.remove(voice);
+            recentVoices.put(voice, android.os.SystemClock.uptimeMillis());
+            while (recentVoices.size() > RECENT_VOICES) {
+                recentVoices.remove(recentVoices.keySet().iterator().next());
+            }
+        }
+    }
+
+    private List<String> recentRequestVoices() {
+        List<String> out = new java.util.ArrayList<>();
+        long now = android.os.SystemClock.uptimeMillis();
+        synchronized (recentVoices) {
+            for (java.util.Map.Entry<String, Long> e : recentVoices.entrySet()) {
+                if (now - e.getValue() <= RECENT_VOICE_MS) {
+                    out.add(e.getKey());
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void addVoiceKeys(Set<String> out, String profile) {
+        if (profile == null) {
+            return;
+        }
+        for (String part : profile.split("\\+")) {
+            String name = part.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!name.isEmpty()) {
+                out.add(name);
+            }
+        }
+    }
+
+    /** How many voices not in use may stay loaded: one on a 32-bit process, two on a 64-bit one. */
+    private static int staleVoiceLimit() {
+        boolean is64;
+        if (Build.VERSION.SDK_INT >= 23) {
+            is64 = android.os.Process.is64Bit();
+        } else {
+            String arch = System.getProperty("os.arch", "");
+            is64 = arch.contains("64");
+        }
+        return is64 ? 2 : 1;
+    }
+
     /** Pre-warms the installed voices (or just {@code voiceName}) in the background. */
     public void kickVoiceWarmup(String voiceName) {
         ArabicSymbolHelper.scheduleAllVoicesWarmup(this, ttsManager, voiceName);
@@ -615,14 +788,17 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
 
     @Override
     public IBinder onBind(Intent intent) {
+        clientBound = true;
         cancelIdleRelease();
         triggerModelPreload();
         lifecycleDispatcher.onServicePreSuperOnBind();
-        return super.onBind(intent);
+        // Android 17 throws on the old way of asking for the accessibility stream; see TtsBinderGuard.
+        return TtsBinderGuard.wrap(super.onBind(intent));
     }
 
     @Override
     public boolean onUnbind(Intent intent) {
+        clientBound = false;
         scheduleIdleRelease(UNBIND_RELEASE_DELAY_MS);
         return super.onUnbind(intent);
     }
@@ -644,6 +820,8 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
             diacritizer.release();
             diacritizer = null;
         }
+        // A request still running on the synthesis thread stops at its next chunk.
+        speaking = false;
         prefetchExecutor.shutdownNow();
         if (handler != null) {
             handler.removeCallbacksAndMessages(null);
@@ -662,7 +840,19 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
     @Override
     public String onGetDefaultVoiceNameFor(String lang, String country, String variant) {
         // Under the name the voice has in onGetVoices(), so TextToSpeech.getVoice() finds it.
-        return VoiceCatalog.systemNameOf(this, VoiceSelectorHelper.getDefaultPrimaryVoice(this));
+        // Arabic: the user's own voice. Another language: the voice the user installed last for it.
+        String name = null;
+        try {
+            boolean arabic = lang == null || lang.isEmpty() || "ar".equalsIgnoreCase(lang) || "ara".equalsIgnoreCase(lang);
+            VoiceCatalog.InstalledVoice latest = arabic ? null : VoiceCatalog.latestVoiceForLanguage(this, lang);
+            name = latest != null ? latest.systemName : null;
+        } catch (Throwable ignored) {
+        }
+        if (name == null) {
+            name = VoiceCatalog.systemNameOf(this, VoiceSelectorHelper.getDefaultPrimaryVoice(this));
+        }
+        VoiceSelectorHelper.noteHandedDefault(name);
+        return name;
     }
 
     @Override
@@ -672,7 +862,11 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
 
     @Override
     public int onIsValidVoiceName(String voiceName) {
-        return VoiceCatalog.isValidInstalledVoiceName(this, voiceName);
+        int result = VoiceCatalog.isValidInstalledVoiceName(this, voiceName);
+        if (result == TextToSpeech.SUCCESS) {
+            VoiceSelectorHelper.recordValidatedVoice(this, voiceName);
+        }
+        return result;
     }
 
     @Override
@@ -698,6 +892,7 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
     @Override
     protected void onStop() {
         speaking = false;
+        CadenceVoices.cancel();
         lastRequestActivity = android.os.SystemClock.uptimeMillis();
         SpeechRequests.stopAll();
         Future<?> f = currentPrefetchFuture;
@@ -795,7 +990,7 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
                 if (symbol != null) {
                     return symbol;
                 }
-                return FasihPrepHelper.markWasl(FasihPrepHelper.pausalEnding(FasihPrepHelper.alifFatha(single)));
+                return FasihPrepHelper.singleCharName(this, text, single);
             }
         }
 
@@ -826,7 +1021,9 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
         try {
             String processed = processArabicText(chunk, false);
             return processed != null ? processed.replace(TATWEEL, "") : null;
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // Whatever fails in the text rules, the chunk is still spoken as written.
+            Log.e(TAG, "Preprocessing failed", e);
             return chunk.replace(TATWEEL, "");
         } finally {
             BilingualSegmenter.clearContextScript();
@@ -837,9 +1034,26 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
      * For each chunk, the language a letterless chunk (a number alone on its line) should take:
      * the language of the chunk before it, else of the chunk after it, else of the phone.
      */
-    private static int[] contextScripts(List<String> chunks) {
+    /**
+     * The language the calling app gave the request (a screen reader gives its interface language): the
+     * language of text without letters ("0:04", "50%"). 0 when the request has none.
+     */
+    private volatile int requestScript;
+
+    static int scriptOfLanguage(String language) {
+        if (language == null || language.trim().isEmpty()) {
+            return 0;
+        }
+        String l = language.trim().toLowerCase(java.util.Locale.ROOT);
+        return l.equals("ara") || l.equals("ar") || l.startsWith("ar-") || l.startsWith("ar_")
+                ? BilingualSegmenter.SCRIPT_ARABIC : BilingualSegmenter.SCRIPT_SECONDARY;
+    }
+
+    private int[] contextScripts(List<String> chunks) {
         int[] scripts = new int[chunks.size()];
-        int deviceScript = "ar".equals(java.util.Locale.getDefault().getLanguage())
+        // Text without letters follows the request's language; failing that, the language of Fasih itself.
+        int deviceScript = requestScript != 0 ? requestScript
+                : "ar".equals(java.util.Locale.getDefault().getLanguage())
                 ? BilingualSegmenter.SCRIPT_ARABIC : BilingualSegmenter.SCRIPT_SECONDARY;
         int previous = 0;
         for (int i = 0; i < chunks.size(); i++) {
@@ -875,20 +1089,29 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
     protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
         SpeechRequests.bind(SpeechRequests.current());
         try {
+            // Fasih's own "convert with independent settings" brings its settings with the request.
+            ConvertSettings.begin(request != null && (Build.VERSION.SDK_INT < 24
+                    || request.getCallerUid() == android.os.Process.myUid()) ? request.getParams() : null);
             synthesize(request, callback);
         } finally {
+            ConvertSettings.end();
             SpeechRequests.unbind();
         }
     }
 
     private void synthesize(SynthesisRequest request, SynthesisCallback callback) {
         lastRequestActivity = android.os.SystemClock.uptimeMillis();
+        try {
+            requestScript = request != null ? scriptOfLanguage(request.getLanguage()) : 0;
+        } catch (Throwable t) {
+            requestScript = 0;
+        }
         ArabicSymbolHelper.boostAudioThread();
         cancelIdleRelease();
         if (!isInitComplete || !ttsManager.isEngineReady()) {
             // Do not block on the preload latch: ensureModelsReadySynchronous()
             // takes the init lock and so waits for a running preload anyway.
-            if (!ttsManager.isEngineReady() || diacritizer == null || !diacritizer.isLoaded()) {
+            if (!ttsManager.isEngineReady() || !diacritizerReady()) {
                 ensureModelsReadySynchronous();
             }
         }
@@ -896,17 +1119,25 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
         Tts tts = ttsManager.acquireForSynthesis();
         if (tts == null) {
             Log.e(TAG, "Engine not ready");
+            lastFailure = "engine not ready";
             callback.error();
             return;
         }
         try {
             speaking = true;
             String rawText = request.getText();
+            // The app asking (Android 7+): its own voice choices count, and an enabled screen reader follows Fasih.
+            final int callerUid = Build.VERSION.SDK_INT >= 24
+                    ? VoiceSelectorHelper.appUid(request.getCallerUid()) : VoiceSelectorHelper.NO_UID;
             // A non-Arabic voice chosen by the calling app reads the whole text on its own.
-            String directVoice = VoiceSelectorHelper.requestedSecondaryVoice(this, request.getVoiceName());
+            String directVoice = VoiceSelectorHelper.requestedSecondaryVoice(this, request.getVoiceName(), rawText, callerUid);
+            VoiceSelectorHelper.setRequestReadsAll(directVoice != null);
             if (rawText != null) {
                 // Decorated letters (𝐇𝐞𝐥𝐥𝐨, Ⓐ, ᴀʙᴄ...) become plain before anything else reads them.
-                rawText = DecoratedTextNormalizer.normalize(rawText);
+                // With "read decorated text" off, decorated text is left out as if it were not there.
+                rawText = PronunciationRules.on(PronunciationRules.DECORATED)
+                        ? DecoratedTextNormalizer.normalize(rawText) : DecoratedTextNormalizer.remove(rawText);
+                AddonText.setWriterText(rawText);
                 if (userDictionary != null) {
                     rawText = userDictionary.applyReplacements(rawText);
                 }
@@ -914,10 +1145,14 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
             }
 
             final SynthesisParameters params = new SynthesisParameters();
-            String requestVoice = VoiceSelectorHelper.resolveVoice(this, request.getVoiceName());
+            String requestVoice = VoiceSelectorHelper.resolveVoice(this, request.getVoiceName(), callerUid);
             VoiceSelectorHelper.setRequestPrimaryVoice(
                     requestVoice.equalsIgnoreCase(VoiceSelectorHelper.getDefaultPrimaryVoice(this)) ? null : requestVoice);
             params.setVoiceProfile(requestVoice);
+            recycleEngineIfCrowded(tts, requestVoice, directVoice);
+            // A voice the app named reads the whole text on its own, whatever the text holds.
+            VoiceSelectorHelper.setRequestReadsAll(directVoice != null
+                    || VoiceSelectorHelper.isExplicitArabicRequest(this, request.getVoiceName(), callerUid));
 
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
             double appRate = readPercentPref(prefs, "language.ara.rate") / 100.0;
@@ -929,11 +1164,21 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
             BilingualHelper.lastRequestRate = requestRate;
             BilingualHelper.lastRequestPitch = requestPitch;
             double requestVolume = extractRequestVolume(request);
+            BilingualHelper.lastRequestVolume = requestVolume;
 
             VoiceCustomizationHelper.syncSettings(this);
             double rate = VoiceCustomizationHelper.calculatePrimaryRate(this, appRate, requestRate);
             double pitch = VoiceCustomizationHelper.calculatePrimaryPitch(this, appPitch, requestPitch);
             double volume = appVolume * requestVolume;
+            ConvertSettings own = ConvertSettings.active();
+            if (own != null) {
+                rate = own.engineRate();
+                pitch = own.enginePitch();
+                volume = own.engineVolume();
+                BilingualHelper.lastRequestRate = rate;
+                BilingualHelper.lastRequestPitch = pitch;
+                BilingualHelper.lastRequestVolume = 1.0;
+            }
             if (volume < 0.0) {
                 volume = 0.0;
             }
@@ -987,7 +1232,7 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
                     String text = rawText;
                     try {
                         text = isSsml ? processSsmlText(rawText) : processArabicText(rawText, isSingleChar);
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
                         Log.e(TAG, "Preprocessing failed", e);
                     }
                     if (text != null) {
@@ -1003,6 +1248,7 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
             callback.done();
         } catch (Throwable e) {
             Log.e(TAG, "Synthesis error", e);
+            lastFailure = Log.getStackTraceString(e);
             CrashReporter.captureError(this, "RHVoiceService.onSynthesizeText", e);
             callback.error();
         } finally {
@@ -1085,17 +1331,35 @@ public final class RHVoiceService extends TextToSpeechService implements Lifecyc
             final String text = chunks.get(i);
             final int script = contextScripts[i];
             index = i;
-            future = prefetchExecutor.submit(() -> {
-                SpeechRequests.bind(generation);
-                try {
-                    if (SpeechRequests.isStale()) {
-                        return null;                    // stopped before it started
+            final ConvertSettings own = ConvertSettings.active();
+            final boolean converting = ConvertSettings.converting();
+            try {
+                future = prefetchExecutor.submit(() -> {
+                    SpeechRequests.bind(generation);
+                    ConvertSettings.use(own);
+                    ConvertSettings.setConverting(converting);
+                    // A conversion has no sound playing to protect: its preparation runs at the synthesis
+                    // thread's priority, so the next piece is ready sooner (back to normal afterwards).
+                    int before = converting ? ArabicSymbolHelper.boostAudioThreadPriority() : Integer.MIN_VALUE;
+                    try {
+                        if (SpeechRequests.isStale()) {
+                            return null;                    // stopped before it started
+                        }
+                        return prepareChunk(text, script, params);
+                    } finally {
+                        if (before != Integer.MIN_VALUE) {
+                            ArabicSymbolHelper.restoreThreadPriority(before);
+                        }
+                        ConvertSettings.end();
+                        SpeechRequests.unbind();
                     }
-                    return prepareChunk(text, script, params);
-                } finally {
-                    SpeechRequests.unbind();
-                }
-            });
+                });
+            } catch (RejectedExecutionException e) {
+                // The service is being destroyed while this request is still running (its prefetch
+                // thread is already shut down): nothing is prepared ahead, take() prepares it if needed.
+                future = null;
+                return;
+            }
             currentPrefetchFuture = future;
         }
 

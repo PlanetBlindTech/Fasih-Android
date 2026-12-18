@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <item
+        android:id="@+id/action_pack_import"
+        android:title="@string/voice_pack_import"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_pack_export_all"
+        android:title="@string/voice_pack_export_all"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_pack_create"
+        android:title="@string/voice_pack_create"
+        app:showAsAction="never" />
+
+</menu>

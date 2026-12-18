@@ -15,8 +15,8 @@ import java.util.Map;
 /**
  * In-memory memoization for the voice catalog and the installed-voice scans.
  *
- * Before this class every utterance parsed the whole unified catalog JSON from disk and
- * re-scanned every voice folder (and read every voice.info) dozens of times. The cached
+ * Without it every utterance would parse the whole unified catalog JSON from disk and
+ * re-scan every voice folder (and read every voice.info) dozens of times. The cached
  * values are validated against a cheap on-disk signature (sizes and modification times of
  * the catalog file and of every voice folder), so any install, update or deletion is seen
  * immediately; within a short window the signature check itself is skipped.
@@ -89,11 +89,9 @@ public final class FasihCache {
         }
     }
 
-    // ------------------------------------------------------------------ catalog
-
     private static String catalogKey(Context context) {
         try {
-            File f = new File(new File(context.getFilesDir(), "cache"), "unified_catalog.json");
+            File f = new File(new File(context.getFilesDir(), "cache"), UnitsPackageHelper.UNIFIED_CACHE_FILE);
             if (!f.isFile()) {
                 return "none";
             }
@@ -146,8 +144,6 @@ public final class FasihCache {
             return UnitsPackageHelper.getCachedUnifiedLanguagesUncached(context);
         }
     }
-
-    // ------------------------------------------------------------ voice scans
 
     private static void appendDirSignature(StringBuilder sb, File dir) {
         sb.append(dir.lastModified()).append('|');
@@ -288,9 +284,9 @@ public final class FasihCache {
     }
 
     /**
-     * Same answer as the original VoiceCatalog.isArabicVoice, but a missing context now falls
-     * back to the application context (the audio filter used to pass null, which made every
-     * Arabic voice except Zayd look like a secondary voice), and answers are memoised until
+     * Same answer as VoiceCatalog.isArabicVoice, but a missing context falls back to the
+     * application context (with null every Arabic voice except Zayd would look like a
+     * secondary voice), and answers are memoised until
      * the installed voices or the catalog change.
      */
     public static boolean isArabicVoice(Context context, String name) {
@@ -328,8 +324,6 @@ public final class FasihCache {
             return VoiceCatalog.isArabicVoiceUncached(ctx, name);
         }
     }
-
-    // --------------------------------------------------- TTS service helpers
 
     /** onGetLanguage without the MissingResourceException some device locales trigger. */
     public static String[] safeLanguage(Locale locale) {
@@ -413,7 +407,8 @@ public final class FasihCache {
         try {
             if (context != null && name != null
                     && ("zayd".equalsIgnoreCase(name.trim()) || VoiceCatalog.BUNDLED_ZAYD_SYSTEM_NAME.equalsIgnoreCase(name.trim()))
-                    && VoiceCatalog.getInstalledArabicVoices(context).isEmpty() && bundledZaydAvailable(context)) {
+                    && CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) == 0
+                    && bundledZaydAvailable(context)) {
                 return 0;
             }
         } catch (Throwable ignored) {

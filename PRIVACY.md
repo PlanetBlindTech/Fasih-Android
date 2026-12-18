@@ -1,7 +1,7 @@
 # Privacy Policy
 
 Fasih for Android, by Planet Blind Tech
-Effective date: December 5, 2026
+Effective date: December 17, 2026
 
 [العربية](#سياسة-الخصوصية)
 
@@ -13,7 +13,7 @@ Nothing. Fasih has no accounts, no ads, no analytics and no tracking. We do not 
 
 ## The text you hear
 
-Every text Fasih speaks is processed on your device only. It is never sent to us or to anyone else.
+Every text Fasih speaks, and every text or file you diacritize or convert to audio, is processed on your device only. It is never sent to us or to anyone else. Backups and exported files are saved only where you choose.
 
 ## Internet use
 
@@ -28,9 +28,11 @@ When an error happens, Fasih shows you a report that you can copy. Nothing is se
 ## Permissions
 
 - Internet and network state: to download voices and language data.
-- Notifications: to show download progress and error notices.
-- Foreground service and wake lock: to keep a download running until it finishes.
+- Notifications: to show the progress of downloads, conversions to audio and voice network training, and error notices.
+- Foreground service and wake lock: to keep a download, a conversion or a training running until it finishes.
 - Run at startup: to resume interrupted downloads after the phone restarts.
+- Battery optimization exemption: asked only when you press Stop battery optimization or agree to it before working in the background, so that the phone does not stop Fasih.
+- Install packages: to install an app update that you chose to download.
 
 ## Children
 
@@ -50,7 +52,7 @@ https://t.me/PlanetBlindTech
 # سياسة الخصوصية
 
 تطبيق فصيح للأندرويد، من Planet Blind Tech
-تاريخ السريان: 5 ديسمبر 2026
+تاريخ السريان: 17 ديسمبر 2026
 
 فصيح محرك لتحويل النص إلى كلام. تشمل هذه السياسة كل نسخ التطبيق التي ننشرها.
 
@@ -60,11 +62,11 @@ https://t.me/PlanetBlindTech
 
 ## النص الذي تسمعه
 
-يعالَج كل نص ينطقه فصيح على جهازك فقط، ولا يُرسل إلينا ولا إلى أي جهة أخرى.
+يعالَج كل نص ينطقه فصيح، وكل نص أو ملف تشكّله أو تحوّله إلى صوت، على جهازك فقط، ولا يُرسل إلينا ولا إلى أي جهة أخرى. وتُحفظ النسخ الاحتياطية والملفات المصدَّرة في المكان الذي تختاره فقط.
 
 ## استخدام الإنترنت
 
-يتصل فصيح بالإنترنت فقط لتنزيل ما تطلبه: قائمة الأصوات والأصوات وبيانات اللغات وعينات الأصوات. تأتي هذه الملفات من GitHub ومن موقع rhvoice.org. وتتحقق النسخة المنشورة على GitHub أيضًا من وجود إصدارات جديدة للتطبيق.
+يتصل فصيح بالإنترنت فقط لتحميل ما تطلبه: قائمة الأصوات والأصوات وبيانات اللغات وعينات الأصوات. تأتي هذه الملفات من GitHub ومن موقع rhvoice.org. وتتحقق النسخة المنشورة على GitHub أيضًا من وجود إصدارات جديدة للتطبيق.
 
 لا يرسل التطبيق أي بيانات شخصية مع هذه الطلبات. وكأي موقع، تستقبل هذه الخوادم عنوان IP وتفاصيل الاتصال الأساسية وفق سياسات الخصوصية الخاصة بها.
 
@@ -74,10 +76,12 @@ https://t.me/PlanetBlindTech
 
 ## الأذونات
 
-- الإنترنت وحالة الشبكة: لتنزيل الأصوات وبيانات اللغات.
-- الإشعارات: لعرض تقدم التنزيل وتنبيهات الأخطاء.
-- الخدمة في المقدمة وإبقاء الجهاز نشطًا: لإكمال التنزيل حتى ينتهي.
-- التشغيل عند بدء الجهاز: لاستئناف التنزيلات المتوقفة بعد إعادة التشغيل.
+- الإنترنت وحالة الشبكة: لتحميل الأصوات وبيانات اللغات.
+- الإشعارات: لعرض تقدم التحميل وتحويل النص إلى صوت وتدريب شبكات الأصوات، وتنبيهات الأخطاء.
+- الخدمة في المقدمة وإبقاء الجهاز نشطًا: لإكمال التحميل أو التحويل أو التدريب حتى ينتهي.
+- التشغيل عند بدء الجهاز: لاستئناف التحميلات المتوقفة بعد إعادة التشغيل.
+- استثناء التطبيق من تحسين البطارية: لا يُطلب إلا عند ضغطك «إيقاف تحسين البطارية» أو موافقتك قبل العمل في الخلفية، حتى لا يوقف الهاتف فصيح.
+- تثبيت الحزم: لتثبيت تحديث للتطبيق اخترت تحميله.
 
 ## الأطفال
 

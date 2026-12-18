@@ -54,9 +54,17 @@ public final class UserDictEngine {
         /** Position in the user's list, for stable ordering. */
         public final int order;
         public final boolean isPureSymbolOrEmoji;
+        /** A regular expression entry: matched as written, after the plain entries. */
+        public final boolean regex;
 
         public CompiledUserRule(String original, String replacement, Pattern pattern, int strippedLength,
                                 int diacriticCount, int order, boolean isPureSymbolOrEmoji) {
+            this(original, replacement, pattern, strippedLength, diacriticCount, order, isPureSymbolOrEmoji, false);
+        }
+
+        public CompiledUserRule(String original, String replacement, Pattern pattern, int strippedLength,
+                                int diacriticCount, int order, boolean isPureSymbolOrEmoji, boolean regex) {
+            this.regex = regex;
             this.original = original;
             this.replacement = replacement;
             this.pattern = pattern;
@@ -113,10 +121,6 @@ public final class UserDictEngine {
             this.replacement = replacement;
         }
     }
-
-    // ---------------------------------------------------------------------
-    // Placeholders
-    // ---------------------------------------------------------------------
 
     /** Stores {@code replacement} in the next slot (round robin) and returns its placeholder. */
     public static char allocateSlot(String replacement) {
@@ -283,27 +287,36 @@ public final class UserDictEngine {
         return out.toString();
     }
 
-    // ---------------------------------------------------------------------
     // Compiling and applying rules
-    // ---------------------------------------------------------------------
 
     /**
      * Compiles the user entries, longest key first; among equal lengths,
-     * diacritized keys before plain ones, then by the user's order.
+     * diacritized keys before plain ones, then by the user's order. Regular
+     * expression entries come after all of them, in the user's order.
      */
     public static List<CompiledUserRule> compileRules(List<DictionaryManager.UserEntry> entries) {
         if (entries == null || entries.isEmpty()) {
             return Collections.emptyList();
         }
         List<CompiledUserRule> rules = new ArrayList<>();
+        List<CompiledUserRule> regexRules = new ArrayList<>();
         for (int i = 0; i < entries.size(); i++) {
             DictionaryManager.UserEntry entry = entries.get(i);
             if (entry == null) {
                 continue;
             }
+            if (entry.isRegex()) {
+                Pattern pattern = RegexRuleHelper.compile(entry.getOriginal());
+                if (pattern != null) {
+                    regexRules.add(new CompiledUserRule(entry.getOriginal(), entry.getReplacement(), pattern,
+                            0, 0, i, false, true));
+                }
+                continue;
+            }
             String original = entry.getOriginal();
             String replacement = entry.getReplacement();
-            if (original == null || original.trim().isEmpty() || replacement == null || replacement.trim().isEmpty()) {
+            if (original == null || original.trim().isEmpty() || replacement == null
+                    || (replacement.trim().isEmpty() && !entry.isIgnore())) {
                 continue;
             }
             String key = ArabicSymbolHelper.cleanInvisible(original).trim();
@@ -339,6 +352,7 @@ public final class UserDictEngine {
             }
             return Integer.compare(a.order, b.order);
         });
+        rules.addAll(regexRules);
         return rules;
     }
 
@@ -387,8 +401,16 @@ public final class UserDictEngine {
         int len = text.length();
         boolean[] taken = new boolean[len];
         List<SpanMatch> matches = new ArrayList<>();
+        List<CompiledUserRule> regexRules = null;
         for (CompiledUserRule rule : rules) {
             if (rule.pattern == null) {
+                continue;
+            }
+            if (rule.regex) {
+                if (regexRules == null) {
+                    regexRules = new ArrayList<>();
+                }
+                regexRules.add(rule);
                 continue;
             }
             Matcher matcher = rule.pattern.matcher(text);
@@ -415,6 +437,29 @@ public final class UserDictEngine {
                     taken[k] = true;
                 }
                 matches.add(new SpanMatch(start, end, rule.replacement));
+            }
+        }
+        if (regexRules != null) {
+            for (List<RegexRuleHelper.RegexMatch> found : RegexRuleHelper.findAll(text, regexRules)) {
+                for (RegexRuleHelper.RegexMatch match : found) {
+                    if (match.start < 0 || match.end > len || match.start >= match.end) {
+                        continue;
+                    }
+                    boolean overlaps = false;
+                    for (int k = match.start; k < match.end; k++) {
+                        if (taken[k]) {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+                    if (overlaps) {
+                        continue;
+                    }
+                    for (int k = match.start; k < match.end; k++) {
+                        taken[k] = true;
+                    }
+                    matches.add(new SpanMatch(match.start, match.end, match.replacement));
+                }
             }
         }
         if (matches.size() > 1) {
@@ -622,10 +667,6 @@ public final class UserDictEngine {
         String cleaned = ArabicSymbolHelper.cleanInvisible(text);
         return cleaned.isEmpty() ? text : cleaned;
     }
-
-    // ---------------------------------------------------------------------
-    // Character classes
-    // ---------------------------------------------------------------------
 
     private static boolean isPureSymbolOrEmojiString(String text) {
         for (int i = 0; i < text.length(); i++) {

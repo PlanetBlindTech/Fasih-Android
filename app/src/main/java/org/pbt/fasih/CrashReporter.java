@@ -158,9 +158,61 @@ public final class CrashReporter {
      * and announced by a notification. An error already reported is not reported again.
      */
     private static void report(Context context, String report) {
+        report(context, report, false);
+    }
+
+    static final String RAWI_SOURCE = "ArabicDiacritizer.loadRawi";
+    static final String PREF_RAWI_SWITCHED = "rawi_error_switched_to_barq";
+
+    /**
+     * Rawi cannot run on this phone: the Rawi error dialog (its own title and text, the usual buttons), shown
+     * each time Rawi is chosen and fails, not only the first time.
+     */
+    public static void reportRawiFailure(Context context, String details, boolean switchedToBarq) {
+        if (context == null) return;
+        try {
+            Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            PreferenceManager.getDefaultSharedPreferences(app).edit().putBoolean(PREF_RAWI_SWITCHED, switchedToBarq).apply();
+        } catch (Throwable ignored) {
+        }
+        String report = formatErrorReport(context, "PROBLEM: " + RAWI_SOURCE, Thread.currentThread().getName(),
+                new IllegalStateException(details));
+        Log.e(TAG, report);
+        report(context, report, true);
+    }
+
+    static boolean isRawiReport(String report) {
+        return report != null && report.contains("Type: PROBLEM: " + RAWI_SOURCE + "\n");
+    }
+
+    static final String BARQ_SOURCE = "ArabicDiacritizer.loadBarq";
+    static final String PREF_BARQ_SWITCHED = "barq_error_switched_to_rawi";
+
+    /**
+     * Barq cannot run on this phone: the Barq error dialog, the counterpart of the Rawi one (its own title and
+     * text, the usual buttons), shown each time Barq is chosen and fails.
+     */
+    public static void reportBarqFailure(Context context, String details, boolean switchedToRawi) {
+        if (context == null) return;
+        try {
+            Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            PreferenceManager.getDefaultSharedPreferences(app).edit().putBoolean(PREF_BARQ_SWITCHED, switchedToRawi).apply();
+        } catch (Throwable ignored) {
+        }
+        String report = formatErrorReport(context, "PROBLEM: " + BARQ_SOURCE, Thread.currentThread().getName(),
+                new IllegalStateException(details));
+        Log.e(TAG, report);
+        report(context, report, true);
+    }
+
+    static boolean isBarqReport(String report) {
+        return report != null && report.contains("Type: PROBLEM: " + BARQ_SOURCE + "\n");
+    }
+
+    private static void report(Context context, String report, boolean always) {
         final Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(app);
-        if (CrashReporterHelper.isReported(app, prefs, CrashReporterHelper.reportKey(report))) {
+        if (!always && CrashReporterHelper.isReported(app, prefs, CrashReporterHelper.reportKey(report))) {
             return;
         }
         savePendingCrashReport(app, report);
@@ -175,7 +227,7 @@ public final class CrashReporter {
                     ErrorReportHelper.showDialog(front, shown);
                 }
             } else {
-                ErrorReportHelper.notifyError(app);
+                ErrorReportHelper.notifyError(app, ErrorReportHelper.titleFor(report));
             }
         });
     }

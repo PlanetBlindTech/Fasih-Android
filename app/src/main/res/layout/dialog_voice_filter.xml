@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layoutDirection="locale">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingLeft="24dp"
+        android:paddingTop="8dp"
+        android:paddingRight="24dp"
+        android:paddingBottom="4dp">
+
+        <TextView
+            android:id="@+id/tv_filter_download_title"
+            style="@style/FilterGroupTitle"
+            android:text="@string/voice_filter_group_download" />
+        <RadioGroup
+            android:id="@+id/rg_filter_download"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <RadioButton android:id="@+id/rb_download_all" style="@style/FilterOption" android:text="@string/voice_filter_all" />
+            <RadioButton android:id="@+id/rb_download_yes" style="@style/FilterOption" android:text="@string/voice_filter_opt_downloaded" />
+            <RadioButton android:id="@+id/rb_download_no" style="@style/FilterOption" android:text="@string/voice_filter_opt_not_downloaded" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/tv_filter_gender_title"
+            style="@style/FilterGroupTitle"
+            android:text="@string/voice_filter_group_gender" />
+        <RadioGroup
+            android:id="@+id/rg_filter_gender"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <RadioButton android:id="@+id/rb_gender_all" style="@style/FilterOption" android:text="@string/voice_filter_all" />
+            <RadioButton android:id="@+id/rb_gender_male" style="@style/FilterOption" android:text="@string/voice_filter_opt_male" />
+            <RadioButton android:id="@+id/rb_gender_female" style="@style/FilterOption" android:text="@string/voice_filter_opt_female" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/tv_filter_quality_title"
+            style="@style/FilterGroupTitle"
+            android:text="@string/voice_filter_group_quality" />
+        <RadioGroup
+            android:id="@+id/rg_filter_quality"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <RadioButton android:id="@+id/rb_quality_all" style="@style/FilterOption" android:text="@string/voice_filter_all" />
+            <RadioButton android:id="@+id/rb_quality_compact" style="@style/FilterOption" android:text="Compact" />
+            <RadioButton android:id="@+id/rb_quality_premium" style="@style/FilterOption" android:text="Premium" />
+        </RadioGroup>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/sw_filter_bilingual"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/voice_bilingual_badge"
+            android:textColor="@color/on_surface"
+            android:textSize="16sp" />
+    </LinearLayout>
+</ScrollView>

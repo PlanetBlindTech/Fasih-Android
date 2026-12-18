@@ -2,7 +2,7 @@
 
 تحتوي هذه الصفحة على جميع الأصوات التي قمنا بتدريبها، وكلها متاحة في تطبيق فصيح لأندرويد. والأصوات العربية متاحة كذلك في [إضافة فصيح](https://github.com/riadassoum/Fasih) لقارئ الشاشة NVDA على ويندوز، وفي [تطبيق فصيح على iOS](https://testflight.apple.com/join/TT6pD5be)، ويتوفر زيد فيهما بنسخة أعاد رياض أسوم تدريبها بطريقة فصيح.
 
-أصواتنا العربية الحالية بجودة Compact، وصوت آدم الإنجليزي بجودتي Compact وPremium، وسندرّب أصواتنا القادمة بالجودتين.
+أصواتنا العربية الحالية بجودة Compact، وصوتا آدم وإيمي الإنجليزيان بجودتي Compact وPremium، وسندرّب أصواتنا القادمة بالجودتين.
 
 أما باقي أصوات فصيح فدرّبها رياض أسوم، وشرحها في [مستودع فصيح](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md)، ونحن نستضيف نسخها المجهزة لأندرويد فقط.
 
@@ -54,6 +54,20 @@
 
 [استمع إلى عينة من آدم (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/English/Premium/Adam-Premium.mp3)
 
+## رابعاً: صوت إيمي (الإنجليزية)
+
+صوت نسائي بالإنجليزية الأمريكية، بنبرة حوارية واضحة تناسب المحادثات والنصوص اليومية وقراءة المقالات.
+
+- مجموعة البيانات: دُرِّب على 12.02 ساعة من التسجيلات المنقّاة، أنشأناها بتوليد 6770 مقطعاً صوتياً بمحرك Gemini TTS عالي الجودة، اعتماداً على جمل من مجموعة بيانات [LJ Speech](https://keithito.com/LJ-Speech-Dataset/) (Public Domain).
+- جودة Compact: صوت إحصائي مدرَّب بمعمارية فصيح، صغير وسريع. حجم حزمته لأندرويد نحو 35 ميجابايت.
+- جودة Premium: صوت تجميعي يُركَّب من التسجيلات الحقيقية، مضغوط بترميز Opus. حجم حزمته نحو 211 ميجابايت.
+
+حزمة Compact لأندرويد في [مجلد الصوت](../../voices/English/Amy)، وحزمتا الكمبيوتر (Compact لإضافة فصيح، وPremium للكمبيوتر وأندرويد) في [صفحة الإصدارات](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
+
+[استمع إلى عينة من إيمي (Compact)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/English/Amy/Amy.mp3)
+
+[استمع إلى عينة من إيمي (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/English/Premium/Amy-Premium.mp3)
+
 ## نسختا Premium من زيد وأصيل
 
 درّب رياض أسوم نسختي Premium من زيد وأصيل من بيانات فريقنا، وشرحهما في [مستودع فصيح](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md).
@@ -61,3 +75,5 @@
 ## الترخيص
 
 جميع هذه الأصوات مرخّصة بالترخيص نفسه الذي يُرخَّص به التطبيق: [رخصة GNU العمومية العامة، الإصدار 3](../../LICENSE)، ما عدا آدم: فهو مرخّص برخصة المشاع الإبداعي غير التجارية [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/deed.ar)، وهي رخصة بيانات تدريبه (RyanSpeech) كما ينشرها صاحبها. لذلك صوت آدم مخصص للاستخدام الشخصي والبحثي والتعليمي غير التجاري فقط، ولا يشمله ترخيص GPL. التفاصيل في [ملف ترخيصه](../../voices/English/Adam/LICENSE.md).
+
+وكذلك صوت إيمي مخصص للاستخدام غير التجاري فقط، ولا يشمله ترخيص GPL. التفاصيل في [ملف ترخيصه](../../voices/English/Amy/LICENSE.md).

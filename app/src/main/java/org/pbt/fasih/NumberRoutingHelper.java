@@ -75,7 +75,7 @@ public final class NumberRoutingHelper {
 
     private static final Pattern PAT_PROTECTED_URL_EMAIL = Pattern.compile(
             "(?:https?://|ftp://|www\\.)[^\\s<>()\\[\\]{}\"«»]+"
-                    + "|[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}");
+                    + "|(?<![A-Za-z0-9._%+\\-])[A-Za-z0-9._%+\\-]++@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}");
 
     /** A number grouped in thousands: "1,250" or "1,250,000" (optionally with decimals). */
     private static final String THOUSANDS = "(?:\\d{1,3}(?:[,\\u066c]\\d{3}){2,}|[1-9]\\d{0,2}[,\\u066c]\\d{3})(?:\\.\\d+)?";
@@ -129,10 +129,6 @@ public final class NumberRoutingHelper {
     private NumberRoutingHelper() {
     }
 
-    // ---------------------------------------------------------------------
-    // Slots
-    // ---------------------------------------------------------------------
-
     public static char allocateSlot(String text, String voice, boolean isArabic) {
         int slot = (NEXT_SLOT.getAndIncrement() & Integer.MAX_VALUE) % SLOT_COUNT;
         SLOTS.put(slot, new NumberSlot(text, voice, isArabic));
@@ -182,10 +178,6 @@ public final class NumberRoutingHelper {
         return sb.toString();
     }
 
-    // ---------------------------------------------------------------------
-    // Default dictionary
-    // ---------------------------------------------------------------------
-
     /**
      * Applies the default dictionary rules without touching placeholders, and
      * skips matches on fully diacritized text (3+ marks) when the rule key
@@ -206,6 +198,7 @@ public final class NumberRoutingHelper {
         }
         // The text as the rules' anchors are written (DictionaryManager.anchorsOf).
         String bare = DictionaryManager.canonicalBare(text);
+        long[] pairs = letterPairs(bare);
         List<SpanRep> spans = new ArrayList<>();
         for (DictionaryManager.CompiledRule rule : rules) {
             if (rule == null || rule.pattern == null) {
@@ -214,7 +207,7 @@ public final class NumberRoutingHelper {
             if (rule.filterChar != 0 && text.indexOf(rule.filterChar) == -1) {
                 continue;
             }
-            if (!containsAll(bare, rule.anchors)) {
+            if (!containsAll(bare, pairs, rule.anchors)) {
                 continue;                               // the pattern cannot match: see anchorsOf
             }
             boolean ruleHasDiacritics = hasArabicDiacritics(rule.original);
@@ -239,8 +232,14 @@ public final class NumberRoutingHelper {
         return applySpans(text, spans);
     }
 
-    private static boolean containsAll(String text, String[] parts) {
+    private static boolean containsAll(String text, long[] pairs, String[] parts) {
         for (String part : parts) {
+            for (int i = 0; i + 1 < part.length(); i++) {
+                int h = pairHash(part.charAt(i), part.charAt(i + 1));
+                if ((pairs[h >>> 6] & (1L << (h & 63))) == 0) {
+                    return false;
+                }
+            }
             if (text.indexOf(part) < 0) {
                 return false;
             }
@@ -248,9 +247,20 @@ public final class NumberRoutingHelper {
         return true;
     }
 
-    // ---------------------------------------------------------------------
+    private static int pairHash(char a, char b) {
+        return ((a * 31) ^ b) & 0xFFFF;
+    }
+
+    private static long[] letterPairs(String text) {
+        long[] pairs = new long[1024];
+        for (int i = 0; i + 1 < text.length(); i++) {
+            int h = pairHash(text.charAt(i), text.charAt(i + 1));
+            pairs[h >>> 6] |= 1L << (h & 63);
+        }
+        return pairs;
+    }
+
     // Routing numbers to a voice
-    // ---------------------------------------------------------------------
 
     /**
      * Replaces the numbers in {@code text} with placeholders read by {@code voice}.
@@ -273,6 +283,16 @@ public final class NumberRoutingHelper {
         if (!voiceIsArabic && !BilingualHelper.hasArabic(text) && BilingualHelper.hasLatin(text)) {
             return text;
         }
+        // Fasih Android: a piece without letters (a slider's "50%", or "50%" between commas in an English
+        // sentence) whose surroundings are not Arabic goes whole to that voice: "fifty percent", not "fifty" and
+        // an Arabic «بالمئة» from the Arabic voice.
+        if (!voiceIsArabic && !hasLetter(text) && !hasArabicIndicDigit(text)
+                && BilingualSegmenter.getContextScript() == BilingualSegmenter.SCRIPT_SECONDARY) {
+            String trimmed = text.trim();
+            int lead = text.indexOf(trimmed);
+            return text.substring(0, lead) + allocateSlot(trimmed.replace('\u066A', '%'), voice, false)
+                    + text.substring(lead + trimmed.length());
+        }
         text = ArabicCountHelper.expandUnits(text);
         Router router = new Router(service, text, voice, voiceIsArabic, diacritize, pausalEnding);
         router.markProtected();
@@ -291,6 +311,27 @@ public final class NumberRoutingHelper {
             router.routeSecondaryNumbers();
         }
         return applySpans(text, router.spans);
+    }
+
+    private static boolean hasLetter(String s) {
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            if (Character.isLetter(cp)) {
+                return true;
+            }
+            i += Character.charCount(cp);
+        }
+        return false;
+    }
+
+    private static boolean hasArabicIndicDigit(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= '\u0660' && c <= '\u0669') || (c >= '\u06F0' && c <= '\u06F9')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** State of one {@link #routeNumbers} call. */
@@ -722,17 +763,10 @@ public final class NumberRoutingHelper {
         if (words == null || words.trim().isEmpty()) {
             return words;
         }
-        String result = diacritize && service != null ? service.diacritizeArabicChunk(words) : words;
-        result = FasihPrepHelper.tanweenPost(result);
-        if (pausalEnding && !PausePunctuationHelper.isSuppressSukunActive()) {
-            result = FasihPrepHelper.tanweenPost(FasihPrepHelper.pausalEnding(result));
-        }
-        return FasihPrepHelper.markWasl(result);
+        return FasihPrepHelper.arabicCore(service, words, diacritize, pausalEnding, true);
     }
 
-    // ---------------------------------------------------------------------
     // Date and time expansion for the Arabic normalizer
-    // ---------------------------------------------------------------------
 
     /** Writes out dates (2024-01-15, 15/01/2024, 15.01.2024) in Arabic. */
     public static String expandDatesArNorm(String text) {
@@ -911,10 +945,6 @@ public final class NumberRoutingHelper {
         }
         return suffix.contains("ص") || suffix.contains("م") || suffix.contains("صباح") || suffix.contains("مساء");
     }
-
-    // ---------------------------------------------------------------------
-    // Helpers
-    // ---------------------------------------------------------------------
 
     /** "1,250.5" → "ألف ومئتان وخمسون فاصلة خمسة". */
     private static String decimalWordsArabic(String number) {

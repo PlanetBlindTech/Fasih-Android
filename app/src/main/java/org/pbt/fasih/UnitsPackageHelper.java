@@ -36,9 +36,15 @@ import org.json.JSONObject;
 
 public final class UnitsPackageHelper {
     private static final String TAG = "Fasih.UnitsPackage";
+    /**
+     * The voice catalog: the same file as version 1.0 reads (catalog/voices.json), now with the voices and
+     * languages added since. A copy is bundled, used until the first download.
+     */
     public static final String UNIFIED_CATALOG_URL = "https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/catalog/voices.json";
     private static final String CACHE_DIR = "cache";
-    private static final String UNIFIED_CACHE_FILE = "unified_catalog.json";
+    static final String UNIFIED_CACHE_FILE = "unified_catalog_v2.json";
+    private static final String LEGACY_CACHE_FILE = "unified_catalog.json";
+    private static final String BUNDLED_CATALOG_ASSET = "catalog/voices.json";
     private static final AtomicBoolean REFRESH_IN_FLIGHT = new AtomicBoolean(false);
     private static final Map<String, String> LANG_TAG_MAP = new HashMap<>();
 
@@ -46,6 +52,8 @@ public final class UnitsPackageHelper {
         LANG_TAG_MAP.put("arabic", "ar");
         LANG_TAG_MAP.put("arabic_fasih", "ar");
         LANG_TAG_MAP.put("english", "en");
+        LANG_TAG_MAP.put("englishgb", "en-GB");          // British English (Arthur)
+        LANG_TAG_MAP.put("arabicenglish", "ar");         // the bilingual language of Bassam
         LANG_TAG_MAP.put("french", "fr");
         LANG_TAG_MAP.put("spanish", "es");
         LANG_TAG_MAP.put("brazilian-portuguese", "pt-BR");
@@ -470,6 +478,9 @@ public final class UnitsPackageHelper {
         }
         String key = langId.trim().toLowerCase(Locale.ROOT);
         String tag = LANG_TAG_MAP.get(key);
+        if (tag != null && tag.startsWith("en-")) {
+            tag = "en";                                   // every English voice is shown as English (Arthur too)
+        }
         if (tag != null) {
             try {
                 Locale appLoc = getAppLocale(context);
@@ -503,26 +514,133 @@ public final class UnitsPackageHelper {
             return null;
         }
         try {
-            File f = new File(new File(context.getFilesDir(), CACHE_DIR), UNIFIED_CACHE_FILE);
-            if (!f.isFile() || f.length() < 20) {
+            String json = readCatalogJson(context);
+            if (json == null) {
                 return null;
             }
-            byte[] data = new byte[(int) f.length()];
-            try (FileInputStream fis = new FileInputStream(f)) {
-                int off = 0;
-                while (off < data.length) {
-                    int n = fis.read(data, off, data.length - off);
-                    if (n < 0) break;
-                    off += n;
-                }
-                List<VoiceCatalogData.LanguageSpec> parsed = parseUnifiedCatalogJson(new String(data, 0, off, StandardCharsets.UTF_8));
-                if (parsed != null && !parsed.isEmpty()) {
-                    return parsed;
-                }
+            List<VoiceCatalogData.LanguageSpec> parsed = parseUnifiedCatalogJson(json);
+            if (parsed != null && !parsed.isEmpty()) {
+                return parsed;
             }
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    /** The downloaded catalog, else the copy bundled with the app; null when neither can be read. */
+    static String readCatalogJson(Context context) {
+        if (context == null) {
+            return null;
+        }
+        File f = new File(new File(context.getFilesDir(), CACHE_DIR), UNIFIED_CACHE_FILE);
+        if (f.isFile() && f.length() >= 20) {
+            try (FileInputStream in = new FileInputStream(f)) {
+                return new String(readAll(in), StandardCharsets.UTF_8);
+            } catch (Throwable ignored) {
+            }
+        }
+        try (java.io.InputStream in = context.getAssets().open(BUNDLED_CATALOG_ASSET)) {
+            return new String(readAll(in), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static byte[] readAll(java.io.InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * Language data that some voices need and that is downloaded with them (the bilingual
+     * Arabic + English language of Bassam, British English for Arthur): {@code languagePackages}
+     * in the catalog. Null when the catalog has no package of that name.
+     */
+    static LanguagePackage findLanguagePackage(Context context, String id) {
+        if (TextUtils.isEmpty(id)) {
+            return null;
+        }
+        try {
+            String json = readCatalogJson(context);
+            if (json == null) {
+                return null;
+            }
+            JSONArray packs = new JSONObject(json).optJSONArray("languagePackages");
+            if (packs == null) {
+                return null;
+            }
+            for (int i = 0; i < packs.length(); i++) {
+                JSONObject po = packs.optJSONObject(i);
+                if (po == null || !id.equalsIgnoreCase(optStringSafe(po, "id", ""))) {
+                    continue;
+                }
+                JSONArray files = po.optJSONArray("files");
+                if (files == null || files.length() == 0) {
+                    return null;
+                }
+                List<LanguagePackage.FileEntry> entries = new ArrayList<>();
+                for (int j = 0; j < files.length(); j++) {
+                    JSONObject fo = files.optJSONObject(j);
+                    if (fo == null) {
+                        continue;
+                    }
+                    String path = optStringSafe(fo, "path", "");
+                    String url = optStringSafe(fo, "url", "");
+                    if (path.isEmpty() || url.isEmpty() || path.contains("..") || path.startsWith("/")) {
+                        return null;
+                    }
+                    entries.add(new LanguagePackage.FileEntry(path, url, fo.optLong("sizeBytes", 0L),
+                            optStringSafe(fo, "sha256", ""), optStringSafe(fo, "sameAs", "")));
+                }
+                return new LanguagePackage(optStringSafe(po, "id", id), optStringSafe(po, "version", "1"), entries);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Cannot read language package " + id, t);
+        }
+        return null;
+    }
+
+    /** A language folder downloaded file by file (see {@link #findLanguagePackage}). */
+    static final class LanguagePackage {
+        final String id;
+        final String version;
+        final List<FileEntry> files;
+
+        LanguagePackage(String id, String version, List<FileEntry> files) {
+            this.id = id;
+            this.version = version;
+            this.files = files;
+        }
+
+        long totalBytes() {
+            long total = 0;
+            for (FileEntry f : files) {
+                total += Math.max(0L, f.sizeBytes);
+            }
+            return total;
+        }
+
+        static final class FileEntry {
+            final String path;
+            final String url;
+            final long sizeBytes;
+            final String sha256;
+            /** The same file in another installed language ("English/cmulex.fst"), copied instead of downloaded. */
+            final String sameAs;
+
+            FileEntry(String path, String url, long sizeBytes, String sha256, String sameAs) {
+                this.path = path;
+                this.url = url;
+                this.sizeBytes = sizeBytes;
+                this.sha256 = sha256;
+                this.sameAs = sameAs;
+            }
+        }
     }
 
     public static List<VoiceCatalogData.VoiceSpec> getCachedArabicVoices(Context context) {
@@ -577,6 +695,7 @@ public final class UnitsPackageHelper {
             }
             File target = new File(cacheDir, UNIFIED_CACHE_FILE);
             File tmp = new File(cacheDir, UNIFIED_CACHE_FILE + ".tmp");
+            new File(cacheDir, LEGACY_CACHE_FILE).delete();
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(raw);
                 fos.flush();
@@ -629,6 +748,31 @@ public final class UnitsPackageHelper {
         return val.trim();
     }
 
+    /**
+     * The catalog is the same file version 1.0 reads. What only this version can use is kept in a voice's
+     * "appOverrides" object, which 1.0 does not know: a new voice has its "dataUrl" only there (1.0 skips a voice
+     * without one), and a voice whose newer files 1.0 cannot use keeps 1.0's version and size at the top. Here the
+     * overrides replace the top-level fields.
+     */
+    static JSONObject withOverrides(JSONObject vo) {
+        JSONObject o = vo == null ? null : vo.optJSONObject("appOverrides");
+        if (o == null) {
+            return vo;
+        }
+        try {
+            JSONObject merged = new JSONObject(vo.toString());
+            java.util.Iterator<String> keys = o.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                merged.put(k, o.get(k));
+            }
+            merged.remove("appOverrides");
+            return merged;
+        } catch (Throwable t) {
+            return vo;
+        }
+    }
+
     public static List<VoiceCatalogData.LanguageSpec> parseUnifiedCatalogJson(String jsonStr) {
         List<VoiceCatalogData.LanguageSpec> out = new ArrayList<>();
         if (TextUtils.isEmpty(jsonStr)) {
@@ -643,6 +787,7 @@ public final class UnitsPackageHelper {
             for (int i = 0; i < langs.length(); i++) {
                 JSONObject lo = langs.optJSONObject(i);
                 if (lo == null) continue;
+                if (lo.optInt("minAppVersion", 0) > BuildConfig.VERSION_CODE) continue;
                 String lid = optStringSafe(lo, "id", "");
                 if (lid.isEmpty()) continue;
                 String lnameEn = optStringSafe(lo, "nameEn", lid);
@@ -654,7 +799,7 @@ public final class UnitsPackageHelper {
                 List<VoiceCatalogData.VoiceSpec> vList = new ArrayList<>();
                 if (vArr != null) {
                     for (int j = 0; j < vArr.length(); j++) {
-                        JSONObject vo = vArr.optJSONObject(j);
+                        JSONObject vo = withOverrides(vArr.optJSONObject(j));
                         if (vo == null) continue;
                         String vid = optStringSafe(vo, "id", "");
                         String vUrl = optStringSafe(vo, "dataUrl", "");
@@ -672,6 +817,7 @@ public final class UnitsPackageHelper {
                         String sUrl = optStringSafe(vo, "sampleUrl", "");
                         boolean hasSample = vo.optBoolean("hasSample", !sUrl.isEmpty()) && !sUrl.isEmpty();
                         boolean hasRepair = vo.optBoolean("hasConsonantRepair", false);
+                        if (vo.optInt("minAppVersion", 0) > BuildConfig.VERSION_CODE) continue;
                         String vGender = optStringSafe(vo, "gender", "");
                         String vQuality = optStringSafe(vo, "quality", "");
                         VoiceCatalogData.VoiceSpec spec = new VoiceCatalogData.VoiceSpec(
@@ -683,6 +829,9 @@ public final class UnitsPackageHelper {
                         spec.targetVoiceInfoLang = vTargetLang;
                         spec.gender = vGender.toLowerCase(Locale.ROOT);
                         spec.quality = vQuality.toLowerCase(Locale.ROOT);
+                        String vRequires = optStringSafe(vo, "requiresLanguage", "");
+                        spec.requiresLanguage = vRequires.isEmpty() ? null : vRequires;
+                        spec.bilingual = vo.optBoolean("bilingual", false);
                         vList.add(spec);
                     }
                 }

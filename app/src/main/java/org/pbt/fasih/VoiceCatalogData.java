@@ -42,6 +42,10 @@ public final class VoiceCatalogData {
         public final int version;
         public String versionName;
         public final String voiceDirLang;
+        /** A language downloaded with this voice from the catalog's languagePackages, or null. */
+        public String requiresLanguage;
+        /** The catalog marks a voice that reads Arabic and English itself (Bassam). */
+        public boolean bilingual;
 
         public VoiceSpec(String id, String nameEn, String nameAr, String languageId, String voiceDirLang, int version, String dataUrl, String dataMd5, String sha256, long sizeBytes, String sampleUrl, boolean hasSample, boolean hasConsonantRepair) {
             this.id = id;

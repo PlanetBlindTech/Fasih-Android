@@ -35,20 +35,43 @@ public final class DecoratedTextNormalizer {
     private static final String LOOKALIKES = "аеорсухіјѕԁԛԝүһкмтвнАВЕКМНОРСТХУІЈЅΑΒΕΖΗΙΚΜΝΟΡΤΥΧοιν";
     private static final String LOOKALIKES_LATIN = "aeopcyxijsdqwyhkmtbhABEKMHOPCTXYIJSABEZHIKMNOPTYXoiv";
 
+    /** Stands for a decorated letter that {@link #remove} leaves out. */
+    private static final char DROPPED = '\uE000';
+
     /** Returns {@code text} with decorated characters replaced by plain ones. */
     public static String normalize(String text) {
         if (text == null || text.isEmpty() || !containsDecoration(text)) {
             return text;
         }
-        String result = mapCharacters(text);
-        result = unflipUpsideDownRuns(result);
-        result = fixMixedScriptWords(result);
+        String result = mapCharacters(text, false);
+        result = unflipUpsideDownRuns(result, false);
+        result = fixMixedScriptWords(result, false);
         return result;
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Detection
-    // ---------------------------------------------------------------------------------------------
+    /**
+     * Returns {@code text} without its decorated text (the rule "read decorated text" is off): decorated letters,
+     * upside-down words and look-alike words are left out as if they were not there, and ornaments go as always.
+     */
+    public static String remove(String text) {
+        if (text == null || text.isEmpty() || !containsDecoration(text)) {
+            return text;
+        }
+        String result = mapCharacters(text, true);
+        result = unflipUpsideDownRuns(result, true);
+        result = fixMixedScriptWords(result, true);
+        if (result.indexOf(DROPPED) < 0) {
+            return result;
+        }
+        StringBuilder out = new StringBuilder(result.length());
+        for (int i = 0; i < result.length(); i++) {
+            char c = result.charAt(i);
+            if (c != DROPPED) {
+                out.append(c);
+            }
+        }
+        return collapseSpaces(out);
+    }
 
     private static boolean containsDecoration(String text) {
         for (int i = 0; i < text.length(); ) {
@@ -131,11 +154,7 @@ public final class DecoratedTextNormalizer {
                 || (cp >= 0x12000 && cp <= 0x1254F) || (cp >= 0x13000 && cp <= 0x1345F);
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Character mapping
-    // ---------------------------------------------------------------------------------------------
-
-    private static String mapCharacters(String text) {
+    private static String mapCharacters(String text, boolean drop) {
         StringBuilder out = new StringBuilder(text.length());
         int marksOnBase = 0;
         boolean ornamentRemoved = false;
@@ -165,20 +184,40 @@ public final class DecoratedTextNormalizer {
                 ornamentRemoved = true;
             } else if (isMathAlphanumeric(cp) || isLetterlikeLetter(cp) || (cp >= 0x1EE00 && cp <= 0x1EEFF)
                     || isFullWidthAlphanumeric(cp)) {
-                out.append(Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC));
+                if (drop) {
+                    out.append(DROPPED);
+                } else {
+                    out.append(Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC));
+                }
             } else if (isEnclosedAlphanumeric(cp) || (cp >= 0x1F110 && cp <= 0x1F149)) {
-                out.append(stripEnclosure(Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC)));
+                if (drop) {
+                    out.append(DROPPED);
+                } else {
+                    out.append(stripEnclosure(Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC)));
+                }
             } else if ((cp >= 0x1F150 && cp <= 0x1F169) || (cp >= 0x1F170 && cp <= 0x1F189)) {
                 // 🅰 🅱 🅾 🅿 alone are emoji (blood types); inside a word they are letters.
                 if (isInEnclosedWord(text, i, next)) {
-                    out.append((char) ('A' + (cp >= 0x1F170 ? cp - 0x1F170 : cp - 0x1F150)));
+                    if (drop) {
+                        out.append(DROPPED);
+                    } else {
+                        out.append((char) ('A' + (cp >= 0x1F170 ? cp - 0x1F170 : cp - 0x1F150)));
+                    }
                 } else {
                     out.appendCodePoint(cp);
                 }
             } else if (SMALL_CAPS.indexOf(cp) >= 0) {
-                out.append(SMALL_CAPS_PLAIN.charAt(SMALL_CAPS.indexOf(cp)));
+                if (drop) {
+                    out.append(DROPPED);
+                } else {
+                    out.append(SMALL_CAPS_PLAIN.charAt(SMALL_CAPS.indexOf(cp)));
+                }
             } else if (isModifierLetter(cp) && isModifierWord(text, i)) {
-                out.append(Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC));
+                if (drop) {
+                    out.append(DROPPED);
+                } else {
+                    out.append(Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC));
+                }
             } else if (cp == 0xFDFD) {
                 out.append("بسم الله الرحمن الرحيم");
             } else if (cp == 0xFDFB) {
@@ -270,11 +309,9 @@ public final class DecoratedTextNormalizer {
         return s.substring(start, end).replaceAll(" {2,}", " ");
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Upside-down text: "ʇxǝʇ uʍop ǝpısdn" → "upside down text"
-    // ---------------------------------------------------------------------------------------------
 
-    private static String unflipUpsideDownRuns(String text) {
+    private static String unflipUpsideDownRuns(String text, boolean drop) {
         int flipCount = 0;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -301,7 +338,7 @@ public final class DecoratedTextNormalizer {
                     }
                     run.append(words[k]);
                 }
-                appendWord(out, unflip(run.toString()));
+                appendWord(out, drop ? String.valueOf(DROPPED) : unflip(run.toString()));
                 i = j;
             } else {
                 appendWord(out, words[i]);
@@ -361,9 +398,7 @@ public final class DecoratedTextNormalizer {
         return sb.toString();
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Cyrillic/Greek look-alikes inside Latin words: "Неllо" → "Hello"
-    // ---------------------------------------------------------------------------------------------
 
     private static boolean containsMixedScriptWord(String text) {
         boolean latin = false;
@@ -379,7 +414,7 @@ public final class DecoratedTextNormalizer {
         return latin && lookalike;
     }
 
-    private static String fixMixedScriptWords(String text) {
+    private static String fixMixedScriptWords(String text, boolean drop) {
         if (!containsMixedScriptWord(text)) {
             return text;
         }
@@ -391,7 +426,9 @@ public final class DecoratedTextNormalizer {
                 i++;
             }
             if (i > start) {
-                out.append(fixWord(text.substring(start, i)));
+                String word = text.substring(start, i);
+                String fixed = fixWord(word);
+                out.append(drop && !fixed.equals(word) ? String.valueOf(DROPPED) : fixed);
             } else {
                 out.append(text.charAt(i));
                 i++;

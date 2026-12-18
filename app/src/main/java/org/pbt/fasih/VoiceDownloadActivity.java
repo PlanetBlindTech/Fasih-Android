@@ -239,6 +239,7 @@ public class VoiceDownloadActivity extends AppCompatActivity implements VoiceDow
     }
 
     @Override
+    @android.annotation.SuppressLint("MissingSuperCall")   // the screen handles going back itself
     public void onBackPressed() {
         handleBackNavigation();
     }

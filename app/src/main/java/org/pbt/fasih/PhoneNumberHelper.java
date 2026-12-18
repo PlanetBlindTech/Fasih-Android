@@ -1,7 +1,6 @@
 package org.pbt.fasih;
 
 import android.content.Context;
-import android.preference.PreferenceManager;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -61,14 +60,18 @@ public final class PhoneNumberHelper {
         if (text == null || text.length() < 7) {
             return text;
         }
-        text = INVISIBLE_IN_NUMBER.matcher(text).replaceAll("");
-        String style = STYLE_DIGITS;
         try {
-            if (context != null) {
-                style = PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_STYLE, STYLE_DIGITS);
-            }
-        } catch (Throwable ignored) {
+            return applyChecked(text);
+        } catch (StackOverflowError e) {
+            // A very long run of digits (a code or a hash, thousands of digits) is too deep for the number pattern:
+            // it is no phone number, so the text goes on unchanged and the later steps read the digits one by one.
+            return text;
         }
+    }
+
+    private static String applyChecked(String text) {
+        text = INVISIBLE_IN_NUMBER.matcher(text).replaceAll("");
+        String style = PronunciationRules.choice(PREF_STYLE);
         boolean plain = STYLE_PLAIN.equals(style);
         boolean arabicText = BilingualSegmenter.hasArabic(text);
         Matcher m = CANDIDATE.matcher(text);

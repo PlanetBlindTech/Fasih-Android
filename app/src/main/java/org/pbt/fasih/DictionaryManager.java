@@ -138,7 +138,16 @@ public final class DictionaryManager {
     private static final Map<String, String> currencies = new HashMap<>();
     private static final Map<String, String> abbreviations = new HashMap<>();
     private static final Map<String, String> phraseRules = new HashMap<>();
-    private static final List<CompiledRule> defaultCompiledRules = new ArrayList<>();
+    private static final Pattern LATIN_WORD = Pattern.compile("[A-Za-z][A-Za-z .'-]*");
+    private static final Pattern ARABIC_LETTER = Pattern.compile("[\\u0600-\\u06FF]");
+    /** Swapped whole on a reload, so a reader never sees a list being filled. */
+    private static volatile List<CompiledRule> defaultCompiledRules = new ArrayList<>();
+    /** Every word/phrase rule of the default dictionary (cp, reading), before the user's changes. */
+    private static volatile List<String[]> defaultWordRules = new ArrayList<>();
+    /** The rules as read, duplicates included, in file order (the order the rules are applied in). */
+    private static volatile List<String[]> defaultRuleSource = new ArrayList<>();
+    /** The default entries left out at the last load (stopped, or replaced by the user). */
+    private static volatile java.util.Set<String> loadedSkip = new java.util.HashSet<>();
 
     private static final String AR_LETTER = "[\\u0621-\\u064A\\u0670\\u0671]";
     private static final String TASHKEEL_PATTERN = "[\\u064B-\\u065F\\u0670\\u0640]*";
@@ -161,6 +170,28 @@ public final class DictionaryManager {
         byte[] buffer = new byte[8192];
         int read;
         while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    /** Largest dictionary file accepted for import; anything bigger is not a Fasih dictionary. */
+    static final int MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+
+    /**
+     * Like {@link #readUtf8(InputStream)}, but stops with an IOException as soon as the stream
+     * passes {@code maxBytes}, so an unrelated huge file cannot exhaust the app's memory.
+     */
+    static String readUtf8(InputStream in, int maxBytes) throws java.io.IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        long total = 0;
+        while ((read = in.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new java.io.IOException("File too large: more than " + maxBytes + " bytes");
+            }
             out.write(buffer, 0, read);
         }
         return new String(out.toByteArray(), StandardCharsets.UTF_8);
@@ -198,6 +229,10 @@ public final class DictionaryManager {
                             // Fasih adapts some entries to its voices (or drops them: null).
                             String adapted = FasihPrepHelper.adaptDefaultDictEntry(cp, tts);
                             if (adapted == null) break;
+                            // 2.2: a Latin word given in Arabic letters (la = لا, boy, earth, manchester) is left to
+                            // the English or French voice; in Arabic letters it broke French "la" and English text
+                            if (cp.length() > 1 && LATIN_WORD.matcher(cp).matches()
+                                    && ARABIC_LETTER.matcher(adapted).find()) break;
                             phraseRules.put(cp, adapted);
                             String cleanCp = cp.replaceAll("[\\u064B-\\u065F\\u0670\\u0640]", "").trim();
                             if (cleanCp.length() > 1 && !cp.equals(adapted)) {
@@ -225,14 +260,22 @@ public final class DictionaryManager {
                 }
 
                 FasihPrepHelper.addFasihExtraWordRules(phraseRules, rulesToCompile);
-                rulesToCompile.sort((a, b) -> Integer.compare(b.getKey().length(), a.getKey().length()));
-                defaultCompiledRules.clear();
+                List<String[]> source = new ArrayList<>();
+                // The list for the default dictionary screen: one row per term, the reading applied first.
+                Map<String, String> byTerm = new java.util.LinkedHashMap<>();
                 for (Map.Entry<String, String> entry : rulesToCompile) {
-                    Pattern p = buildFlexibleRegex(entry.getKey());
-                    if (p != null) {
-                        defaultCompiledRules.add(new CompiledRule(entry.getKey(), entry.getValue(), p));
+                    source.add(new String[]{entry.getKey(), entry.getValue()});
+                    if (!byTerm.containsKey(entry.getKey())) {
+                        byTerm.put(entry.getKey(), entry.getValue());
                     }
                 }
+                List<String[]> all = new ArrayList<>();
+                for (Map.Entry<String, String> entry : byTerm.entrySet()) {
+                    all.add(new String[]{entry.getKey(), entry.getValue()});
+                }
+                defaultRuleSource = source;
+                defaultWordRules = all;
+                compileDefaultRules(context);
 
                 isDefaultLoaded = true;
                 Log.i(TAG, "Default dictionary loaded: " + defaultCompiledRules.size() + " active speech rules, " + count + " total entries.");
@@ -241,6 +284,72 @@ public final class DictionaryManager {
             }
         }
     }
+
+    /** Builds the default speech rules, leaving out the entries the user stopped or replaced. */
+    private static void compileDefaultRules(Context context) {
+        java.util.Set<String> skip = DefaultDictHelper.skipKeys(context);
+        List<String[]> source = new ArrayList<>(defaultRuleSource);
+        source.sort((a, b) -> Integer.compare(b[0].length(), a[0].length()));
+        List<CompiledRule> compiled = new ArrayList<>();
+        for (String[] rule : source) {
+            if (skip.contains(rule[0])) continue;
+            Pattern p = FasihPrepHelper.defaultRuleRegex(rule[0]);
+            if (p != null) {
+                compiled.add(new CompiledRule(rule[0], rule[1], p));
+            }
+        }
+        defaultCompiledRules = compiled;
+        loadedSkip = skip;
+    }
+
+    /**
+     * After a change to the default dictionary choices or to the user dictionary: rebuilds the
+     * default speech rules if the entries to leave out are not the ones of the last load.
+     */
+    public static void refreshDefaultRules(Context context) {
+        if (context == null || !isDefaultLoaded) return;
+        synchronized (defaultLock) {
+            try {
+                if (!DefaultDictHelper.skipKeys(context).equals(loadedSkip)) {
+                    compileDefaultRules(context);
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Error refreshing the default dictionary", e);
+            }
+        }
+    }
+
+    /** The plain replace entries of the user dictionary file, as canonical bare text. */
+    static java.util.Set<String> userPlainTerms(Context context) {
+        java.util.Set<String> terms = new java.util.HashSet<>();
+        if (context == null) return terms;
+        File file;
+        try {
+            file = new File(new File(context.getFilesDir(), USER_DIC_DIR), USER_DIC_FILE);
+        } catch (Throwable t) {
+            return terms;
+        }
+        if (!file.exists()) return terms;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            String json = readUtf8(fis);
+            if (json.trim().isEmpty()) return terms;
+            JSONArray arr = new JSONArray(json);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.getJSONObject(i);
+                if (obj.optBoolean("regex", false) || obj.optBoolean("ignore", false)) continue;
+                UserEntry entry = new UserEntry(obj.optString("original", ""), obj.optString("replacement", ""));
+                if (entry.isComplete()) {
+                    terms.add(canonicalBare(entry.getOriginal()));
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to read the user dictionary terms", e);
+        }
+        return terms;
+    }
+
+    /** Every word/phrase rule of the default dictionary as {term, reading}, the user's changes aside. */
+    public static List<String[]> getDefaultWordRules() { return defaultWordRules; }
 
     /** Applies the default rules without touching protected spans (numbers, user placeholders). */
     public static String applyDefaultRulesProtected(String text) {
@@ -371,14 +480,36 @@ public final class DictionaryManager {
     public static class UserEntry {
         private final String original;
         private final String replacement;
+        /** The original is a regular expression; its replacement may use $1 and may be empty. */
+        private final boolean regex;
+        /** The original is never spoken: no replacement, whatever the text around it. */
+        private final boolean ignore;
 
         public UserEntry(String original, String replacement) {
+            this(original, replacement, false);
+        }
+
+        public UserEntry(String original, String replacement, boolean regex) {
+            this(original, replacement, regex, false);
+        }
+
+        public UserEntry(String original, String replacement, boolean regex, boolean ignore) {
             this.original = original != null ? original.trim() : "";
-            this.replacement = replacement != null ? replacement.trim() : "";
+            this.ignore = ignore && !regex;
+            this.replacement = this.ignore ? "" : regex ? RegexRuleHelper.cleanReplacement(replacement)
+                    : (replacement != null ? replacement.trim() : "");
+            this.regex = regex;
         }
 
         public String getOriginal() { return original; }
         public String getReplacement() { return replacement; }
+        public boolean isRegex() { return regex; }
+        public boolean isIgnore() { return ignore; }
+
+        /** Whether the entry has everything it needs to be kept. */
+        boolean isComplete() {
+            return !original.isEmpty() && (regex || ignore || !replacement.isEmpty());
+        }
     }
 
     public static class IndexedUserEntry {
@@ -434,10 +565,10 @@ public final class DictionaryManager {
                 JSONArray arr = new JSONArray(json);
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject obj = arr.getJSONObject(i);
-                    String orig = obj.optString("original", "").trim();
-                    String repl = obj.optString("replacement", "").trim();
-                    if (!orig.isEmpty() && !repl.isEmpty()) {
-                        entries.add(new UserEntry(orig, repl));
+                    UserEntry entry = new UserEntry(obj.optString("original", ""),
+                            obj.optString("replacement", ""), obj.optBoolean("regex", false), obj.optBoolean("ignore", false));
+                    if (entry.isComplete()) {
+                        entries.add(entry);
                     }
                 }
             } catch (Exception e) {
@@ -454,6 +585,12 @@ public final class DictionaryManager {
                     JSONObject obj = new JSONObject();
                     obj.put("original", entry.getOriginal());
                     obj.put("replacement", entry.getReplacement());
+                    if (entry.isRegex()) {
+                        obj.put("regex", true);
+                    }
+                    if (entry.isIgnore()) {
+                        obj.put("ignore", true);
+                    }
                     arr.put(obj);
                 }
                 // Written to a temporary file first: an interrupted save never loses the dictionary.
@@ -482,21 +619,39 @@ public final class DictionaryManager {
         }
 
         public synchronized void add(String original, String replacement) {
-            if (original == null || original.trim().isEmpty() || replacement == null || replacement.trim().isEmpty()) {
+            add(original, replacement, false);
+        }
+
+        public synchronized void add(String original, String replacement, boolean regex) {
+            add(original, replacement, regex, false);
+        }
+
+        public synchronized void add(String original, String replacement, boolean regex, boolean ignore) {
+            UserEntry entry = new UserEntry(original, replacement, regex, ignore);
+            if (!entry.isComplete()) {
                 return;
             }
             checkAndReload();
-            entries.add(new UserEntry(original, replacement));
+            entries.add(entry);
             save();
         }
 
         public synchronized void update(int index, String original, String replacement) {
+            update(index, original, replacement, false);
+        }
+
+        public synchronized void update(int index, String original, String replacement, boolean regex) {
+            update(index, original, replacement, regex, false);
+        }
+
+        public synchronized void update(int index, String original, String replacement, boolean regex, boolean ignore) {
             checkAndReload();
             if (index >= 0 && index < entries.size()) {
-                if (original == null || original.trim().isEmpty() || replacement == null || replacement.trim().isEmpty()) {
+                UserEntry entry = new UserEntry(original, replacement, regex, ignore);
+                if (!entry.isComplete()) {
                     return;
                 }
-                entries.set(index, new UserEntry(original, replacement));
+                entries.set(index, entry);
                 save();
             }
         }
@@ -525,7 +680,7 @@ public final class DictionaryManager {
          */
         public synchronized int importEntries(InputStream inputStream) {
             try {
-                String json = readUtf8(inputStream).trim();
+                String json = readUtf8(inputStream, MAX_IMPORT_BYTES).trim();
                 if (!validateDictionaryJson(json)) {
                     return -1;
                 }
@@ -535,18 +690,21 @@ public final class DictionaryManager {
                 int imported = 0;
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject obj = arr.getJSONObject(i);
-                    String orig = obj.optString("original", obj.optString("cp", "")).trim();
-                    String repl = obj.optString("replacement", obj.optString("tts", "")).trim();
-                    if (!orig.isEmpty() && !repl.isEmpty()) {
+                    UserEntry entry = new UserEntry(obj.optString("original", obj.optString("cp", "")),
+                            obj.optString("replacement", obj.optString("tts", "")), obj.optBoolean("regex", false),
+                            obj.optBoolean("ignore", false));
+                    if (entry.isComplete()) {
                         boolean exists = false;
                         for (UserEntry e : entries) {
-                            if (e.getOriginal().equals(orig) && e.getReplacement().equals(repl)) {
+                            if (e.isRegex() == entry.isRegex() && e.isIgnore() == entry.isIgnore()
+                                    && e.getOriginal().equals(entry.getOriginal())
+                                    && e.getReplacement().equals(entry.getReplacement())) {
                                 exists = true;
                                 break;
                             }
                         }
                         if (!exists) {
-                            entries.add(new UserEntry(orig, repl));
+                            entries.add(entry);
                             imported++;
                         }
                     }
@@ -555,7 +713,7 @@ public final class DictionaryManager {
                     save();
                 }
                 return imported;
-            } catch (Exception e) {
+            } catch (Exception | OutOfMemoryError e) {
                 Log.e(TAG, "Failed to import dictionary", e);
                 return -1;
             }
@@ -577,9 +735,14 @@ public final class DictionaryManager {
                     if (!hasUserKeys && !hasDefaultKeys) {
                         return false;
                     }
+                    boolean regex = obj.optBoolean("regex", false);
+                    boolean ignore = obj.optBoolean("ignore", false);
                     String orig = obj.optString("original", obj.optString("cp", "")).trim();
                     String repl = obj.optString("replacement", obj.optString("tts", "")).trim();
-                    if (orig.isEmpty() || repl.isEmpty()) {
+                    if (orig.isEmpty() || (repl.isEmpty() && !regex && !ignore)) {
+                        return false;
+                    }
+                    if (regex && RegexRuleHelper.compile(orig) == null) {
                         return false;
                     }
                 }

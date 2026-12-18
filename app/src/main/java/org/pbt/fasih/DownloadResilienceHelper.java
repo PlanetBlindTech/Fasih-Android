@@ -40,6 +40,7 @@ public final class DownloadResilienceHelper {
     private static final ConcurrentHashMap<AtomicBoolean, HttpURLConnection> ACTIVE_CONNS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<AtomicBoolean, CopyOnWriteArrayList<Socket>> ACTIVE_SOCKETS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<AtomicBoolean, Thread> ACTIVE_THREADS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<AtomicBoolean, SSLSocketFactory> FACTORIES = new ConcurrentHashMap<>();
 
     private DownloadResilienceHelper() {
     }
@@ -94,6 +95,22 @@ public final class DownloadResilienceHelper {
     /** How long a download keeps waiting without receiving a single byte before it gives up. */
     private static final long MAX_STALL_MS = 3L * 60L * 1000L;
     private static final long MAX_WAIT_BETWEEN_ATTEMPTS_MS = 10000L;
+    /** Files from this size are fetched over several connections. */
+    private static final long PARALLEL_MIN_BYTES = 8L * 1024L * 1024L;
+
+    /** Six connections on Wi-Fi and other unmetered networks, four on mobile data. */
+    private static int parallelConnections() {
+        try {
+            Context context = FasihCache.app();
+            ConnectivityManager cm = context == null ? null
+                    : (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && cm.isActiveNetworkMetered()) {
+                return 4;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 6;
+    }
 
     public static int lastFailure() {
         Integer reason = LAST_FAILURE.get();
@@ -125,10 +142,13 @@ public final class DownloadResilienceHelper {
             parent.mkdirs();
         }
         File metaFile = new File(outFile.getPath() + ".meta");
+        File pdl = new File(outFile.getPath() + ".pdl");
+        File pdlDone = new File(outFile.getPath() + ".pdl.done");
         String meta = urlStr + "\n" + expectedCatalogSize + "\n" + nullToEmpty(sha256) + "\n" + nullToEmpty(md5);
         if (!meta.equals(readSmallText(metaFile))) {
             // A partial file of another voice or version: never append to it.
             outFile.delete();
+            ParallelDownloader.discard(outFile);
             writeSmallText(metaFile, meta);
         }
 
@@ -139,11 +159,51 @@ public final class DownloadResilienceHelper {
             ACTIVE_THREADS.put(cancelled, Thread.currentThread());
         }
         try {
+            if (expectedCatalogSize >= PARALLEL_MIN_BYTES && !(outFile.isFile() && outFile.length() > 0L)) {
+                // Several connections at once; anything unexpected falls back to the single one below.
+                final int[] lastPct = {-1};
+                int result = new ParallelDownloader(urlStr, outFile, meta, expectedCatalogSize, parallelConnections(),
+                        MAX_STALL_MS, cancelled,
+                        (u, from, to) -> openWithRedirectsAndRange(u, from, to, cancelled),
+                        (done, total) -> {
+                            if (cb != null) {
+                                cb.onBytes(done, total);
+                                int pct = (int) Math.min(99L, (done * 100L) / total);
+                                if (pct != lastPct[0]) {
+                                    lastPct[0] = pct;
+                                    cb.onProgress(pct);
+                                }
+                            }
+                        }).run();
+                if (result == ParallelDownloader.CANCELLED || isCancelled(cancelled)) {
+                    deleteQuietly(outFile, metaFile, pdl, pdlDone);
+                    return false;
+                }
+                if (result == ParallelDownloader.STALLED) {
+                    // What arrived stays (with its list of ranges) for the next attempt.
+                    return false;
+                }
+                if (result == ParallelDownloader.DONE) {
+                    String fileHash = checksumMismatch(outFile, sha256, md5);
+                    if (fileHash == null) {
+                        metaFile.delete();
+                        LAST_FAILURE.remove();
+                        return true;
+                    }
+                    Log.w(TAG, "Checksum mismatch after parallel download of " + urlStr);
+                    firstBadHash = fileHash;
+                    outFile.delete();
+                }
+                ParallelDownloader.discard(outFile);
+                if (cancelled != null) {
+                    ACTIVE_CONNS.remove(cancelled);
+                }
+            }
             long lastProgressAt = System.currentTimeMillis();
             long lastLength = outFile.isFile() ? outFile.length() : 0L;
             for (int attempt = 1; ; attempt++) {
                 if (isCancelled(cancelled)) {
-                    deleteQuietly(outFile, metaFile);
+                    deleteQuietly(outFile, metaFile, pdl, pdlDone);
                     return false;
                 }
                 HttpURLConnection conn = null;
@@ -201,7 +261,7 @@ public final class DownloadResilienceHelper {
                         if (isCancelled(cancelled)) {
                             closeQuietly(fos);
                             fos = null;
-                            deleteQuietly(outFile, metaFile);
+                            deleteQuietly(outFile, metaFile, pdl, pdlDone);
                             return false;
                         }
                         fos.write(buf, 0, n);
@@ -225,7 +285,7 @@ public final class DownloadResilienceHelper {
                     bis = null;
 
                     if (isCancelled(cancelled)) {
-                        deleteQuietly(outFile, metaFile);
+                        deleteQuietly(outFile, metaFile, pdl, pdlDone);
                         return false;
                     }
                     if (downloaded <= 0L) {
@@ -263,7 +323,7 @@ public final class DownloadResilienceHelper {
                     if (isCancelled(cancelled)) {
                         closeQuietly(fos);
                         fos = null;
-                        deleteQuietly(outFile, metaFile);
+                        deleteQuietly(outFile, metaFile, pdl, pdlDone);
                         return false;
                     }
                     Log.w(TAG, "Download attempt " + attempt + " failed for " + urlStr, t);
@@ -280,7 +340,7 @@ public final class DownloadResilienceHelper {
                         Thread.sleep(waitBeforeAttempt(attempt));
                     } catch (InterruptedException ie) {
                         if (isCancelled(cancelled)) {
-                            deleteQuietly(outFile, metaFile);
+                            deleteQuietly(outFile, metaFile, pdl, pdlDone);
                         }
                         return false;
                     }
@@ -302,6 +362,7 @@ public final class DownloadResilienceHelper {
                 ACTIVE_THREADS.remove(cancelled, Thread.currentThread());
                 ACTIVE_SOCKETS.remove(cancelled);
                 ACTIVE_CONNS.remove(cancelled);
+                FACTORIES.remove(cancelled);
             }
             TrafficStats.clearThreadStatsTag();
         }
@@ -426,8 +487,18 @@ public final class DownloadResilienceHelper {
             String urlStr,
             long rangeStart,
             AtomicBoolean cancelled) throws Exception {
+        return openWithRedirectsAndRange(urlStr, rangeStart, -1L, cancelled);
+    }
+
+    /** As above, for the bytes {@code rangeStart}..{@code rangeEnd} (to the end when {@code rangeEnd} is negative). */
+    private static HttpURLConnection openWithRedirectsAndRange(
+            String urlStr,
+            long rangeStart,
+            long rangeEnd,
+            AtomicBoolean cancelled) throws Exception {
         String current = urlStr;
-        SSLSocketFactory fastSsl = null;
+        // One factory per download, so its connections are kept and reused from piece to piece.
+        SSLSocketFactory fastSsl = cancelled != null ? FACTORIES.get(cancelled) : null;
         for (int hops = 0; hops <= MAX_REDIRECTS; hops++) {
             if (cancelled != null && cancelled.get()) {
                 throw new InterruptedException("Cancelled");
@@ -437,6 +508,12 @@ public final class DownloadResilienceHelper {
             if (conn instanceof HttpsURLConnection) {
                 if (fastSsl == null) {
                     fastSsl = new FastDualStackSSLSocketFactory(((HttpsURLConnection) conn).getSSLSocketFactory(), cancelled);
+                    if (cancelled != null) {
+                        SSLSocketFactory prev = FACTORIES.putIfAbsent(cancelled, fastSsl);
+                        if (prev != null) {
+                            fastSsl = prev;
+                        }
+                    }
                 }
                 ((HttpsURLConnection) conn).setSSLSocketFactory(fastSsl);
             }
@@ -447,7 +524,9 @@ public final class DownloadResilienceHelper {
             conn.setRequestProperty("Accept-Encoding", "identity");
             conn.setRequestProperty("Connection", "keep-alive");
             conn.setRequestProperty("User-Agent", "Fasih-Android");
-            if (rangeStart > 0L) {
+            if (rangeEnd >= rangeStart && rangeStart >= 0L) {
+                conn.setRequestProperty("Range", "bytes=" + rangeStart + "-" + rangeEnd);
+            } else if (rangeStart > 0L) {
                 conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
             }
             if (cancelled != null) {
@@ -606,8 +685,9 @@ public final class DownloadResilienceHelper {
 
         private static void configureSocket(Socket s) {
             try {
+                // No fixed receive buffer: a fixed size turns off the system's automatic window
+                // growth and caps each connection far below the line's speed on distant servers.
                 s.setTcpNoDelay(true);
-                s.setReceiveBufferSize(262144);
             } catch (Throwable ignored) {
             }
         }
@@ -636,7 +716,7 @@ public final class DownloadResilienceHelper {
         if (conn == null) {
             return -1L;
         }
-        long len = conn.getContentLengthLong();
+        long len = android.os.Build.VERSION.SDK_INT >= 24 ? conn.getContentLengthLong() : conn.getContentLength();
         if (len > 0L) {
             return len;
         }

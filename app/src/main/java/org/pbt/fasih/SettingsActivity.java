@@ -16,10 +16,12 @@ public class SettingsActivity extends AppCompatActivity implements View.OnClickL
     private static final int[] CLICKABLE_IDS = {
             R.id.btn_enable_engine,
             R.id.btn_general_settings,
-            R.id.btn_voice_customization,
             R.id.btn_preprocessing_settings,
             R.id.card_secondary_settings,
             R.id.btn_secondary_settings,
+            R.id.btn_voices_settings,
+            R.id.btn_voice_networks,
+            R.id.btn_backup_restore,
     };
 
     @Override
@@ -45,6 +47,16 @@ public class SettingsActivity extends AppCompatActivity implements View.OnClickL
     protected void onResume() {
         super.onResume();
         GeneralSettingsHelper.updateSettingsActivityUi(this);
+        // Voice networks: only when a Premium voice is installed
+        View networks = findViewById(R.id.btn_voice_networks);
+        if (networks != null) {
+            boolean any = false;
+            try {
+                any = !VoiceNetworks.premiumVoices(this).isEmpty();
+            } catch (Throwable ignored) {
+            }
+            networks.setVisibility(any ? View.VISIBLE : View.GONE);
+        }
     }
 
     @Override
@@ -57,12 +69,16 @@ public class SettingsActivity extends AppCompatActivity implements View.OnClickL
             openTtsSettings();
         } else if (id == R.id.btn_general_settings) {
             startActivity(new Intent(this, GeneralSettingsActivity.class));
-        } else if (id == R.id.btn_voice_customization) {
-            startActivity(new Intent(this, VoiceCustomizationActivity.class));
         } else if (id == R.id.btn_preprocessing_settings) {
             startActivity(new Intent(this, PreprocessingSettingsActivity.class));
         } else if (id == R.id.card_secondary_settings || id == R.id.btn_secondary_settings) {
             startActivity(new Intent(this, SecondaryVoiceSettingsActivity.class));
+        } else if (id == R.id.btn_voices_settings) {
+            startActivity(new Intent(this, VoicesSettingsActivity.class));
+        } else if (id == R.id.btn_backup_restore) {
+            startActivity(new Intent(this, BackupRestoreActivity.class));
+        } else if (id == R.id.btn_voice_networks) {
+            startActivity(new Intent(this, VoiceNetworksActivity.class));
         }
     }
 

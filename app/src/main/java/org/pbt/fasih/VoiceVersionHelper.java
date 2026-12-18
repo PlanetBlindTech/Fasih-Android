@@ -22,6 +22,10 @@ public final class VoiceVersionHelper {
     private static final String KEY_NAME_EN = "meta_name_en_";
     private static final String KEY_LANG = "meta_lang_";
     private static final String KEY_REPAIR = "meta_repair_";
+    private static final String KEY_QUALITY = "meta_quality_";
+    private static final String KEY_GENDER = "meta_gender_";
+    private static final String KEY_INSTALLED_AT = "meta_installed_at_";
+    private static final String KEY_BILINGUAL = "meta_bilingual_";
 
     private VoiceVersionHelper() {
     }
@@ -273,6 +277,20 @@ public final class VoiceVersionHelper {
         }
         setInstalledVersionString(context, spec.id, getEffectiveVersionString(spec));
         saveInstalledVoiceMetadata(context, spec);
+        try {
+            context.getSharedPreferences(PREF_META, 0).edit()
+                    .putLong(KEY_INSTALLED_AT + spec.id.toLowerCase(Locale.ROOT), System.currentTimeMillis()).commit();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** When the voice was last downloaded or imported, or 0 when that is not known. */
+    public static long installedAt(Context context, String id) {
+        try {
+            return context.getSharedPreferences(PREF_META, 0).getLong(KEY_INSTALLED_AT + id.toLowerCase(Locale.ROOT), 0L);
+        } catch (Throwable t) {
+            return 0L;
+        }
     }
 
     /** Remembers the names, language and letter-repair support of an installed voice. */
@@ -286,12 +304,21 @@ public final class VoiceVersionHelper {
             String nameAr = !TextUtils.isEmpty(spec.nameAr) ? spec.nameAr : spec.id;
             String nameEn = !TextUtils.isEmpty(spec.nameEn) ? spec.nameEn : spec.id;
             String language = !TextUtils.isEmpty(spec.languageId) ? spec.languageId : "Arabic_fasih";
-            if (!nameAr.equals(meta.getString(KEY_NAME_AR + id, "")) || !nameEn.equals(meta.getString(KEY_NAME_EN + id, ""))) {
+            String quality = spec.quality == null ? "" : spec.quality;
+            String gender = spec.gender == null ? "" : spec.gender;
+            if (!nameAr.equals(meta.getString(KEY_NAME_AR + id, "")) || !nameEn.equals(meta.getString(KEY_NAME_EN + id, ""))
+                    || !language.equals(meta.getString(KEY_LANG + id, ""))
+                    || !quality.equals(meta.getString(KEY_QUALITY + id, ""))
+                    || !gender.equals(meta.getString(KEY_GENDER + id, ""))
+                    || spec.bilingual != meta.getBoolean(KEY_BILINGUAL + id, false)) {
                 meta.edit()
                         .putString(KEY_NAME_AR + id, nameAr)
                         .putString(KEY_NAME_EN + id, nameEn)
                         .putString(KEY_LANG + id, language)
                         .putBoolean(KEY_REPAIR + id, spec.hasConsonantRepair)
+                        .putString(KEY_QUALITY + id, quality)
+                        .putString(KEY_GENDER + id, gender)
+                        .putBoolean(KEY_BILINGUAL + id, spec.bilingual)
                         .commit();
             }
         } catch (Throwable ignored) {
@@ -309,7 +336,8 @@ public final class VoiceVersionHelper {
                     .remove("ver_" + key).remove("ver_str_" + key).commit();
             context.getSharedPreferences(PREF_META, 0).edit()
                     .remove(KEY_NAME_AR + key).remove(KEY_NAME_EN + key)
-                    .remove(KEY_LANG + key).remove(KEY_REPAIR + key).commit();
+                    .remove(KEY_LANG + key).remove(KEY_REPAIR + key)
+                    .remove(KEY_INSTALLED_AT + key).remove(KEY_QUALITY + key).remove(KEY_GENDER + key).remove(KEY_BILINGUAL + key).commit();
         } catch (Throwable ignored) {
         }
     }
@@ -398,7 +426,51 @@ public final class VoiceVersionHelper {
             SharedPreferences meta = context.getSharedPreferences(PREF_META, 0);
             List<VoiceCatalogData.VoiceSpec> defaults = VoiceCatalogData.getDefaultArabicVoices();
             for (VoiceCatalog.InstalledVoice voice : installed) {
-                if (voice == null || TextUtils.isEmpty(voice.folderId)) {
+                if (voice == null || TextUtils.isEmpty(voice.folderId) || CadenceVoices.isCadence(voice.engineName)) {
+                    continue;
+                }
+                String id = voice.folderId.toLowerCase(Locale.ROOT);
+                if (listed.contains(id)) {
+                    continue;
+                }
+                voices.add(orphanSpec(context, meta, defaults, voice, id));
+                listed.add(id);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Adds the voices installed in language {@code langId} that its catalog entry does not list
+     * (imported voices, or voices the catalog no longer has), so they are managed like any other.
+     */
+    public static void appendInstalledOrphanVoices(Context context, String langId, List<VoiceCatalogData.VoiceSpec> voices) {
+        if (context == null || voices == null || TextUtils.isEmpty(langId)) {
+            return;
+        }
+        if ("Arabic".equalsIgnoreCase(langId)) {
+            appendInstalledOrphanArabicVoices(context, voices);
+            return;
+        }
+        try {
+            Set<String> listed = new HashSet<>();
+            // the language's own folder, and the folders its catalog voices live in (English: EnglishGB too)
+            Set<String> folders = new HashSet<>();
+            folders.add(langId.toLowerCase(Locale.ROOT));
+            for (VoiceCatalogData.VoiceSpec spec : voices) {
+                if (spec != null && !TextUtils.isEmpty(spec.id)) {
+                    listed.add(spec.id.toLowerCase(Locale.ROOT));
+                }
+                if (spec != null && !TextUtils.isEmpty(spec.voiceDirLang)) {
+                    folders.add(spec.voiceDirLang.toLowerCase(Locale.ROOT));
+                }
+            }
+            SharedPreferences meta = context.getSharedPreferences(PREF_META, 0);
+            List<VoiceCatalogData.VoiceSpec> defaults = VoiceCatalogData.getDefaultArabicVoices();
+            for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledSecondaryVoices(context)) {
+                if (voice == null || TextUtils.isEmpty(voice.folderId) || TextUtils.isEmpty(voice.langDirName)
+                        || CadenceVoices.isCadence(voice.engineName)
+                        || !folders.contains(voice.langDirName.toLowerCase(Locale.ROOT))) {
                     continue;
                 }
                 String id = voice.folderId.toLowerCase(Locale.ROOT);
@@ -450,12 +522,15 @@ public final class VoiceVersionHelper {
             nameEn = fallbackName;
         }
         if (TextUtils.isEmpty(language)) {
-            language = zayd ? "Arabic" : "Arabic_fasih";
+            language = !voice.isArabic ? voice.langDirName : zayd ? "Arabic" : "Arabic_fasih";
         }
         String version = getInstalledVersionStringById(context, voice.folderId);
         VoiceCatalogData.VoiceSpec spec = new VoiceCatalogData.VoiceSpec(voice.folderId, nameEn, nameAr, language,
-                "Arabic", extractMajorInt(version), "", null, null, 0L, null, true, repair);
+                voice.isArabic ? "Arabic" : voice.langDirName, extractMajorInt(version), "", null, null, 0L, null, true, repair);
         spec.versionName = version;
+        spec.quality = meta.getString(KEY_QUALITY + id, "");
+        spec.gender = meta.getString(KEY_GENDER + id, "");
+        spec.bilingual = meta.getBoolean(KEY_BILINGUAL + id, false);
         return spec;
     }
 }

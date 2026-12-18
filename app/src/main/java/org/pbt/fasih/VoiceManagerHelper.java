@@ -139,7 +139,7 @@ public final class VoiceManagerHelper {
     }
 
     /** Writes a compact voice's files for the current quality settings (premium voices have none). */
-    private static void prepareBaseAndApplyConsonantRepair(Context context, File voiceDir) {
+    static void prepareBaseAndApplyConsonantRepair(Context context, File voiceDir) {
         if (!UnitsPackageHelper.isUnitVoiceDir(voiceDir)) {
             FasihQualityHelper.prepareVoiceAfterInstall(context, voiceDir);
         }
@@ -224,7 +224,17 @@ public final class VoiceManagerHelper {
             } else if ("Arabic".equalsIgnoreCase(voiceSpec.languageId)) {
                 ensureBundledLanguageIfMissing(context, dataDir, "Arabic");
             }
-            final int progressBase = needLanguage ? 30 : 0;
+            // A language that only some voices use (the bilingual one, British English) comes with them.
+            final boolean needPackage = !TextUtils.isEmpty(voiceSpec.requiresLanguage)
+                    && !isLanguagePackageCurrent(context, dataDir, voiceSpec.requiresLanguage);
+            if (needPackage) {
+                LAST_FAILURE.set(FAIL_DOWNLOAD);
+                if (!ensureLanguagePackage(context, dataDir, downloadDir, voiceSpec.requiresLanguage, cancelled,
+                        progressCallback, needLanguage ? 30 : 0, needLanguage ? 40 : 20)) {
+                    return false;
+                }
+            }
+            final int progressBase = needLanguage ? (needPackage ? 40 : 30) : (needPackage ? 20 : 0);
             final int progressSpan = 100 - progressBase;
             String url = voiceSpec.dataUrl;
             if (isUpdate && "Arabic".equalsIgnoreCase(voiceSpec.voiceDirLang)) {
@@ -293,6 +303,153 @@ public final class VoiceManagerHelper {
         }
     }
 
+    private static final String PACKAGE_MARKER = ".fasih_package";
+
+    /** True when language {@code id} is installed with the version of its package in the catalog. */
+    static boolean isLanguagePackageCurrent(Context context, File dataDir, String id) {
+        if (!isLanguageInstalled(dataDir, id)) {
+            return false;
+        }
+        UnitsPackageHelper.LanguagePackage pack = UnitsPackageHelper.findLanguagePackage(context, id);
+        if (pack == null) {
+            return true;                 // nothing newer is known: the installed language is used
+        }
+        File marker = new File(dataDir, "languages/" + id + "/" + PACKAGE_MARKER);
+        return pack.version.equals(readSmallText(marker));
+    }
+
+    private static String readSmallText(File file) {
+        if (file == null || !file.isFile() || file.length() > 256) {
+            return "";
+        }
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] b = new byte[(int) file.length()];
+            int off = 0;
+            while (off < b.length) {
+                int n = in.read(b, off, b.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            return new String(b, 0, off, java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    /**
+     * Downloads language {@code id} file by file from the catalog's languagePackages into a staging
+     * folder, checking each file, and then puts it in place in one step. A file that another
+     * installed language already has (the English dictionary of the bilingual language) is copied
+     * from there instead of downloaded. Progress goes from {@code from} to {@code to} percent.
+     */
+    private static boolean ensureLanguagePackage(Context context, File dataDir, File downloadDir, String id,
+                                                 AtomicBoolean cancelled, final ProgressCallback progress,
+                                                 final int from, final int to) {
+        UnitsPackageHelper.LanguagePackage pack = UnitsPackageHelper.findLanguagePackage(context, id);
+        if (pack == null) {
+            Log.e(TAG, "No package for language " + id);
+            LAST_FAILURE.set(FAIL_DOWNLOAD);
+            return false;
+        }
+        final long total = Math.max(1L, pack.totalBytes());
+        if (!checkSpace(dataDir, total * 2 + SPACE_MARGIN_BYTES)) {
+            return false;
+        }
+        File stage = new File(downloadDir, "langpkg_" + safeName(id));
+        deleteRecursive(stage);
+        try {
+            long done = 0;
+            for (UnitsPackageHelper.LanguagePackage.FileEntry entry : pack.files) {
+                if (isCancelled(cancelled)) {
+                    return false;
+                }
+                File dest = new File(stage, entry.path);
+                File parent = dest.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                    throw new IOException("Cannot create " + parent);
+                }
+                boolean copied = false;
+                if (!TextUtils.isEmpty(entry.sameAs)) {
+                    File local = new File(dataDir, "languages/" + entry.sameAs);
+                    if (local.isFile() && local.length() == entry.sizeBytes
+                            && (TextUtils.isEmpty(entry.sha256) || entry.sha256.equalsIgnoreCase(sha256Of(local)))) {
+                        copyFile(local, dest);
+                        copied = true;
+                    }
+                }
+                if (!copied) {
+                    final long base = done;
+                    boolean ok = downloadFile(entry.url, dest, TextUtils.isEmpty(entry.sha256) ? null : entry.sha256, null,
+                            entry.sizeBytes, false, cancelled, new ProgressCallback() {
+                                @Override
+                                public void onProgress(int percent) {
+                                }
+
+                                @Override
+                                public void onBytes(long downloaded, long size) {
+                                    if (progress != null) {
+                                        progress.onBytes(base + downloaded, total);
+                                        progress.onProgress(from + (int) ((to - from) * Math.min(total, base + downloaded) / total));
+                                    }
+                                }
+                            });
+                    new File(dest.getPath() + ".meta").delete();
+                    if (!ok || isCancelled(cancelled)) {
+                        LAST_FAILURE.set(DownloadResilienceHelper.lastFailure());
+                        return false;
+                    }
+                }
+                done += Math.max(0L, entry.sizeBytes);
+                if (progress != null) {
+                    progress.onProgress(from + (int) ((to - from) * Math.min(total, done) / total));
+                }
+            }
+            if (!new File(stage, "language.info").isFile()) {
+                LAST_FAILURE.set(FAIL_INSTALL);
+                return false;
+            }
+            try (FileOutputStream out = new FileOutputStream(new File(stage, PACKAGE_MARKER))) {
+                out.write(pack.version.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            replaceDirectoryAtomically(stage, new File(dataDir, "languages/" + id));
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "Language " + id + " could not be installed", t);
+            LAST_FAILURE.set(FAIL_INSTALL);
+            return false;
+        } finally {
+            deleteRecursive(stage);
+        }
+    }
+
+    private static String sha256Of(File file) {
+        try (InputStream in = new FileInputStream(file)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                md.update(buf, 0, n);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) {
+                sb.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static void copyFile(File source, File target) throws IOException {
+        try (InputStream in = new FileInputStream(source); FileOutputStream out = new FileOutputStream(target)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        }
+    }
+
     private static void deletePartial(File file) {
         file.delete();
         new File(file.getPath() + ".meta").delete();
@@ -302,7 +459,67 @@ public final class VoiceManagerHelper {
         return cancelled != null && cancelled.get();
     }
 
-    private static boolean isLanguageInstalled(File dataDir, String language) {
+    /** True when language {@code id} can be fetched from the catalog: as a package of files, or as an archive. */
+    static boolean canDownloadLanguage(Context context, String id) {
+        if (context == null || TextUtils.isEmpty(id)) {
+            return false;
+        }
+        if (UnitsPackageHelper.findLanguagePackage(context, id) != null) {
+            return true;
+        }
+        VoiceCatalogData.LanguageSpec spec = VoiceCatalog.findLanguage(context, id);
+        return spec != null && !spec.isArabic && !TextUtils.isEmpty(spec.dataUrl);
+    }
+
+    /**
+     * Puts language {@code id} in place from the catalog when it is missing (a voice imported from a file needs
+     * it). Returns true when the language is there afterwards.
+     */
+    static boolean downloadLanguageIfMissing(Context context, String id, AtomicBoolean cancelled) {
+        File dataDir = VoiceCatalog.getDataDir(context);
+        if (dataDir == null) {
+            return false;
+        }
+        if (isLanguageInstalled(dataDir, id)) {
+            return true;
+        }
+        File downloadDir = getDownloadWorkDir(context);
+        try {
+            if (UnitsPackageHelper.findLanguagePackage(context, id) != null) {
+                return ensureLanguagePackage(context, dataDir, downloadDir, id, cancelled, null, 0, 100);
+            }
+            VoiceCatalogData.LanguageSpec spec = VoiceCatalog.findLanguage(context, id);
+            if (spec == null || spec.isArabic || TextUtils.isEmpty(spec.dataUrl)) {
+                return false;
+            }
+            File languageZip = new File(downloadDir, "lang_" + safeName(spec.id) + ".zip.part");
+            File stage = new File(downloadDir, "langstage_" + safeName(spec.id) + "_" + System.currentTimeMillis());
+            try {
+                if (!downloadFile(spec.dataUrl, languageZip, null, spec.dataMd5, 0L, false, cancelled, null)
+                        || isCancelled(cancelled)) {
+                    return false;
+                }
+                extractZipFlat(languageZip, stage, cancelled);
+                if (isCancelled(cancelled)) {
+                    return false;
+                }
+                replaceDirectoryAtomically(findDirWithMarkerFile(stage, spec.id, "language.info"),
+                        new File(dataDir, "languages/" + spec.id));
+                EmojiCleanupHelper.cleanupInjectedFallbackEmojisInDir(dataDir);
+                return isLanguageInstalled(dataDir, id);
+            } finally {
+                deletePartial(languageZip);
+                deleteRecursive(stage);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Language " + id + " could not be downloaded", t);
+            return false;
+        } finally {
+            FasihCache.invalidate();
+        }
+    }
+
+    static boolean isLanguageInstalled(File dataDir, String language) {
         File info = new File(dataDir, "languages/" + language + "/language.info");
         return info.isFile() && info.length() > 5;
     }
@@ -311,7 +528,7 @@ public final class VoiceManagerHelper {
      * Copies a language bundled in the app's assets when it is not installed yet. The files go to a
      * temporary folder first, so an interrupted copy never leaves a half-installed language.
      */
-    private static void ensureBundledLanguageIfMissing(Context context, File dataDir, String language) {
+    static void ensureBundledLanguageIfMissing(Context context, File dataDir, String language) {
         if (isLanguageInstalled(dataDir, language)) {
             return;
         }
@@ -328,8 +545,8 @@ public final class VoiceManagerHelper {
             staging.mkdirs();
             byte[] buffer = new byte[16384];
             for (String name : files) {
-                try (InputStream in = assets.open(assetDir + "/" + name);
-                     FileOutputStream out = new FileOutputStream(new File(staging, name))) {
+                try (InputStream in = AssetExtractor.openAsset(assets, assetDir + "/" + name);
+                     FileOutputStream out = new FileOutputStream(new File(staging, AssetExtractor.targetName(name)))) {
                     int read;
                     while ((read = in.read(buffer)) != -1) {
                         out.write(buffer, 0, read);
@@ -428,7 +645,10 @@ public final class VoiceManagerHelper {
         if (context == null || languageSpec == null || voiceSpec == null) {
             return 2;
         }
-        if (languageSpec.isArabic && VoiceCatalog.getInstalledArabicVoices(context).size() <= 1) {
+        if (CadenceVoices.isCadence(voiceSpec)) {
+            return 2;
+        }
+        if (languageSpec.isArabic && CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) <= 1) {
             return 1;
         }
         File folder = VoiceCatalog.getVoiceFolder(context, voiceSpec);
@@ -514,7 +734,7 @@ public final class VoiceManagerHelper {
     }
 
     /** Moves {@code source} to {@code target}, replacing it; copies when a rename is not possible. */
-    private static void replaceDirectoryAtomically(File source, File target) throws IOException {
+    static void replaceDirectoryAtomically(File source, File target) throws IOException {
         try {
             File parent = target.getParentFile();
             if (parent != null && !parent.exists()) {

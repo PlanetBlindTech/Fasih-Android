@@ -36,7 +36,8 @@ public final class SettingsActivityHelper {
         if (activity == null) {
             return;
         }
-        boolean hasSecondary = !VoiceCatalog.getInstalledSecondaryVoices(activity).isEmpty();
+        boolean hasSecondary = !VoiceCatalog.getInstalledSecondaryVoices(activity).isEmpty()
+                && !VoiceCatalog.isBilingualPrimary(activity);
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
         boolean bilingual = hasSecondary && prefs.getBoolean("use_bilingual", true);
         setRowVisible(activity, R.id.switch_use_bilingual, hasSecondary);

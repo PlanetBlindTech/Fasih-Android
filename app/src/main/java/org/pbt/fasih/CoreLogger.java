@@ -17,7 +17,6 @@ package org.pbt.fasih;
 
 import android.util.Log;
 
-
 public final class CoreLogger implements Logger {
     private static final String BASE_TAG = "RHVoiceCore";
     public static final CoreLogger instance = new CoreLogger();

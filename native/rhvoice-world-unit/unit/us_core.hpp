@@ -6,15 +6,83 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <list>
+#include <atomic>
 
 namespace fasih_us
 {
   constexpr int JD_MAX=14;
   constexpr int NC_MAX=24;
   float half_to_float(uint16_t h);
+
+  // 2.2: a read-only memory mapping that owns its handles: released when the voice goes away, and also when its
+  // constructor fails half way (a member is destroyed then, while the voice's own destructor is not called)
+  struct mapped_file
+  {
+    const unsigned char* p{nullptr};
+    size_t size{0};
+    void* fh{nullptr};
+    void* mh{nullptr};
+    mapped_file()=default;
+    mapped_file(const mapped_file&)=delete;
+    mapped_file& operator=(const mapped_file&)=delete;
+    void open(const std::string& path);
+    void release();
+    ~mapped_file(){release();}
+  };
+
+  // 2.2: one test for "b plays straight on from a" (same recording, b starts where a ends), used by the search, the
+  // streaming join and both renderers
+  struct unit;
+  bool contiguous(const std::vector<unit>& U,int64_t a,int64_t b);
+
+  // 2.2: how a streamed piece meets its neighbours: open_start, it carries straight on from the previous piece (no
+  // onset fade, no pause); open_end, the next piece carries straight on from it (no release, no fade)
+  struct seam {bool open_start{false}, open_end{false};};
+
+  // 2.2: the join network (after Google's unit embeddings and Apple's learned join costs, trained the way recent
+  // contrastive methods are). Once per voice, the engine measures each unit's real sound (log-mel spectra 12 ms in
+  // from its start, at its middle and 12 ms before its end, with its pitch at the edges). Two small encoders turn a
+  // unit into a code of 12 numbers as the unit before a join (from its middle and end) and as the unit after one (from
+  // its start and middle); a predictor takes the first code and which sound comes next, and says where the code of a
+  // natural continuation lies. Trained on the voice's own recordings: the unit that really followed must score
+  // better than 7 other recordings' units of the same sound. The unit codes and the predictor are kept in a file
+  // next to the voice (join.fasihnet), so this happens once.
+  class join_net
+  {
+  public:
+    static const int NM=24, NZ=12, NH=48, NP=6;     // mel bands, code size, hidden units, phone vector size
+    struct mlp { int ni{0},nh{0},no{0}; std::vector<float> w1,b1,w2,b2; };
+    // ready to use: the predictor's guess for what follows unit a when the next sound is (phone, half)
+    void predict(uint32_t a,int phone,int half,float* z) const;
+    const float* start_code(uint32_t b) const {return &zs[size_t(b)*NZ];}
+    bool ready() const {return ok.load();}
+    double scale{1.0};
+    double acc_raw{0}, acc_net{0};      // held-out: real successor ranked first among 8, by plain mel distance / by the net
+    bool load(const class voice& v,const std::string& file);
+    // progress(fraction) is called now and then; returning false stops the work (nothing is written)
+    void build(const class voice& v,const std::string& file,const std::function<bool(double)>& progress={});
+  private:
+    mlp pred;
+    std::vector<float> pbias;           // per (phone, half): the predictor's first layer for everything but the unit's code
+    void prep();
+    std::vector<float> phone_vec;       // phones x NP
+    std::vector<float> ze, zs;          // per unit: code as the unit before a join, and after one
+    int nphones{0};
+    std::atomic<bool> ok{false};
+  };
+
+  // 2.2: the pitch a stretch of chosen units is played at: per selected unit, the wanted change of log F0 at its
+  // start and at its end (0 = as recorded), and the pitch setting as a factor (1 = the voice's own)
+  struct prosody
+  {
+    double scale{1.0};
+    std::vector<float> d;        // 2 per selected unit
+    bool learned{false};         // reserved: the join bends are added unless a planner says it handled the joins
+  };
 
   struct unit
   {
@@ -58,6 +126,8 @@ namespace fasih_us
   {
   public:
     explicit voice(const std::string& dir);
+    std::string folder;                 // 2.2: where the voice's files are
+    uint32_t utt_count() const {return uint32_t(utts.size());}
     int phone_id(const std::string& p) const;
     // label string -> target features; returns false for pauses
     bool parse_label(const std::string& lab, char utt_type, target& left, target& right) const;
@@ -85,12 +155,19 @@ namespace fasih_us
     bool has_marks() const {return !mark_off.empty();}
     // spectrum voices (mel.bin): recordings stored as 100-band log-mel frames for the vocoder
     bool has_mel() const {return mel_map!=nullptr;}
+    bool has_audio() const {return pcm!=nullptr||opa!=nullptr;}
+    // 2.2: an installed phone this voice has no recording of: the most similar phone it has (phonesim.txt), or -1
+    int substitute_phone(int phone,int half) const;
     // frames [f0,f1) of recording utt into out (100 floats per frame); frames outside the recording repeat its edges
     void read_mel(uint32_t utt,int64_t f0,int64_t f1,float* out) const;
     const std::vector<float>& mel_silence() const {return mel_sil;}
     // in its recording, is this unit's phone preceded / followed by a pause?
     bool recorded_after_pause(uint32_t id) const {return k_prev>=0&&pau_prev>=0&&u[id].ctx[k_prev]==pau_prev;}
     bool recorded_before_pause(uint32_t id) const {return k_next>=0&&pau_next>=0&&u[id].ctx[k_next]==pau_next;}
+    // 2.23: is this unit the heavy lam or long a of the name of God (a recorded "l l aa h" after a or u, not after i as
+    // in lillah)? The labels give that lam the plain phone l, so the selector keeps the name's own pieces for the name
+    bool name_unit(uint32_t id) const;
+    bool has_name_units() const;
     ~voice();
   private:
     void load_units(const std::string& path);
@@ -103,7 +180,8 @@ namespace fasih_us
     void load_models(const std::string& path);
     void load_phonesim(const std::string& path);
     void load_mel(const std::string& path);
-    const unsigned char* mel_map{nullptr}; size_t mel_size{0}; void* mel_fh{nullptr}; void* mel_mh{nullptr};
+    mapped_file mel_file;
+    const unsigned char* mel_map{nullptr}; size_t mel_size{0};
     uint32_t mel_K{0}; float mel_q{0}; std::vector<float> mel_sil, mel_idct;
     struct mel_rec{uint64_t off; uint32_t T, csize;}; std::vector<mel_rec> mel_recs;
     mutable std::mutex mel_mutex;
@@ -123,7 +201,25 @@ namespace fasih_us
     std::vector<char> is_closure;
     float creak_lf0{0};          // log F0 below which a unit counts as creaky (speaker's 10th percentile)// unvoiced stops: silent closure, safe place to cut for streaming   // -1 previous side, +1 next side, 0 other
     const float* predict(int t,const std::vector<std::string>& v,int half,char utt_type) const;
+    // 2.2: the voice's join network, learned once (train_join_net, normally on a background thread); null until ready
+    // used only when the user has switched it on for this voice (a file "join.on" in the voice's folder, set from
+    // Fasih's menu); null otherwise or until ready
+    const join_net* join_model() const {return (net_on.load()&&net.ready())?&net:nullptr;}
+    bool join_ready() const {return net.ready();}
+    // 2.2: may_build false only loads join.fasihnet (quick), so a network that was already learned is used from the
+    // first sentence after it is switched on; true also learns it when it is missing (about a minute, once)
+    void train_join_net(bool may_build=true) const;
+    // 2.23: learning in the background on a thread of its own, which stop_background_nets() stops and waits for
+    static void start_background_net(std::shared_ptr<const voice> v);
+    static void stop_background_nets();
+    // reads the switch (at most every 2 s); true when the network should now be loaded or built (once)
+    bool update_net_switch() const;      // loads join.fasihnet, or builds it (about a minute, once)
+    float mean_lf0{0};
   private:
+    mutable join_net net;
+    mutable std::atomic<bool> net_on{false}, net_started{false};
+    mutable std::atomic<long long> net_checked{-100000};
+    mutable std::mutex net_mutex;
     std::vector<uint32_t> mark_data;
     std::vector<uint64_t> mark_off;
 
@@ -135,6 +231,8 @@ namespace fasih_us
   private:
     std::vector<std::string> phones;
     std::unordered_map<std::string,int> phone_ids;
+    mutable std::vector<uint8_t> name_mark; mutable std::once_flag name_once; mutable bool name_any{false};
+    void mark_name_units() const;
     struct field {std::string name,left,right;};
     std::vector<field> layout;
     struct ctxdef {std::string name; int clip; std::unordered_map<std::string,int> vals; int field;};
@@ -147,11 +245,9 @@ namespace fasih_us
     std::unordered_map<const std::vector<uint32_t>*,std::vector<uint8_t>> pool_ctx;
     weights w;
     // audio: memory-mapped or read into memory
+    mapped_file audio_file;
     const int16_t* pcm{nullptr};
     uint64_t n_samples{0};
-    std::vector<int16_t> pcm_mem;
-    void* map_handle{nullptr};
-    void* file_handle{nullptr};
     size_t map_size{0};
     int audio_fd{-1};
     bool opus{false};
@@ -168,13 +264,22 @@ namespace fasih_us
     std::vector<int64_t> units;   // -1 = pause
     std::vector<double> pause_ms;
     double cost{0};
+    int substituted{0};           // 2.2: half-phones read with a similar phone (the voice has none of the phone asked for)
+    int unsupported{0};           // and half-phones it has nothing close to
   };
 
   // prev_unit: the unit already spoken just before t[0] (chunked streaming), or -1
   select_result select_units(const voice& v,const std::vector<target>& t,int64_t exclude_utt=-1,int64_t prev_unit=-1);
 
-  // concatenate the selected units into 16-bit samples (pauses scaled by pause_scale)
-  void concatenate(const voice& v,const select_result& sel,std::vector<float>& out,double pause_scale=1.0,std::vector<size_t>* joins=nullptr);
+  // concatenate the selected units into 16-bit samples (pauses scaled by pause_scale); pr: the pitch to play them at
+  void concatenate(const voice& v,const select_result& sel,std::vector<float>& out,double pause_scale=1.0,std::vector<size_t>* joins=nullptr,seam sm=seam(),const prosody* pr=nullptr);
+
+  // 2.2: plan the pitch of the selected units: the pitch setting, and the end of a phrase shaped by what ends it: ending 'q' (a question) rises, 's' (a statement) falls, 'c' (a pause
+  // inside the sentence) rises slightly, 0 (the phrase goes on in the next piece) nothing
+  // 2.2 (measuring): when set, concatenate adds where the units' own boundaries inside pieces land in its output
+  extern thread_local std::vector<size_t>* natural_boundaries;
+
+  void plan_pitch(const voice& v,const select_result& sel,int64_t prev_unit,char phrase_end,double scale,prosody& pr);
 
   // spectrum voices: the selected units as 100-band log-mel frames (hop 256) for the vocoder;
   // joins gets the frame index of every join

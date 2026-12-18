@@ -18,7 +18,10 @@ package org.pbt.fasih;
 import android.text.TextUtils;
 
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 public final class TTSEngine {
     private long data;
@@ -39,8 +42,22 @@ public final class TTSEngine {
 
     private native String doGetPackageDirFromServer();
 
+    /** Progress of a voice network being learned (0 to 1); returning false stops the work. */
+    public interface LearnListener {
+        boolean onProgress(double fraction);
+    }
+
+    /**
+     * Fasih 2.2: learns a Premium voice's join network into join.fasihnet in {@code voiceDir}. Returns {accuracy with
+     * the network, without it}, or null when it was stopped, failed, or did not learn better than the plain cost.
+     */
+    private static native double[] doLearnJoinNet(String voiceDir, LearnListener listener);
+
+    static double[] learnJoinNet(String voiceDir, LearnListener listener) {
+        return doLearnJoinNet(voiceDir, listener);
+    }
+
     static {
-        NativeLibraries.ensureOnnxRuntime();
         System.loadLibrary("RHVoice_jni");
         onClassInit();
     }
@@ -59,6 +76,30 @@ public final class TTSEngine {
 
     public void shutdown() {
         onShutdown();
+    }
+
+    /** The voices this engine has spoken with: each stays loaded in memory until the engine is shut down. */
+    private final Set<String> usedVoices = new HashSet<>();
+
+    private void noteVoices(String profile) {
+        if (profile == null) {
+            return;
+        }
+        synchronized (usedVoices) {
+            for (String part : profile.split("\\+")) {
+                String name = part.trim().toLowerCase(Locale.ROOT);
+                if (!name.isEmpty()) {
+                    usedVoices.add(name);
+                }
+            }
+        }
+    }
+
+    /** A copy of {@link #usedVoices}, names in lower case. */
+    public Set<String> usedVoices() {
+        synchronized (usedVoices) {
+            return new HashSet<>(usedVoices);
+        }
     }
 
     public List<VoiceInfo> getVoices() {
@@ -93,6 +134,7 @@ public final class TTSEngine {
             throw new RHVoiceException("Voice not set");
         String sanitized = sanitizeUtf16(text);
         if (sanitized.trim().isEmpty()) return;
+        noteVoices(params.getVoiceProfile());
         try {
             doSpeak(sanitized, params, client);
         } catch (RHVoiceException e) {

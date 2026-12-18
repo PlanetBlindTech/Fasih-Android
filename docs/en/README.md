@@ -1,8 +1,8 @@
 # Fasih for Android user guide
 
-Fasih is a text-to-speech engine for Android. It runs the voices of Riad Assoum's [Fasih](https://github.com/riadassoum/Fasih) project and is developed by the [Planet Blind Tech](https://github.com/PlanetBlindTech) team. It grew out of our earlier app, [RHVoice Arabic](https://github.com/PlanetBlindTech/rhvoice-arabic). This guide explains everything in the app: the voices and how to manage them, the settings, how text is read, the dictionary, updates, and solutions to common problems.
+Fasih is a text-to-speech engine for Android. It runs the voices of Riad Assoum's [Fasih](https://github.com/riadassoum/Fasih) project and is developed by the [Planet Blind Tech](https://github.com/PlanetBlindTech) team. It grew out of our earlier app, [RHVoice Arabic](https://github.com/PlanetBlindTech/rhvoice-arabic). This guide explains everything in the app: the voices, managing them, the settings, how texts are read, the dictionary, the app's tools, updates, and solutions to common problems.
 
-You can also watch the [video tutorial of the app on YouTube](https://youtu.be/DQAPEc34_gU) (in Arabic).
+You can also watch the [video tutorial on YouTube](https://youtu.be/DQAPEc34_gU) (in Arabic).
 
 ---
 
@@ -16,24 +16,26 @@ You can also watch the [video tutorial of the app on YouTube](https://youtu.be/D
 6. [Reading Arabic text](#6-reading-arabic-text)
 7. [Mixed text and other languages](#7-mixed-text-and-other-languages)
 8. [Pronunciation dictionary](#8-pronunciation-dictionary)
-9. [Updates](#9-updates)
-10. [Frequently asked questions and troubleshooting](#10-frequently-asked-questions-and-troubleshooting)
-11. [Known limits](#11-known-limits)
-12. [Credits and contact](#12-credits-and-contact)
+9. [App tools](#9-app-tools)
+10. [Updates](#10-updates)
+11. [Frequently asked questions and troubleshooting](#11-frequently-asked-questions-and-troubleshooting)
+12. [Known limits](#12-known-limits)
+13. [Credits and contact](#13-credits-and-contact)
 
 ---
 
 ## 1. What is Fasih
 
-Fasih is a system-wide speech engine, so any app that uses Android's text-to-speech service can speak with it: screen readers such as TalkBack and Jieshuo, book-reading apps, automatic language-switching apps and others.
+Fasih is a speech engine that works at the system level, so any app that uses Android's text-to-speech service can speak with it: screen readers such as TalkBack and Jieshuo, book readers, automatic language-switching apps and others.
 
 What sets it apart:
 
-- **Automatic diacritization** of Arabic text before it is spoken, keeping any diacritics you type yourself.
-- **Two types of Arabic voices:** standard voices, and Fasih voices in two qualities, Compact and Premium.
+- **Automatic diacritization** of Arabic text before it is spoken, keeping any harakat you typed yourself, with the Rawi model, Barq, or both together.
+- **Several kinds of Arabic voices:** standard voices, Fasih voices in two qualities, Compact and Premium, bilingual voices that read Arabic and English themselves, and the two light Cadence voice packages.
 - **Bilingual reading:** the Arabic voice reads the Arabic part and a secondary voice reads the part written in another language, within the same sentence.
-- **Careful processing of Arabic text:** numbers, dates, times, currencies, units, durations, phone numbers, symbols, punctuation and lone letters.
+- **Careful processing of Arabic text:** numbers, dates, times, currencies, units, durations, phone numbers, symbols, punctuation and lone letters, with pronunciation rules you can customize.
 - **It reads what you wrote:** it expands numbers, symbols and abbreviations, but never corrects your words.
+- **Tools inside the app:** diacritizing Arabic text, converting text or files to an audio file, and backing up the settings, dictionary, pronunciation rules and voices.
 - **It works offline:** all speech is produced on the phone. The internet is used only to download voices and app updates.
 
 ---
@@ -51,75 +53,100 @@ What sets it apart:
 2. Install the file like any other app.
 3. Choose Fasih as the preferred engine in your phone's text-to-speech settings. The **Go to Text-to-Speech settings** button at the top of the app's Settings screen takes you there directly.
 
-If you prefer to watch, the [video tutorial on YouTube](https://youtu.be/DQAPEc34_gU) (in Arabic) takes you through the whole app.
+If you prefer watching, the [video tutorial on YouTube](https://youtu.be/DQAPEc34_gU) gives a full tour of the app.
 
 ### Included voices
 
-The app comes with two voices ready to use, with nothing to download:
+The app comes with two voices, ready without any download:
 
 - **Zayd (Compact):** the Arabic voice.
 - **BDL:** the English voice, used as the secondary voice for Latin text.
 
-You can download all other voices from **Manage voices**.
+You can download the other voices from **Manage voices**.
 
 ### The main screen
 
-The main screen contains:
+The main screen has:
 
 - **The "Type text here..." box:** type any text in it to try the voices.
-- **Select Primary Voice:** the Arabic voice that reads Arabic text.
-- **Select Secondary Voice:** the voice that reads text written in another language.
-- **The Listen button:** reads the text you typed, and turns into **Stop** while it reads. The button does not work when the text box is empty.
+- **Select Primary Voice:** the Arabic voice that reads Arabic text. It opens the list of installed Arabic voices to choose from.
+- **Select Secondary Voice:** the voice that reads text written in another language. It is hidden while the primary voice is bilingual, because that voice reads both languages itself.
+- **The Listen button:** reads the typed text, and becomes **Stop** while reading. It does nothing when the text box is empty.
 
-From the options menu at the top of the screen you reach: **Settings**, **Manage voices**, **Dictionary**, **Check for updates** and **About**.
+From the options menu at the top of the screen you reach: **Manage voices**, **Settings**, **Dictionary**, **Diacritize Arabic text**, **Convert text to audio**, **Check for updates** and **About**.
+
+On Android 15 and later, the main screen and the diacritization screen make room for the keyboard, so it does not cover the bottom of the screen.
 
 ---
 
 ## 3. Voices
 
-The voice catalog has 118 voices in 26 languages, of two types. In none of them does a neural network generate the sound: the only neural part of Fasih is the diacritization of Arabic text.
+The voice catalog has 130 voices in 26 languages, of several kinds. In none of them does a neural network generate the sound: Fasih uses neural networks to diacritize Arabic text, and to improve Premium voices through [Voice networks](#voice-networks).
 
-The voices our team trained (Zayd, Aseel, Reem, Aisha and Adam) are described in [Voices trained by Planet Blind Tech](voices.md).
+The voices our team trained (Zayd, Aseel, Reem, Aisha, Adam and Amy) are described in [Voices trained by Planet Blind Tech](voices.md).
 
 ### Standard RHVoice voices
 
 Statistical voices built with the standard RHVoice architecture. They are small and very fast.
 
-- **Arabic:** Zayd (Compact), Planet Blind Tech's voice, included in the app.
-- **Other languages:** 72 voices in 25 languages from the official RHVoice project, such as BDL and SLT in English, plus the English voice Jenny (see [Voices from other sources](#voices-from-other-sources)). Any of them can be used as the secondary voice.
+- **Arabic:** Zayd (Compact), the Planet Blind Tech team's voice, included in the app.
+- **Other languages:** 72 voices in 24 languages from the official RHVoice project, such as BDL and SLT in English, plus the English voice Jenny (see [Voices from other sources](#voices-from-other-sources)). Any of them can be used as the secondary voice.
 
 ### Fasih voices
 
-Voices built with Riad Assoum's Fasih architecture, in two qualities: 39 Arabic voices, four English voices and a French voice.
+Voices built with Riad Assoum's Fasih architecture, in two qualities: 46 Arabic voices (five of them bilingual), eight English voices and two French voices.
 
 #### Compact
 
-Voices trained with the Fasih architecture, Riad Assoum's modified version of RHVoice: statistical models voiced by the WORLD vocoder, for a clearer sound. They are small (about 5 to 45 MB) and fast.
+Voices trained with the Fasih architecture, Riad Assoum's modified version of RHVoice: statistical models voiced by the WORLD vocoder, for a clearer sound. They are small (about 5 to 45 MB for the Arabic voices, and about 96 MB for the French voice Elise) and fast.
 
-- **Arabic (27 voices):** Aisha, Amani, Amjad, Aseel, Bassel, Faris, Hadi, Haytham, Huda, Jameel, Jameela, Jamal, Jana, Karim, Lamees, Leen, Murad, Nabil, Nour, Rana, Rawan, Reem, Riad, Rima, Sami, Samar and Shahrazad.
-- **English:** Evan and Adam.
+- **Arabic (30 voices):** Khaled, Aisha, Amani, Amjad, Aseel, Bassel, Faris, Hadi, Haytham, Huda, Jameel, Jameela, Jamal, Jana, Karim, Lamees, Leen, Murad, Nabil, Nour, Rana, Rawan, Reem, Riad, Rima, Sami, Samar and Shahrazad, plus the bilingual voices Bassam and Ahmed.
+- **English:** Evan, Adam, Amy and Arthur.
 - **French:** Elise.
 
-Only Fasih Compact voices support the **Advanced settings** (see [Settings](#5-settings)).
+Only Fasih Compact voices support **Advanced settings** (see [General Settings](#general-settings)).
 
 #### Premium
 
-Unit-selection voices. Instead of being generated by a model, speech is assembled from pieces of the source recordings themselves, chosen and joined unit by unit. They sound closest to the original speaker, at the cost of a larger download (about 82 to 388 MB).
+Unit-selection voices. Instead of being generated by a model, speech is assembled from pieces of the source recordings themselves, chosen and joined unit by unit. They sound closest to the original speaker, at the cost of a larger download (about 82 to 388 MB). Long sentences start quickly.
 
-- **Arabic (12 voices):** Amani, Aseel, Haytham, Jamal, Jameel, Jameela, Jana, Leen, Murad, Rawan, Samar and Zayd.
-- **English:** Adam, and Linda (see [Voices from other sources](#voices-from-other-sources)).
+- **Arabic (16 voices):** Amani, Aseel, Haytham, Jamal, Jameel, Jameela, Jana, Khaled, Leen, Murad, Rawan, Samar and Zayd, plus the bilingual voices Bassam, Ahmed and Riad.
+- **English:** Adam, Amy, Arthur, and Linda (see [Voices from other sources](#voices-from-other-sources)).
+- **French:** Gilles.
+
+Premium voices can be improved by training a [voice network](#voice-networks) for each of them.
+
+#### Bilingual voices
+
+Bassam and Ahmed (in Compact and Premium) and Riad (Premium) read Arabic and English themselves, so they need no secondary voice.
+
+- The voice's name gives its two languages after the quality, as in "Bassam, Premium, Arabic - English".
+- While the primary voice is bilingual, the secondary voice selection and its settings are hidden.
+- These voices are not offered in the secondary voice list.
+- The language data a voice needs is downloaded with it automatically.
+
+### Cadence voice packages
+
+Two optional packages by the Jumping Fridge team, compressed and light, made to run on the weakest devices, without focusing on quality:
+
+- **Arabic Cadence voice package:** two voices, Tariq and Layla.
+- **English Cadence voice package:** Daniel and Claire, and an older version of each.
+
+Once a package is downloaded, its voices appear in the voice list under the Cadence quality, and work with the other Fasih voices like any voice. Downloading and deleting them is described in [Cadence packages in the voice list](#cadence-packages-in-the-voice-list).
 
 ### Voices from other sources
 
 Voices that were not trained by our team or by Riad Assoum, and are not published by the official RHVoice project:
 
-- **Jenny (English):** a standard RHVoice voice, taken from [its add-on](https://nvda.ru/nvda-rhvoice) in the Russian NVDA add-on store, [nvda.ru](https://nvda.ru). The add-on names its author only as contributors to the RHVoice project.
+- **Jenny (English):** a standard RHVoice voice, taken from [its add-on](https://nvda.ru/nvda-rhvoice) in the Russian NVDA add-on store, [nvda.ru](https://nvda.ru). The add-on names its author only as one of the contributors to the RHVoice project.
 - **Linda (Premium, English):** a Premium voice trained by the jff team on [LJ Speech](https://keithito.com/LJ-Speech-Dataset/), a public-domain reading by Linda Johnson for LibriVox. Hosted in [our voices release](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
 
 ### How to choose
 
-- **For speed and small size:** Fasih Compact voices or Zayd (Compact). They suit fast navigation with a screen reader.
-- **For the most human-sounding voice:** Fasih Premium voices. They suit long reading, but they need more storage and can take a moment to start speaking the first time.
+- **For speed and small size:** Fasih Compact voices or Zayd (Compact). Good for fast navigation with a screen reader.
+- **For the most human-sounding voice:** Fasih Premium voices. Good for long reading, but they need more storage and may take a moment to start speaking the first time.
+- **For very weak devices:** the Cadence voices.
+- **For Arabic and English text with one voice:** one of the bilingual voices.
 - **For English, French or other text:** choose a voice of that language as the secondary voice.
 
 Listen to a sample of each voice in **Manage voices** before you download it. The sources and training of each Arabic voice are described in the [Fasih documentation](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md).
@@ -136,37 +163,93 @@ The list of languages appears first. Choose a language to see its voices.
 
 ### The voice list
 
-Each voice is shown with its name and its state: not downloaded, downloaded, downloaded with an update available, or downloading with its percentage.
+Each voice is shown with its name, quality and state:
+
+- Not downloaded.
+- Downloaded.
+- Downloaded, with an update available.
+- Waiting to download or to update, when another voice is being downloaded before it.
+- Downloading or updating, with the percentage.
+- Installing the voice.
+
+To work with a voice:
 
 - **To download a voice:** tap it.
 - **To update a voice that has an update available:** tap it as well.
 - **For the other options:** long-press the voice, or use your screen reader's actions menu. The options available for that voice appear:
-  - **Listen to sample:** plays a short sample, which the same option can stop.
-  - **Use voice:** makes the installed voice the default voice of its language right away.
+  - **Listen to sample:** plays a short sample, and becomes **Stop sample** while it plays.
+  - **Use voice:** makes the installed voice the default voice for its language at once.
   - **Update voice.**
-  - **Delete.**
-  - **Cancel download**, while downloading.
+  - **Export voice:** saves it as a voice pack, see [Importing and exporting voices](#importing-and-exporting-voices).
+  - **Delete:** asks before deleting.
+  - **Cancel download** while downloading, and **Cancel update** while updating.
 
 ### Filtering voices
 
-The **Filter voices** button shows: All, Downloaded voices, Voices not downloaded, Female voices, Male voices, Compact voices or Premium voices.
+The **Filter voices** button opens one window with:
+
+- **Download status:** All, Downloaded or Not downloaded.
+- **Type:** All, Male or Female.
+- **Quality:** All, Compact or Premium. This group appears when the language has voices in both qualities.
+- **The Bilingual switch:** shows only the bilingual voices.
+
+The chosen conditions apply together, so choosing **Female** and **Premium** shows the female Premium voices. Press **Apply** to use the selection, or **All** to clear the conditions; going back closes the window without changes. The button then says what you chose, as in "Filter voices: Female, Premium". If no voice matches, the message "No voices match the selected filter" appears.
 
 ### While downloading
 
-- A window shows the percentage and the downloaded MB out of the total size.
+- A **Downloading voice** window shows the percentage and the downloaded MB out of the total size.
 - You can press **Download in background** to keep using the app; progress is shown in a notification.
 - You can download several voices; the next ones wait their turn.
-- Each file is checked for integrity after it is downloaded, and free storage is checked before it is installed. If there is not enough storage, the app tells you about how much is needed.
+- A voice is downloaded over several connections at once, and an interrupted download resumes where it stopped.
+- When a voice needs language data that is not installed, as the bilingual voices do, it is downloaded with it.
+- Each file is checked after download, and free storage is checked before installing. If there is not enough storage, the app tells you about how much is needed.
 
-### Note
+### Cadence packages in the voice list
 
-The only installed Arabic voice cannot be deleted, because the engine needs at least one Arabic voice.
+Each package appears in the voice list of its language as a single row with its name and state (**Downloaded** or **Not downloaded**). Tap it to see its details:
+
+- The package's description, size and state.
+- **Voices**, with their number, each with its gender and a button that plays its sample. The samples are part of the app, so they work offline.
+- The **Download the package** button, which becomes **Delete the package** once it is downloaded. **Cancel the download** appears while downloading.
+- **Export the package**, once it is downloaded.
+
+The package's actions are also available by long-pressing its row, or from your screen reader's actions. When you delete a package whose voice is in use, Fasih goes back to its default voice.
+
+### Importing and exporting voices
+
+From the options menu of the languages screen:
+
+- **Import a voice pack:** imports many kinds of voice packs: the app's own packs, official voices, NVDA add-ons and packs from the training tools. You can also open an NVDA add-on file with the app directly from your file manager.
+  - The app reads the pack's index at once, lists the voices in it for you to choose from, and unpacks only what you chose.
+  - It shows real progress, with a line that says what is happening now.
+  - It works out the storage needed before it starts.
+  - If a voice needs a language that is not installed and the pack contains it, it is installed offline; otherwise its data is downloaded.
+  - If you already have the voice, it asks whether to replace it; if you have it with the same version and quality, it asks you to delete it first.
+  - It recognizes the quality of the imported voice, and a message such as "The Arabic voice "Zayd" was imported in Premium quality" appears.
+- **Export all voices.**
+- **Create a voice pack:** you choose its voices yourself, with a **Select all** button.
+- **Export a single voice** from its options, as above.
+
+When exporting, the app first asks: **Save to device**, where you choose the place and name and the file is written directly, or **Share**.
+
+### Deleting the last Arabic voice
+
+The only installed Arabic voice cannot be deleted, because the engine needs at least one Arabic voice. A bilingual voice also needs an Arabic voice that is not bilingual installed with it.
 
 ---
 
 ## 5. Settings
 
-Open **Settings** from the options menu. At the top is the **Go to Text-to-Speech settings** button, followed by the settings sections.
+Open **Settings** from the options menu. At the top is the **Go to Text-to-Speech settings** button, followed by the settings sections:
+
+- **General Settings**, named **Primary Voice Settings** when the secondary voice has separate settings.
+- **Secondary Voice Settings:** shown when **Use separate settings for secondary voice** is on.
+- **Voice settings:** shown when **Use independent settings for each voice** is on.
+- **Text Preprocessing and Diacritization Settings.**
+- **Voice networks.**
+- **Backup and restore.**
+
+All settings apply as soon as you change them, without a restart.
 
 ### General Settings
 
@@ -174,38 +257,132 @@ If you turn on **Use separate settings for secondary voice**, this section is re
 
 - **Allow screen readers to control speech rate and pitch** (on by default): your screen reader controls the speed and pitch of speech. While it is on, the speed and pitch sliders are hidden here.
 - **Speed** and **Pitch:** shown when the previous option is off.
+- **Double the speech rate:** appears after the speed slider, and multiplies the speed by 2.5, for those who need speech faster than the slider allows.
 - **Volume.**
 - **High-pass filter:** reduces the boominess of voices to make them clearer and more consistent with other engines. Raise the slider to turn it on, and set it to 0 to turn it off (0 by default). Set too high, it can reduce the quality of some voices.
-- **Punctuation level:** None, Some (default), Most or All. See the details in [Reading Arabic text](#punctuation-and-symbols).
 - **Advanced settings:** shown only when the selected voice is a Fasih Compact voice:
   - **Clarity.**
   - **Breathiness:** Natural (recommended), Less, Low or Very low.
-  - **Modulation postfilter:** restores part of the voice's natural movement, so voices sound livelier and less muffled. Turn it off to hear the voices as trained.
+  - **Modulation postfilter:** restores part of the voice's natural movement, so it sounds livelier and less muffled. Turn it off to hear the voices as trained.
   - **Consonant sound repair:** only for the voices that include it. It reduces the breathy bursts on letters such as ق ط ش, and can make the voice sound slightly muffled.
 - **Use bilingual speech (experimental)** (on by default): see [Mixed text](#7-mixed-text-and-other-languages).
 - **Use separate settings for secondary voice:** gives the secondary voice its own settings.
-- **Read emojis using the TTS engine** (on by default): the engine reads emojis by their names. To stop them being read completely, turn this option off and turn emoji reading off in your screen reader's settings too.
-- **Use voices in 48 kHz:** may not work with all voices.
+- **Use independent settings for each voice:** gives every installed voice its own settings, in **Voice settings**. It cannot be on together with the previous option: turning one on turns the other off. While it is on, the settings each voice now has of its own are hidden here: allowing screen readers to control speech rate and pitch, speed, pitch, volume, the high-pass filter, advanced settings, 48 kHz output and volume amplification.
+- **Output voices at 48 kHz:** may not work on some devices.
 - **Amplify volume:** makes the voice louder, and may reduce quality.
 - **Check for updates automatically** (on by default).
+- **Stop battery optimization:** press it if Fasih suddenly stops speaking, because some devices restrict apps running in the background. It opens the system window to turn battery optimization off for Fasih, or tells you "Battery optimization is already off.".
 
 ### Secondary Voice Settings
 
-This section appears when **Use separate settings for secondary voice** is on. It gives the secondary voice its own settings: allowing screen readers to control speech rate and pitch, speed, pitch, volume, high-pass filter, punctuation level, advanced settings, 48 kHz voices and volume amplification.
+This section appears when **Use separate settings for secondary voice** is on. It gives the secondary voice its own settings: allowing screen readers to control speech rate and pitch, speed and its doubling, pitch, volume, the high-pass filter, the punctuation level, advanced settings, 48 kHz output and volume amplification.
 
-### Voice Customization Settings
+### Voice settings
 
-- **Preferred voice for reading numbers:** **Read according to text context** (default), or any installed voice you choose to always read numbers.
-- **Preferred voice for reading emojis:** works the same way. For it to work, set your screen reader to pass emojis to the engine instead of reading them from its own dictionaries.
+This section appears when **Use independent settings for each voice** is on, and lists the installed voices. Tap a voice to open its screen, with the settings of that voice alone, worded for it:
 
-### Text Preprocessing Settings
+- Allowing screen readers to control speech rate and pitch, speed and its doubling, pitch and volume.
+- The high-pass filter and the punctuation level.
+- **Advanced settings**, if the voice is a Fasih Compact voice.
+- **Output this voice at 48 kHz**, and volume amplification.
+- A **Listen to sample** button, to hear the effect of what you changed.
+
+### Text Preprocessing and Diacritization Settings
+
+This screen controls what is done to the text before it is spoken:
 
 - **Automatically diacritize Arabic text before speech** (on by default).
 - **Select Diacritization Model:** shown when diacritization is on.
-  - **Rawi** (the default): the Rawi model by TigreGotico.
-  - **Barq:** Planet Blind Tech's model, faster and lighter.
-- **Sukoon at sentence endings** (on by default): shown when diacritization is on. It puts a sukoon on the last letter of a sentence, and leaves ta marbuta without a vowel while keeping the vowel before it.
+  - **Rawi** (the default): the Rawi model by TigreGotico, running directly inside the app without external libraries.
+  - **Barq (fastest):** Planet Blind Tech's model, faster and lighter.
+  - **Rawi + Barq (most accurate):** combines both models.
+  - If Rawi cannot run, Barq takes its place, and if Barq cannot run, Rawi takes its place; the error report appears with its send buttons (see [Frequently asked questions](#11-frequently-asked-questions-and-troubleshooting)).
+- **Diacritize short texts with Barq:** shown with Rawi or Rawi + Barq. Text of fewer than eight words, such as list items and buttons, is diacritized by Barq, which is more accurate than Rawi there.
+- **Punctuation level:** None, Some (default), Most or All. See the details in [Reading Arabic text](#punctuation-and-symbols). It is hidden while **Use independent settings for each voice** is on, because each voice then has its own level; the secondary voice also has its own level in its separate settings.
+- **Read emojis using the TTS engine** (on by default): the engine reads emojis by their names, from its own dictionaries and the dictionaries built into the voices. To stop them being read completely, turn this option off and turn emoji reading off in your screen reader's settings too.
+- **Preferred voice for reading emojis:** shown while the previous option is on. **Read according to text context** (default), or any installed voice you choose. For it to work, set your screen reader to pass emojis to the engine instead of reading them from its own dictionaries.
+- **Preferred voice for reading numbers:** **Read according to text context** (default), or any installed voice you choose to always read numbers.
+- **Use custom pronunciation rules** (off by default): when off, Fasih reads with the basic rules, and your changes are kept. When on, a **Customize pronunciation rules** button appears under it. If you had customized rules before this option existed, you find it on.
+
+### Customize pronunciation rules
+
+A screen opened from the **Customize pronunciation rules** button, for the details of reading. It has six sections; open a section to see its rules. Each rule has a short example under it that shows its effect.
+
+**Pauses, joining and case endings:**
+
+- **Sukoon on the last word at a pause** (on): as in "جاء الولدْ" instead of "جاء الولدُ", at the end of a sentence.
+- **Short automatic pauses in long sentences** (on): pauses briefly where readers usually do in a long sentence without punctuation.
+- **Automatic pauses:** Few, Normal (default) or Many.
+- **Drop hamzat al-wasl when words are joined** (on): as in "وَسْتَمِعْ" instead of "وَ اِسْتَمِعْ". When off, the hamza is pronounced at the start of every word.
+- **Pronounce case endings in the middle of a sentence** (off): words in the middle of a phrase are also read with their case endings, as in classical reading.
+- **Proofreading: read the harakat exactly as written** (off): for checking a vowelled text, such as a lesson, a poem or the Qur'an: none of the harakat you wrote is changed and no pausal ending is applied; the mushaf's pause signs become pauses, and a verse number is read apart.
+
+**Punctuation marks and pause lengths:** one row per mark, stating what happens at it and the length of the pause, as in "Comma (، ,): Pause with sukoon for 200 ms". The marks are: comma, period, question mark, exclamation mark, semicolon, colon, ellipsis, dash, end of a line, end of a paragraph, and list number. When you tap a mark:
+
+- **What happens at this mark?**: Pause with sukoon, Pause and keep the vowel, or Join without pausing. If you turn off **Sukoon on the last word at a pause**, two choices remain: Pause, or Join without pausing.
+- **Pause length:** from a list of lengths in milliseconds, which names the mark's default length, or **Custom** to type a length from 10 to 5000 ms. The length is not shown if you choose to join.
+- The end of a paragraph and the list number have only a pause length.
+
+**Dates and durations:**
+
+- **Read dates in words** (on): as in "السابع من ديسمبر ألفين وستة وعشرين" instead of "7/12/2026".
+- **Read US dates (month first) when unambiguous** (on): as in "الحادي والثلاثون من ديسمبر..." instead of "12/31/2025".
+- **Read duration abbreviations (س، د، ث)** (on): as in "خمس ساعات وثلاثون دقيقة" instead of "5 س 30 د".
+- **Add the Hijri date after a date** (off): as in "the fifth of March ... corresponding to the fifth of Ramadan 1447 AH", on Android 7 and later.
+- **Time reading:** Literal (default) or Natural.
+
+**Numbers and counted nouns:**
+
+- **Read 1 and 2 with the counted noun as singular and dual** (on): as in "رسالة واحدة، رسالتان" instead of "واحد رسالة، اثنان رسالة".
+- **Accusative counted noun after 11 to 99** (on): as in "خمسون دولارًا" instead of "خمسون دولار"; this also applies to currencies and units.
+- **Read the minus sign before a number** (on): as in "سالب خمسة" when "-5" is written.
+- **Read a dash between two numbers as "to"** (on): as in "خمسة إلى عشرة" when "5-10" is written.
+- **Read Roman numerals after words** (on): as in "الفصل الرابع" instead of "الفصل IV".
 - **Phone number reading:** Digit by digit (default), In pairs, Following the number's grouping, or As regular numbers.
+
+**Symbols, units and abbreviations** (all on):
+
+- **Read Latin currency codes (USD, EUR).**
+- **Read temperature symbols (°C, °F).**
+- **Read abbreviated units (كم، كغ، ج.ب):** as in "خمسة كيلومترات" instead of "خمسة كم".
+- **Read page and part abbreviations (ص، ج).**
+- **Read abbreviated titles (د.، م.، أ.):** as in "دكتور أحمد" instead of "د. أحمد".
+- **Read list letters by their names:** as in "ألف، المقدمة" when "أ) المقدمة" is written.
+- **Read decorated letters:** as in reading "𝐇𝐞𝐥𝐥𝐨" as "Hello". When off, decorated text is skipped.
+- **Read honorific signs in full (ﷺ, (ص), (رض)):** as in "صلى الله عليه وسلم" for ﷺ.
+- **Announce text in other languages:** as in saying "text in another language" for Russian or Chinese text no voice can read. When off, such text is skipped.
+
+**Qur'anic marks** (all off):
+
+- **Read the names of Qur'anic pause marks.**
+- **Pause at Qur'anic pause marks:** pauses as at a comma, except at the "no stop" and "linked stop" marks.
+- **Treat marks attached to a word like separate ones:** when off, an attached mark keeps the Uthmani rule: its name is not read, and there is a pause only at "pausing preferred is joining", "pausing permitted" and "pausing required".
+- **Read the quarter-hizb and prostration signs.**
+
+From the **More options** menu of this screen:
+
+- **Export rules:** saves your rules to a file.
+- **Import rules:** reads a rules file you exported earlier, and refuses a file that is not valid.
+- **Restore defaults:** returns all the pronunciation rules to their defaults, after you confirm.
+
+### Voice networks
+
+A neural network trains on the characteristics of each Premium voice from its original recordings, so it joins the voice's pieces better and brings its reading closer to the original speaker.
+
+- The screen lists the downloaded Premium voices, each with a switch. If you have no Premium voice, the message "No Premium voices are downloaded." appears.
+- When you turn a switch on for the first time, training starts, and a "Training the neural network for..." window shows the percentage, with **Train in the background** and **Cancel**. Training takes a few minutes; in the background its progress is shown in a notification that names the voice, and the voice's row says **Training** with the percentage.
+- One voice is trained at a time.
+- After training, the network is kept with the voice, taking up to about 25 MB, and can then be turned on and off at any time, without waiting.
+
+### Backup and restore
+
+A section of the settings with three options:
+
+- **Create a backup:** choose what to include: settings, the dictionary, custom pronunciation rules, and voices (an option that shows their number and opens a window for choosing the voices). Settings, dictionary and rules are selected beforehand; voices are not, so the file does not grow unintentionally. After **Create** you choose **Save to device** or **Share**. The file is an archive named "Fasih Backup" with the date; its voices are arranged like voice packs, so you can also import it from the voices screen if you want its voices only.
+- **Restore a backup:** pick the file and only what it contains is listed, all selected. Settings and the dictionary become identical to the backup, pronunciation rules are restored as they were, and the voices you choose from it are restored, then the voices chosen in the backup are selected again. If the file is an ordinary voice pack, its voices are restored with the same steps; if it is neither, "This file is not compatible." is shown.
+- **Restore default settings:** choose what to reset: settings, the dictionary (deletes your entries and restores the default dictionary) or custom pronunciation rules. Nothing is selected beforehand, and the **Reset** button stays disabled until you select something. Installed voices are not affected.
+
+After restoring or resetting, the new values apply at once, without a restart.
 
 ---
 
@@ -213,13 +390,25 @@ This section appears when **Use separate settings for secondary voice** is on. I
 
 ### The principle
 
-Fasih reads what you wrote. It expands numbers, symbols and well-known abbreviations, but never corrects your words. For example, «2 ساعة» is read exactly as written.
+Fasih reads what you wrote. It expands numbers, symbols and known abbreviations, but never corrects your words. For example, «2 ساعة» is read exactly as written.
+
+It reads Arabic text as the Fasih add-on for NVDA reads it, with the basic rules described in this section. You can change them in [Customize pronunciation rules](#customize-pronunciation-rules).
 
 ### Diacritization
 
-- Text is diacritized automatically before it is spoken, and any diacritics you typed yourself are kept.
-- If a word is diacritized wrongly, type its diacritics yourself, or add it to the [pronunciation dictionary](#8-pronunciation-dictionary).
-- A single word without context is harder to diacritize than a whole sentence.
+- Text is diacritized automatically before it is spoken, and any harakat you typed yourself are kept.
+- If a word is diacritized wrongly, type its harakat yourself, or add it to the [pronunciation dictionary](#8-pronunciation-dictionary).
+- A single word without context is harder to diacritize than a full sentence.
+- The word Allah is pronounced with its correct long vowel, its diacritization is corrected when the model drops its shadda or long vowel, and it joins the word before it as it is said («مِنَ اللَّه»، «عَلَى اللَّه»). Premium voices take its heavy lam and long vowel only from their own recordings of the word.
+- Words written in the Uthmani spelling are read correctly, such as «مُوسَىٰ», «الصَّلَوٰة», «فِى» and «هِىَ».
+
+### Pauses, joining and hamza
+
+- The end of a sentence is read with sukoon at a pause, and ta marbuta keeps the vowel before it while having none itself.
+- Short pauses are added in long sentences without punctuation, where readers usually pause.
+- Hamzat al-wasl is dropped when words are joined and after the article's lam («الِاسْتِخْدَام»), and is read correctly after two prefix letters («ووالله»، «فبالله»), while «وَالِد», «بَالِغ», «لِذَلِكَ» and «لِهَذَا» keep their long vowel.
+- Tanween is pronounced, and joined names such as «عبدالله» and «وعبدالرحمن» are read apart.
+- Questions ending in «؟» are read with a rising tone by the Fasih Arabic voices.
 
 ### Numbers, dates, times and currencies
 
@@ -228,26 +417,31 @@ Fasih reads what you wrote. It expands numbers, symbols and well-known abbreviat
 - Data units such as ك.ب، م.ب، غ.ب and ت.ب are read in full.
 - Durations such as «3 س 16 د 27 ث» and «03:16:27» are read as hours, minutes and seconds.
 - Number words from 3 upwards agree in gender with the noun after them: «3 ساعات» is read «ثلاث ساعات».
+- Numbers with counted nouns: «2 رسالتان» without repeating the dual, «1 رسالة واحدة» without repeating «واحدة», and the accusative noun after the numbers 11 to 99.
+- Arithmetic such as «1+1=2», dates with a dash or slash, after «و» and with the year first, percentages with % and ٪ before or after the number, temperatures in °C, Roman numerals after words («الفصل IV»), currency codes such as USD, SAR and JD, negative numbers and ranges are read correctly.
+- Ready-made fractions are read in words («3½» ثلاثة ونصف), superscript numbers as powers («10²» عشرة أُس اثنان), units such as م² وكم² وسم³ by their names, and «كم/س» as «في الساعة».
+- Abbreviated titles such as «أ.» «د.» «م.» and the data unit «ج.ب» are read at every punctuation level: «أ. محمد» as أستاذ محمد, and «2 ج.ب» as اثنان غيغابايت.
+- The time is read literally; you can choose the natural reading in **Time reading** in the pronunciation rules.
 
 ### Phone numbers
 
-Phone numbers are read the way you chose under **Phone number reading**: digit by digit, in pairs, following the number's grouping, or as regular numbers.
+Phone numbers are read digit by digit; you can choose another way in **Phone number reading** in the pronunciation rules: in pairs, following the number's grouping, or as regular numbers.
 
 ### Lone letters
 
-Any Arabic letter that stands on its own is read by its name, just as when exploring the keyboard. This includes what screen readers send while typing and deleting, such as «ل، تمّ حذف», which is read «لام، تمّ حذف».
+Any Arabic letter that stands alone is read by its name, just as when exploring the keyboard. This includes what screen readers send while typing and deleting, such as «ل، تمّ حذف», which is read «لام، تمّ حذف».
 
-The letter is left as written in these cases, so that ordinary text is not affected:
+The letter is left as written in these cases, so that normal text is not affected:
 
 - **The conjunctions «و» and «ف» before a word:** «أحمد و محمد».
-- **A letter next to a number:** «2024 م», «10 ص», «3 س 16 د».
-- **Abbreviations with a dot:** «د. محمد», «ق.م», «ص.ب».
+- **A letter next to a number:** «2024 م»، «10 ص»، «3 س 16 د».
+- **Abbreviations with a dot:** «د. محمد»، «ق.م»، «ص.ب».
 - **Prefixes written with tatweel before their word:** «لـ أحمد».
 - **A letter with a diacritic:** «لَ».
 
 ### Punctuation and symbols
 
-Which symbols are read depends on the **Punctuation level** setting:
+What is read of the symbols depends on the **Punctuation level** setting:
 
 - **None:** no symbol is named, and a mention (@) or hashtag (#) is read as its word only.
 - **Some (default):** symbols such as # @ & * + = / are named; punctuation only pauses.
@@ -256,22 +450,24 @@ Which symbols are read depends on the **Punctuation level** setting:
 
 At every level:
 
-- Links, e-mail addresses, phone numbers, and symbols between digits (dates, times, arithmetic) are left to their own processing.
-- A symbol attached to a word is read in that word's language: «@ahmed» in English, «#رمضان_كريم» in Arabic.
+- URLs, e-mail addresses, phone numbers, and symbols between digits (dates, times, arithmetic) are left to their own readers.
+- A symbol attached to a word is read in the language of that word: «@ahmed» in English, «#رمضان_كريم» in Arabic.
 - A symbol that is the whole message is always read by its name, such as the ellipsis «...».
+
+The length of the pause at each mark, and whether Fasih pauses or joins there, are set in **Punctuation marks and pause lengths** in the pronunciation rules.
 
 ### Emojis
 
-Emojis are read by their Arabic names (about 4,000) when **Read emojis using the TTS engine** is on. Your screen reader must pass them to the engine as they are, not turn them into descriptions itself.
+Emojis are read by their Arabic names (about 4,000) when **Read emojis using the TTS engine** is on. Your screen reader must pass them to the engine as they are, rather than converting them to descriptions itself.
 
 ### Decorated text and invisible characters
 
 - Names and text written in decorated Unicode letters are read as normal text.
-- Invisible characters (direction marks, the zero-width non-joiner, the zero-width space...) are removed inside text, and read by their names when they come alone.
+- Invisible characters (direction marks, the zero-width non-joiner, the zero-width space...) are removed inside text, and read by their names when they stand alone.
 
 ### The built-in dictionary
 
-Fasih comes with a built-in pronunciation dictionary of about 1,800 entries that corrects common words and names. You can add your own words in the [pronunciation dictionary](#8-pronunciation-dictionary).
+Fasih comes with a built-in pronunciation dictionary that corrects common words and names. You can add your own words in the [pronunciation dictionary](#8-pronunciation-dictionary), and edit, turn off or restore the built-in entries in the [Default dictionary](#default-dictionary).
 
 ---
 
@@ -285,28 +481,35 @@ When **Use bilingual speech** is on, text is split by script:
 - The secondary voice reads the Latin part.
 - Speech moves between them within the same sentence, without a pause.
 
-The secondary voice is BDL by default; you can choose any installed voice under **Select Secondary Voice** on the main screen.
+The secondary voice is BDL by default; you can choose any installed voice from **Select Secondary Voice** on the main screen.
+
+### Bilingual voices
+
+If the primary voice is bilingual (Bassam, Ahmed or Riad), it reads Arabic and English itself, so the secondary voice is not used, and its selection and settings are hidden. See [Bilingual voices](#bilingual-voices) in the Voices section.
 
 ### Numbers next to Latin text
 
-- A number just before a Latin word goes to the secondary voice with it, as in «5 PM» and «1.4 GB».
+- A number just before a Latin word goes with it to the secondary voice, as in «5 PM» and «1.4 GB».
 - Other numbers are read in the language of the text around them.
-- You can change this with **Preferred voice for reading numbers**.
+- You can change this in **Preferred voice for reading numbers** in [Text Preprocessing and Diacritization Settings](#text-preprocessing-and-diacritization-settings).
 
 ### Language rules for English, French, Spanish and Brazilian Portuguese
 
-Voices of these languages read correctly what their engines used to drop, spell out or misread:
+Voices of these languages read correctly what their own engines drop, spell out or misread:
 
-- units, currencies, percentages, durations, times and dates;
-- ordinals, decimals and large numbers;
-- titles and common abbreviations, such as Dr., Mr., Sr., M., Mme and etc.;
-- arithmetic signs.
+- Units, currencies, percentages, durations, times and dates.
+- Ordinals, decimals and large numbers.
+- Titles and common abbreviations, such as Dr., Mr., Sr., M., Mme and etc.
+- Arithmetic signs.
+- In English: ordinals such as 21st, and short day and month names such as Mon, 5 Jan and Mon-Fri.
 
 Voices of other languages read numbers and abbreviations the way their RHVoice voices do.
 
 ### Automatic language-switching apps
 
 When another app asks for a non-Arabic voice, as automatic language switchers do, that voice reads the whole text with its own processing, and your dictionary still applies.
+
+And when an app asks Fasih for a particular voice, that app alone reads with it, without changing the voice of your screen reader or of other apps.
 
 ### Compatibility with screen readers
 
@@ -322,40 +525,102 @@ Open **Dictionary** from the options menu to set how any word or phrase is prono
 ### Adding an entry
 
 1. Press **Add**.
-2. In **Original phrase**, type the word or phrase as it is written.
-3. In **Replacement**, type how it should be pronounced.
-4. Save.
+2. Choose the kind of entry in **What do you want to add?**:
+   - **Replace one word with another.**
+   - **Regular expression (regex):** an advanced search pattern.
+   - **Do not pronounce:** a text that is never spoken.
+3. In **Original phrase**, type the word or phrase as it is written; or **Pattern** for a regular expression; or **The text that will never be pronounced**.
+4. In **Replacement**, type how it should be pronounced. This field is not there for **Do not pronounce**.
+5. Save.
 
-An entry is not accepted if a field is empty, if the replacement is identical to the original phrase, or if the phrase is already in the dictionary.
+An entry is not accepted if a field is empty, if the replacement is the same as the original phrase, or if the original phrase is already in the dictionary.
+
+### Regular expressions
+
+- The pattern is a search pattern, matched exactly as you wrote it, diacritics included.
+- In the replacement, ‎$1‎ inserts what the pattern's first group captured, and an empty replacement removes the match.
+- The pattern is checked before it is saved, and refused if it is not valid, if it could make reading very slow, or if the replacement uses a group that the pattern does not have.
+- In the list, the entry shows "Pattern:" before the pattern, "(removed)" when its replacement is empty, and "Not pronounced" for do-not-pronounce entries.
 
 ### How the dictionary matches text
 
 - **Matching:** an entry matches whole words only, never part of a longer word. Latin entries ignore letter case.
 - **An original phrase written without diacritics:** matches the word however it is diacritized in the text, or stretched with tatweel.
-- **An original phrase written with diacritics:** matches only that diacritization.
+- **An original phrase written with diacritics:** matches only that exact diacritization.
 - **A diacritized replacement:** is spoken exactly as you wrote it.
 - **A replacement without diacritics:** is diacritized like the rest of the text.
 
-Tip: diacritize the replacement as much as you need to be sure of the pronunciation you want.
+Tip: diacritize the replacement as much as you need to get the pronunciation you want.
 
 ### Managing the dictionary
 
-- **Search:** search your entries in the **Search…** field.
+- **Search:** search your entries with **Search…**.
 - **Edit and delete:** each entry has **Edit** and **Delete**.
-- **Delete All:** deletes all entries after you confirm.
+- **Delete All:** deletes all entries after confirmation.
 - **Export Dictionary:** saves your dictionary to a file, to keep a copy or move it to another phone.
-- **Import Dictionary:** adds the entries of a previously exported dictionary file, skipping those you already have.
+- **Import Dictionary:** adds the entries of a previously exported dictionary file.
+- **Default dictionary:** opens the built-in dictionary, as in the next section.
+
+### Default dictionary
+
+**Default dictionary**, in the dictionary's options menu, shows the entries of the dictionary built into Fasih, and lets you change them without touching your own words:
+
+- **Search…:** to search the entries.
+- **For each entry**, by long-pressing it or from your screen reader's actions: **Edit**, **Turn off** so that it is not applied, and **Restore original** if you edited or turned it off. The entry shows its state: "edited" or "off".
+- **Restore default dictionary:** returns every entry you edited or turned off to its original, after you confirm.
 
 ---
 
-## 9. Updates
+## 9. App tools
+
+Two tools in the options menu use Fasih's own engine, outside your screen reader.
+
+### Diacritize Arabic text
+
+1. Open **Diacritize Arabic text** from the options menu.
+2. Type or paste the text in **Enter text to diacritize**, or press **Import a text file** to choose a text file or a Word file. The file's name is shown, and **Remove file** takes you back to typing.
+3. Choose in **Select diacritization type**:
+   - **Full diacritization.**
+   - **Partial diacritization:** keeps the harakat you wrote.
+   - **Diacritize word endings.**
+   - **Sukoon on word endings.**
+4. Choose in **Select Diacritization Model**: Rawi + Barq (most accurate, the default on this screen), Rawi, or Barq (fastest).
+5. Press **Diacritize**. The button works only when there is an Arabic word, and "Diacritizing the text" is shown while it works.
+
+The result appears in **Text diacritized** (or **File diacritized**) with **Copy** and **Share**; large files are shared as a text file. The type and model are kept for this screen alone, and do not change the reading settings.
+
+### Convert text to audio
+
+Fasih reads the text with its voices and settings and saves it as an audio file where you choose.
+
+1. Open **Convert text to audio** from the options menu.
+2. Type the text in **Enter text to convert**, or press **Import file**. Supported files: plain text, Word (.docx), OpenDocument (.odt), EPUB, FictionBook (.fb2), web pages, Markdown and RTF.
+   - Footnotes, comments and text deleted under tracked changes are not read.
+   - PDF files and old Word files (.doc) are not accepted: save them as text or .docx first.
+   - The file's name is shown, and you can **Remove file**.
+3. Choose the **File format**: MP3 (the default), M4A, WAV or Opus.
+4. Choose **Pause between sentences** and **Pause between paragraphs**: **As the voice pauses when it speaks**, or a length from 100 milliseconds to 3 seconds. The default is the voice's own pause between sentences, and 600 milliseconds between paragraphs.
+5. Turn on **Convert with independent settings** if you want settings for converting that do not change the reading settings: speed and its doubling, pitch, volume, 48 kHz output and the high-pass filter.
+6. Press **Convert**. The button does nothing while the box is empty.
+
+While converting:
+
+- The button shows **Converting** with the percentage, and you can use **Convert in the background**, with a progress notification and a cancel button.
+- The app asks once to turn off battery optimization, so that it can finish in the background.
+- If a piece of the text fails, the app tries again and then splits it, and lists anything that still cannot be converted in a report.
+
+When it finishes, the **Conversion complete** page opens, with the **Audio clip duration**, and **Play** (**Pause** while playing), **Save** and **Share**. The default file name is "Fasih audio". The format, pauses and independent settings are kept between uses.
+
+---
+
+## 10. Updates
 
 ### Automatic checks
 
-When **Check for updates automatically** is on, the app looks for a new version once a day when it is opened. If it finds one, a window shows the version number and **What's new:**, with three buttons:
+When **Check for updates automatically** is on, the app looks for a new version once a day when it is opened. If it finds one, a **New update available** window shows the version number and "What's new:", with three buttons:
 
 - **Download update.**
-- **Cancel:** reminds you again next time.
+- **Cancel:** reminds you next time.
 - **Ignore this update:** never reminds you of this version again.
 
 ### Manual checks
@@ -364,35 +629,50 @@ Choose **Check for updates** from the options menu. If you have the latest versi
 
 ### Installation
 
-- The download window shows the percentage and a **Cancel** button.
-- After the download, the file's size and checksum (SHA-256) are verified.
+- A **Downloading update** window shows the percentage and a **Cancel** button.
+- After the download, the file's size and SHA-256 checksum are verified.
 - The app then opens the system package installer directly.
 - The first time, Android may ask you to allow the app to install updates.
 
 ---
 
-## 10. Frequently asked questions and troubleshooting
+## 11. Frequently asked questions and troubleshooting
 
 **I have a question or a problem that is not covered here.**
-Write to our [technical support account on Telegram](https://t.me/PlanetBlindTech).
+Message us on the [technical support account on Telegram](https://t.me/PlanetBlindTech).
 
 **A word is pronounced wrongly. What can I do?**
-Type its diacritics yourself, or add it to the pronunciation dictionary with a diacritized replacement.
+Type its harakat yourself, or add it to the pronunciation dictionary with a diacritized replacement.
 
 **My screen reader does not change the speech rate.**
-Make sure **Allow screen readers to control speech rate and pitch** is on in the General Settings.
+Make sure **Allow screen readers to control speech rate and pitch** is on in General Settings, or in the voice's own settings if you use independent settings for each voice.
 
-**Emojis are not read, are read twice, or are read in another language.**
-Turn on **Read emojis using the TTS engine**, and set your screen reader to pass emojis to the engine instead of reading them from its own dictionaries.
+**Emojis are not read, are read twice, or in another language.**
+Turn on **Read emojis using the TTS engine** in Text Preprocessing and Diacritization Settings, and set your screen reader to pass emojis to the engine instead of reading them from its own dictionaries.
 
 **English text is read by the Arabic voice.**
-Make sure **Use bilingual speech** is on, and that an installed secondary voice is selected on the main screen.
+Make sure **Use bilingual speech** is on, and that an installed secondary voice is selected on the main screen. Or choose a bilingual primary voice.
+
+**I cannot find Select Secondary Voice on the main screen.**
+Your primary voice is bilingual, so it reads English itself. Choose another Arabic voice if you want a secondary voice.
 
 **A Premium voice is slow on its first sentence.**
 This is normal the first time it is loaded, because of its large size. After that it responds quickly.
 
-**I hear no sound, or distortion, after turning on 48 kHz.**
-Turn off **Use voices in 48 kHz**. This option may not work with all voices.
+**Fasih suddenly stops speaking.**
+Press **Stop battery optimization** in General Settings, and turn optimization off for Fasih.
+
+**The window "An error occurred in the Rawi diacritization model" or "An error occurred in the Barq diacritization model" appeared.**
+One of the two models could not run on your phone, so the other took its place without stopping diacritization: either by switching to it, or for the time being until the first model works. The error report has been copied to the clipboard: send it to us with one of the window's buttons so we can fix it.
+
+**Converting text to audio fails or stops midway.**
+Use **Convert in the background** and turn off battery optimization for Fasih. If an error appears, copy its report and send it to us.
+
+**"This file could not be read." in Convert text to audio.**
+The file is not in a supported format, such as PDF and old Word (.doc) files, or it has no text. Save it as text or .docx and try again.
+
+**I hear no sound, or distortion, after turning on 48 kHz output.**
+Turn off **Output voices at 48 kHz**. This option may not work on some devices.
 
 **The voice sounds distorted or harsh.**
 Turn off **Amplify volume**, or lower the **High-pass filter**.
@@ -400,37 +680,40 @@ Turn off **Amplify volume**, or lower the **High-pass filter**.
 **I cannot delete an Arabic voice.**
 The only installed Arabic voice cannot be deleted. Download another Arabic voice first, then delete it.
 
-**A voice failed to install because there is not enough storage.**
-Free the amount of storage the app mentions, then try again.
+**A voice failed to install for lack of storage.**
+Free the storage the app mentions, then try again.
 
 **The window "An error occurred in the Fasih app" appeared.**
-An error occurred; the app recorded it and copied its report to the clipboard. Send it to us so we can fix it, with one of two buttons, both of which write the report out for you:
+An error happened and the app recorded it and copied its report to the clipboard. Send it to us so we can fix it, with one of two buttons; both write the report for you:
 - **Send by email:** opens your email app with the message ready.
-- **Support on Telegram:** opens a chat with our support account with the message already typed.
+- **Support on Telegram:** opens a chat with the support account with the message already written.
 
-Either way you press send yourself, and you can write at the top of the message what you were doing when the error occurred. If the error happens while you are in another app, a notification with the same title appears, and tapping it opens the window. The window shows only once for each error.
+In both cases you press send yourself, and you can write at the start of the message what you were doing when the error happened. If the report is longer than one message, paste the rest from the clipboard. If the error happens while you are in another app, a notification with the same title appears, and tapping it opens the window. The window appears only once for each error.
 
 ---
 
-## 11. Known limits
+## 12. Known limits
 
-- **Diacritization can be wrong,** most often on a single word read without context, for example when moving word by word.
-- **Bilingual reading is still experimental.**
+- **Diacritization can be wrong,** most often on a single word read without context, as when moving word by word.
+- **Bilingual reading with two separate voices is still experimental.** The bilingual voices (Bassam, Ahmed and Riad) read both languages themselves.
 - **Premium voices are large,** and can take a moment to start speaking the first time they are loaded.
-- **Some sound options don't suit every voice:** 48 kHz output may not work with all voices, and volume amplification may reduce quality.
+- **Cadence voices are light at the cost of quality.**
+- **Some sound options don't suit every voice:** 48 kHz output may not work on some devices, and volume amplification may reduce quality.
 - **Advanced settings apply only to Fasih Compact voices,** and consonant sound repair only to the voices that include it.
 - **Language rules cover only English, French, Spanish and Brazilian Portuguese.**
+- **Convert text to audio does not read PDF files or old Word files (.doc).**
 
 ---
 
-## 12. Credits and contact
+## 13. Credits and contact
 
 ### Credits
 
 - **[Riad Assoum](https://github.com/riadassoum):** developer of the Fasih project, who made its voices, its Arabic language rules and its engine changes, and released them as open source.
 - **[Olga Yakovleva](https://github.com/Olga-Yakovleva) and the contributors to [RHVoice](https://github.com/RHVoice/RHVoice):** the engine Fasih is built on.
 - **[Jarbas](https://github.com/JarbasAl) of [TigreGotico](https://huggingface.co/TigreGotico):** for the Rawi diacritization model.
-- **[mush42](https://github.com/mush42):** for making [mantoq](https://github.com/mush42/mantoq) available. The phoneme set that Zayd's Arabic rules rely on is taken from it.
+- **[mush42](https://github.com/mush42):** for making [mantoq](https://github.com/mush42/mantoq) available, from which the phoneme set that Zayd's Arabic rules rely on is taken.
+- **The Jumping Fridge team:** for the [Cadence Pulse](https://github.com/notex29/cadence-pulse-android-sdk) engine and its voices, and for allowing us to use them in Fasih.
 - **Mr. Aseel Bashir:** for allowing us to use his voice to train the Aseel voice.
 - **The app's testers:** for trying it on many phones and Android versions.
 
@@ -438,10 +721,10 @@ Either way you press send yourself, and you can write at the top of the message 
 
 From the **About** screen, or directly:
 
-- [App repository on GitHub](https://github.com/PlanetBlindTech/Fasih-Android)
+- [The app's repository on GitHub](https://github.com/PlanetBlindTech/Fasih-Android)
 - [Our YouTube channel](https://youtube.com/@planetblindtech?si=PLR4cp13TihMeBNH)
 - [Our Telegram channel](https://t.me/mohammad_loay222)
 - [Technical support account on Telegram](https://t.me/PlanetBlindTech): for any question or problem with the app.
 - [Email](mailto:planetblindtec@gmail.com)
 
-If you want to contribute to the project, with code, translations, pronunciation fixes or anything else, see the [contributing guide](../../CONTRIBUTING.md).
+If you would like to contribute to the project, with code, translations, pronunciation fixes or anything else, see the [contribution guide](../../CONTRIBUTING.md).

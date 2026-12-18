@@ -114,7 +114,6 @@ public final class DataManager {
         }
     }
 
-
     @MainThread
     public void scheduleSync(Context context, boolean replace) {
         for (LanguagePack lang : getLanguages()) {

@@ -101,6 +101,15 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // The default dictionary screen may have added or removed entries.
+        if (adapter != null) {
+            refreshList();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         if (tts != null) {
             tts.stop();
@@ -153,7 +162,10 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
     @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         int id = item.getItemId();
-        if (id == R.id.action_export) {
+        if (id == R.id.action_default_dictionary) {
+            startActivity(new Intent(this, DefaultDictionaryActivity.class));
+            return true;
+        } else if (id == R.id.action_export) {
             exportDictionary();
             return true;
         } else if (id == R.id.action_import) {
@@ -288,6 +300,7 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
         View dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_dictionary_entry, null);
         TextInputEditText etOriginal = dialogView.findViewById(R.id.et_original);
         TextInputEditText etReplacement = dialogView.findViewById(R.id.et_replacement);
+        DictionaryDialogHelper.bindEntryType(dialogView, DictionaryDialogHelper.lastType(this), true);
 
         // The save button is bound after show() so an invalid entry keeps the dialog open.
         AlertDialog dialog = new MaterialAlertDialogBuilder(this)
@@ -307,6 +320,7 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
 
         etOriginal.setText(entry.getOriginal());
         etReplacement.setText(entry.getReplacement());
+        DictionaryDialogHelper.bindEntryType(dialogView, DictionaryDialogHelper.typeOf(entry), false);
 
         AlertDialog dialog = new MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dict_edit)
@@ -393,8 +407,13 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
         @Override
         public void onBindViewHolder(@NonNull VH holder, int position) {
             DictionaryManager.UserEntry entry = items.get(position).getEntry();
-            holder.tvOriginal.setText(entry.getOriginal());
-            holder.tvReplacement.setText("← " + entry.getReplacement());
+            android.content.Context context = holder.itemView.getContext();
+            holder.tvOriginal.setText(entry.isRegex()
+                    ? context.getString(R.string.dict_regex_item, entry.getOriginal()) : entry.getOriginal());
+            String replacement = entry.getReplacement();
+            holder.tvReplacement.setText("← " + (entry.isIgnore() ? context.getString(R.string.dict_ignored)
+                    : entry.isRegex() && replacement.trim().isEmpty()
+                    ? context.getString(R.string.dict_regex_removes) : replacement));
         }
 
         @Override

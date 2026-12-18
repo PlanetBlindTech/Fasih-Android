@@ -7,6 +7,7 @@ import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -21,6 +22,9 @@ public final class BilingualHelper {
 
     /** A vowel typed before the shadda; the engine expects the shadda first. */
     private static final Pattern PAT_VOWEL_BEFORE_SHADDA = Pattern.compile("([\\u064B-\\u0650\\u0652]+)\\u0651");
+    /** Tanween fath with the alif maqsura it is written on (either order), at the end of a word. */
+    private static final Pattern ZAYD_TANWEEN_MAQSURA = Pattern.compile(
+            "(?:\u064B\u0649|\u0649\u064B)(?![\u0621-\u064A\u0671\u064B-\u0652\u0670])");
     /**
      * A ta marbuta without a vowel before a pause (punctuation or the end of the text), not after
      * an alif or alif madda ("حياة", "مرآة" already end in a long a). Group 1 is the letter or mark before it.
@@ -35,13 +39,11 @@ public final class BilingualHelper {
     /** Rate and pitch of the current request, used by the secondary voice. */
     public static double lastRequestRate = 1.0;
     public static double lastRequestPitch = 1.0;
+    /** The volume asked for by the request being spoken (for voices with their own settings). */
+    public static volatile double lastRequestVolume = 1.0;
 
     private BilingualHelper() {
     }
-
-    // ---------------------------------------------------------------------
-    // Character tests
-    // ---------------------------------------------------------------------
 
     public static boolean hasArabic(String text) {
         if (text == null) {
@@ -91,10 +93,6 @@ public final class BilingualHelper {
         return text != null && (hasDigit(text) || hasEmoji(text));
     }
 
-    // ---------------------------------------------------------------------
-    // Settings
-    // ---------------------------------------------------------------------
-
     public static boolean isArabicVoice(Context context, String voice) {
         return VoiceCatalog.isArabicVoice(context, voice);
     }
@@ -140,7 +138,7 @@ public final class BilingualHelper {
         if (primary == null) {
             return null;
         }
-        if (context == null) {
+        if (context == null || ConvertSettings.active() != null) {
             return primary;
         }
         SharedPreferences prefs;
@@ -161,6 +159,9 @@ public final class BilingualHelper {
         } else {
             // Slider 0..100 → 0.5..1.5
             rate = (prefs.getInt("sec_speech_rate", 50) + 50) / 100.0;
+            if (prefs.getBoolean("sec_rate_boost", false)) {
+                rate *= VoiceSettings.RATE_BOOST_FACTOR;
+            }
             pitch = (prefs.getInt("sec_speech_pitch", 50) + 50) / 100.0;
         }
         params.setRate(clamp(rate, 0.2, 8.0));
@@ -181,10 +182,6 @@ public final class BilingualHelper {
         return value;
     }
 
-    // ---------------------------------------------------------------------
-    // Preparing a chunk
-    // ---------------------------------------------------------------------
-
     /**
      * Prepares a chunk of mixed text: Arabic parts are normalized and
      * diacritized, Latin parts keep their characters (protected from the
@@ -200,6 +197,8 @@ public final class BilingualHelper {
                         UserDictEngine.prepareForPreprocessing(
                                 UserDictEngine.cleanBeforeDictionaries(
                                         KeyboardDiacriticHelper.expandInSsmlOrContext(text)))));
+        // °C and currency codes in Arabic text, before the Latin letters go to the other voice
+        prepared = AddonNumbers.preLatin(prepared);
         boolean digitsForSecondary = shouldKeepDigitsForSecondary(service);
 
         boolean diacritize = true;
@@ -208,7 +207,7 @@ public final class BilingualHelper {
             try {
                 SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(service);
                 diacritize = prefs.getBoolean("diacritize_arabic", true);
-                pausalEnding = prefs.getBoolean("pause_sukoon", true);
+                pausalEnding = PronunciationRules.on(PronunciationRules.PAUSE_SUKOON);
             } catch (Throwable ignored) {
             }
         }
@@ -250,12 +249,8 @@ public final class BilingualHelper {
             if (!hasArabic(normalized)) {
                 return prepared;
             }
-            String result = diacritize && service != null ? service.diacritizeArabicChunk(normalized) : normalized;
-            result = FasihPrepHelper.tanweenPost(result);
-            if (pausalEnding) {
-                result = FasihPrepHelper.tanweenPost(FasihPrepHelper.pausalEnding(result));
-            }
-            return FasihPrepHelper.markWasl(result);
+            // the number words go through the Arabic core like any Arabic text, as in the add-on
+            return FasihPrepHelper.arabicCore(service, normalized, diacritize, pausalEnding, true);
         }
 
         List<String> protectedLatin = new ArrayList<>();
@@ -272,18 +267,8 @@ public final class BilingualHelper {
             boolean numberSlot = piece != null && piece.length() == 1 && NumberRoutingHelper.isSlotChar(piece.charAt(0));
             if (!numberSlot) {
                 if (segment.isArabic) {
-                    String normalized = ArabicTextNormalizer.normalize(piece, false);
-                    if (!ArabicTextNormalizer.isPreDiacritizedSpelling(normalized)) {
-                        if (diacritize && service != null) {
-                            normalized = service.diacritizeArabicChunk(normalized);
-                        }
-                        normalized = FasihPrepHelper.tanweenPost(normalized);
-                        // Only the last segment of the chunk ends with a pause.
-                        if (pausalEnding && i == count - 1) {
-                            normalized = FasihPrepHelper.tanweenPost(FasihPrepHelper.pausalEnding(normalized));
-                        }
-                    }
-                    piece = FasihPrepHelper.markWasl(normalized);
+                    // Only the last segment of the chunk ends where speech stops.
+                    piece = FasihPrepHelper.arabicCore(service, piece, diacritize, pausalEnding, i == count - 1);
                 } else if (!hasEmoji(piece)) {
                     piece = ArabicSymbolHelper.preprocessContinuous(piece, !hasLatin(piece));
                 }
@@ -292,10 +277,6 @@ public final class BilingualHelper {
         }
         return FasihPrepHelper.unprotectLatin(sb.toString(), protectedLatin);
     }
-
-    // ---------------------------------------------------------------------
-    // Speaking
-    // ---------------------------------------------------------------------
 
     /** Splits {@code text} by script and speaks each segment with its voice. */
     /** One piece of a chunk, ready for the engine: its text, its voice and its parameters. */
@@ -349,10 +330,12 @@ public final class BilingualHelper {
             primary = VoiceSelectorHelper.resolveVoice(service, null);
         }
 
+        // A bilingual voice (Bassam) reads English itself, in the same breath as its Arabic.
+        boolean bilingualPrimary = VoiceCatalog.readsLatinItself(service, primary);
         List<PreparedSegment> prepared = new java.util.ArrayList<>();
         List<BilingualSegmenter.Segment> segments = BilingualSegmenter.split(service, text, primary);
         if (segments == null || segments.isEmpty()) {
-            prepared.add(new PreparedSegment(text, primary, params));
+            prepared.add(new PreparedSegment(finishForEngine(service, primary, text), primary, params));
             return new PreparedChunk(prepared, primary, true);
         }
         int count = segments.size();
@@ -381,13 +364,21 @@ public final class BilingualHelper {
                 if (!isArabicVoice(service, voice) && EnglishTimeReader.isEnglishVoice(service, voice)) {
                     number = EnglishTimeReader.apply(number);
                 }
-                prepared.add(new PreparedSegment(number, voice, numberParams));
+                prepared.add(new PreparedSegment(finishForEngine(service, voice, number), voice, numberParams));
                 continue;
             }
 
             String ready;
             SynthesisParameters segmentParams;
-            if (isArabicVoice(service, voice)) {
+            if (bilingualPrimary && !segment.isArabic && !hasEmoji(segmentText)
+                    && (voice.equals(primary) || !isArabicVoice(service, voice))) {
+                String trimmed = segmentText.trim();
+                ready = trimmed.length() == 1 && Character.isLetter(trimmed.charAt(0)) && trimmed.charAt(0) < 0x250
+                        ? EnPrep.letterNames(trimmed)            // no Latin letter names in its language
+                        : EnPrep.enBilingual(prepareBilingualDigits(segmentText));
+                voice = primary;
+                segmentParams = params;
+            } else if (isArabicVoice(service, voice)) {
                 ready = EmojiPipelineHelper.replaceAndDiacritizeArabicEmojiChunk(service, segmentText);
                 if (hasDigit(ready)) {
                     ready = ArabicTextNormalizer.normalize(ready, false);
@@ -408,9 +399,101 @@ public final class BilingualHelper {
                     continue;
                 }
             }
-            prepared.add(new PreparedSegment(resolved, voice, segmentParams));
+            String finished = finishForEngine(service, voice, resolved);
+            PreparedSegment previous = prepared.isEmpty() ? null : prepared.get(prepared.size() - 1);
+            if (bilingualPrimary && previous != null && previous.voice != null && previous.voice.equals(voice)
+                    && previous.params == segmentParams) {
+                // one utterance for the bilingual voice, as the add-on sends it
+                String joined = previous.text + (needsSpace(previous.text, finished) ? " " : "") + finished;
+                prepared.set(prepared.size() - 1, new PreparedSegment(joined, voice, segmentParams));
+            } else {
+                prepared.add(new PreparedSegment(finished, voice, segmentParams));
+            }
         }
         return new PreparedChunk(prepared, primary, false);
+    }
+
+    private static boolean needsSpace(String a, String b) {
+        return !a.isEmpty() && !b.isEmpty() && !Character.isWhitespace(a.charAt(a.length() - 1))
+                && !Character.isWhitespace(b.charAt(0));
+    }
+
+    /** Arabic-Indic digits in an English stretch are read as English numbers too. */
+    private static final java.util.regex.Pattern TIME_AFTER_LETTER =
+            java.util.regex.Pattern.compile("([A-Za-z])(?=\\d{1,2}:\\d{2}(?!\\d))");
+    private static final java.util.regex.Pattern TIME_BEFORE_LETTER =
+            java.util.regex.Pattern.compile("((?<![\\d:])\\d{1,2}:\\d{2}(?::\\d{2})?)(?=[A-Za-z])(?![aApP]\\.?[mM](?![A-Za-z]))");
+
+    /** A one-time code after its name ("Your OTP is 482913", "PIN: 4821") is said digit by digit. */
+    private static final java.util.regex.Pattern EN_CODE = java.util.regex.Pattern.compile(
+            "(?i)\\b((?:OTP|PIN|passcode|password|verification code|security code|code)\\s*(?:is|:)?\\s*)(\\d{4,8})(?!\\d|[.,]\\d)");
+
+    static String codeDigits(String text) {
+        if (text == null || !hasDigit(text)) {
+            return text;
+        }
+        java.util.regex.Matcher m = EN_CODE.matcher(text);
+        if (!m.find()) {
+            return text;
+        }
+        StringBuffer sb = new StringBuffer(text.length() + 16);
+        do {
+            StringBuilder spaced = new StringBuilder();
+            for (char c : m.group(2).toCharArray()) {
+                spaced.append(spaced.length() > 0 ? " " : "").append(c);
+            }
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(m.group(1) + spaced));
+        } while (m.find());
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static String prepareBilingualDigits(String text) {
+        // a duration ("0:04") or a clock time is said in words first; the digits that remain as the English digit setting says
+        // and a clock time the English way ("7:02 PM" was "seven:two P M")
+        if (!hasDigit(text)) {
+            return text;
+        }
+        // a time written against a letter ("T10:30", "10:30iPhone") stays a separate word once it is said
+        String spaced = TIME_AFTER_LETTER.matcher(TIME_BEFORE_LETTER.matcher(text).replaceAll("$1 ")).replaceAll("$1 ");
+        return VoiceCustomizationHelper.formatEnglishDigitsIfNeeded(EnglishTimeReader.apply(codeDigits(spaced)));
+    }
+
+    /**
+     * The add-on's last steps before the engine: for an Arabic voice, inputs the engine cannot pronounce are
+     * replaced and its punctuation written the engine's way (_engine_punct); for every voice, a punctuation run
+     * standing on its own is attached to the word before it, and a wasl alif that starts the segment is spoken
+     * (_engine_tidy and the driver's rule for the start of a segment).
+     */
+    static String finishForEngine(RHVoiceService service, String voice, String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        try {
+            String out = text;
+            if (isArabicVoice(service, voice)) {
+                out = "Zayd".equalsIgnoreCase(voice) ? AddonText.engineSafe(out) : AddonText.enginePunct(out);
+            }
+            if (out.indexOf('<') < 0 || out.indexOf('>') < 0) {          // not SSML
+                out = AddonText.engineTidy(out);
+            }
+            return questionMarkForEngine(service, voice, out);
+        } catch (Throwable t) {
+            return questionMarkForEngine(service, voice, text);
+        }
+    }
+
+    /**
+     * The engine marks a sentence as a question only when it ends with the Latin "?": with "؟" an
+     * Arabic question was read like a statement. Fasih's Arabic voices get "?" in its place, so a
+     * question rises at its end. Zayd keeps "؟": his language has no question intonation.
+     */
+    static String questionMarkForEngine(RHVoiceService service, String voice, String text) {
+        if (text == null || text.indexOf('؟') < 0 || "Zayd".equalsIgnoreCase(voice)
+                || !isArabicVoice(service, voice)) {
+            return text;
+        }
+        return text.replace('؟', '?');
     }
 
     /** The text of a segment read by a non-Arabic voice, ready for that voice. */
@@ -420,12 +503,17 @@ public final class BilingualHelper {
 
     /** {@code text} ready for a voice of {@code language} (its language folder, or null if unknown). */
     static String prepareSecondaryText(String text, String language) {
-        String ready = text;
+        String ready = "English".equalsIgnoreCase(language) || "EnglishGB".equalsIgnoreCase(language) ? codeDigits(text) : text;
         if (hasDigit(ready)) {
             ready = VoiceCustomizationHelper.formatEnglishDigitsIfNeeded(ready);
         }
-        ready = LatinTextNormalizer.apply(ready, language);
-        if (hasDigit(ready) && "English".equalsIgnoreCase(language)) {
+        if ("English".equalsIgnoreCase(language) || "EnglishGB".equalsIgnoreCase(language)) {
+            // Fasih 2.1's English front end; the homograph keys exist only in the American English lexicon
+            ready = EnPrep.prepare(ready, true, "English".equalsIgnoreCase(language));
+        } else {
+            ready = LatinTextNormalizer.apply(ready, language);
+        }
+        if (hasDigit(ready) && ("English".equalsIgnoreCase(language) || "EnglishGB".equalsIgnoreCase(language))) {
             ready = EnglishTimeReader.apply(ready);
         }
         if (ready != null && ready.length() > 1) {
@@ -502,7 +590,11 @@ public final class BilingualHelper {
             }
             if (resolved.indexOf('ً') >= 0) {
                 resolved = resolved.replace("ًا", "ً").replace("اً", "ً");
+                // Zayd reads "هُدًى" as "هُدَنَا": tanween fath on an alif maqsura is said on its own.
+                resolved = ZAYD_TANWEEN_MAQSURA.matcher(resolved).replaceAll("ً");
             }
+            // Zayd reads the long aa of the name of God only from a written (dagger) alif.
+            resolved = AllahNameHelper.withDaggerAlif(resolved);
             if (resolved.indexOf('ة') >= 0) {
                 // Zayd swallows a ta marbuta read with a pause ("عَيِّنَة" sounds like "عين");
                 // written with an alif he says its fatha.
@@ -514,24 +606,82 @@ public final class BilingualHelper {
         }
         try {
             SynthesisParameters segmentParams = new SynthesisParameters();
+            double volume = params != null ? params.getVolume() : 1.0;
             if (params != null) {
                 segmentParams.setRate(params.getRate());
                 segmentParams.setPitch(params.getPitch());
-                segmentParams.setVolume(params.getVolume());
                 segmentParams.setSSMLMode(params.getSSMLMode());
             }
+            if (VoiceSettings.isEnabled(null) && ConvertSettings.active() == null) {
+                // Each voice speaks with its own speed, pitch and volume.
+                double[] own = VoiceSettings.speechParameters(voice, lastRequestRate, lastRequestPitch, lastRequestVolume);
+                segmentParams.setRate(own[0]);
+                segmentParams.setPitch(own[1]);
+                volume = own[2];
+            }
+            segmentParams.setVolume(volume);
             segmentParams.setVoiceProfile(voice);
             AudioFilter.activeVoice = voice;
             if (client instanceof SegmentFinishable) {
                 // The volume is applied after loudness normalization, not by the engine (which
                 // caps it at twice the voice level).
-                ((SegmentFinishable) client).beginSegment(voice, params != null ? params.getVolume() : 1.0);
+                ((SegmentFinishable) client).beginSegment(voice, volume);
                 segmentParams.setVolume(1.0);
             }
-            engine.speak(resolved, segmentParams, client);
+            if (CadenceVoices.speak(FasihCache.app(), resolved, voice, segmentParams.getRate(),
+                    segmentParams.getPitch(), client)) {
+                return;
+            }
+            final boolean[] spoke = {false};
+            TTSClient watched = new TTSClient() {
+                @Override
+                public boolean playSpeech(short[] samples) {
+                    spoke[0] = true;
+                    return client.playSpeech(samples);
+                }
+
+                @Override
+                public boolean setSampleRate(int sampleRate) {
+                    return client.setSampleRate(sampleRate);
+                }
+            };
+            try {
+                engine.speak(resolved, segmentParams, watched);
+            } catch (RHVoiceException refused) {
+                // Fasih 2.2: a piece the engine refuses before saying anything is tried once more with only letters,
+                // digits, harakat and plain punctuation, instead of being lost; the log says how long it was, not
+                // what it said
+                String retry = spoke[0] || SpeechRequests.isStale() ? null : refusedFallback(resolved);
+                if (retry == null || retry.equals(resolved) || retry.trim().isEmpty()) {
+                    throw refused;
+                }
+                Log.w(TAG, "The engine refused " + resolved.length() + " characters; read without their symbols");
+                engine.speak(retry, segmentParams, client);
+            }
         } catch (Exception e) {
             Log.e(TAG, "Speech error", e);
         }
+    }
+
+    /** Everything but letters, digits, harakat, spaces and plain sentence punctuation, left out (tags kept). */
+    private static final Pattern PAT_REFUSED_DROP = Pattern.compile(
+            "[^\\p{L}\\p{N}_\\s.,!?\u060C\u061F\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]");
+    private static final Pattern PAT_SSML_TEXT = Pattern.compile(">([^<]*)<");
+
+    static String refusedFallback(String text) {
+        if (text == null) {
+            return null;
+        }
+        if (text.indexOf('<') >= 0 && text.indexOf('>') >= 0) {
+            Matcher m = PAT_SSML_TEXT.matcher(text);
+            StringBuffer sb = new StringBuffer(text.length());
+            while (m.find()) {
+                m.appendReplacement(sb, Matcher.quoteReplacement(">" + PAT_REFUSED_DROP.matcher(m.group(1)).replaceAll(" ") + "<"));
+            }
+            m.appendTail(sb);
+            return sb.toString();
+        }
+        return PAT_REFUSED_DROP.matcher(text).replaceAll(" ");
     }
 
     /**

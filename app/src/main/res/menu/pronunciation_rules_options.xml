@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <item
+        android:id="@+id/action_rules_export"
+        android:title="@string/rules_export"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_rules_import"
+        android:title="@string/rules_import"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_rules_reset"
+        android:title="@string/rules_reset"
+        app:showAsAction="never" />
+
+</menu>

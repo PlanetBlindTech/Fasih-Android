@@ -19,9 +19,11 @@ namespace RHVoice
   {
   public:
     explicit us_engine_impl(const voice_info& info);
+    ~us_engine_impl() override;
     bool supports_quality(quality_t q) const override;
 
   private:
+    void start_net_if_wanted();
     pointer do_create() const override;
     void do_initialize() override;
     void do_synthesize() override;

@@ -36,7 +36,6 @@ public final class VoiceInfo {
         return id;
     }
 
-
     void setLanguage(LanguageInfo lang) {
         language = lang;
     }

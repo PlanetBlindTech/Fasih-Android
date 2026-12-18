@@ -104,6 +104,31 @@ public final class BilingualSegmenter {
     }
 
     /** True when the next word after {@code pos} (skipping spaces and - / :) is Latin. */
+    /**
+     * Fasih 2.2 (issue #3 of the add-on): the number of a list item whose text is in English ("1. Open file",
+     * "2) Save") is read by the English voice with its item, not «واحد» and then "Open file". Only a number that
+     * starts its line, followed by "." or ")" and a Latin word.
+     */
+    private static boolean listNumberBeforeLatin(String text, int start, int end) {
+        for (int k = start - 1; k >= 0; k--) {
+            char c = text.charAt(k);
+            if (c == '\n') {
+                break;
+            }
+            if (c != ' ' && c != '\t') {
+                return false;
+            }
+        }
+        if (end - start > 3 || end >= text.length() || (text.charAt(end) != '.' && text.charAt(end) != ')')) {
+            return false;
+        }
+        int k = end + 1;
+        if (k >= text.length() || (text.charAt(k) != ' ' && text.charAt(k) != '\t')) {
+            return false;
+        }
+        return nextWordIsLatin(text, k);
+    }
+
     private static boolean nextWordIsLatin(String text, int pos) {
         int len = text.length();
         for (int i = pos; i < len; i++) {
@@ -263,7 +288,12 @@ public final class BilingualSegmenter {
                 ? VoiceSelectorHelper.resolveVoice(context, null)
                 : voice;
         String secondary = VoiceSelectorHelper.resolveSecondaryVoice(context);
-        if (secondary == null || secondary.isEmpty()) {
+        if (VoiceCatalog.readsLatinItself(context, primary)) {
+            // A bilingual voice reads English itself: Latin runs stay apart (prepared as English), with its voice.
+            // Its settings screen hides the bilingual switch, so a switch turned off earlier does not apply.
+            secondary = primary;
+            useBilingual = true;
+        } else if (secondary == null || secondary.isEmpty()) {
             secondary = primary;
             useBilingual = false;
         }
@@ -277,7 +307,6 @@ public final class BilingualSegmenter {
         int current = SCRIPT_NONE;
         int i = 0;
         while (i < len) {
-            // Emoji runs.
             int emojiEnd = EmojiPipelineHelper.findEmojiRunEnd(text, i);
             if (emojiEnd > i) {
                 String emoji = text.substring(i, emojiEnd);
@@ -324,7 +353,6 @@ public final class BilingualSegmenter {
                 }
             }
 
-            // Numbers.
             if (isDigit(c)) {
                 int digitsEnd = ArabicNumberHelper.scanDigitOrThousandsEnd(text, i);
                 int end = AUTO.equalsIgnoreCase(numberVoice)
@@ -340,7 +368,8 @@ public final class BilingualSegmenter {
                 }
                 String number = text.substring(i, end);
                 if (AUTO.equalsIgnoreCase(numberVoice)) {
-                    if (useBilingual && (script == SCRIPT_SECONDARY || nextWordIsLatin(text, end))) {
+                    if (useBilingual && (script == SCRIPT_SECONDARY || nextWordIsLatin(text, end)
+                            || listNumberBeforeLatin(text, i, end))) {
                         if (current == SCRIPT_ARABIC && buf.length() > 0) {
                             segments.add(new Segment(true, buf.toString(), primary));
                             buf.setLength(0);

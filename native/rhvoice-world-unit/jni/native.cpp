@@ -27,6 +27,7 @@
 #include "core/document.hpp"
 #include "core/event_logger.hpp"
 #include "native.h"
+#include "core/us_core.hpp"
 
 using namespace RHVoice;
 
@@ -616,4 +617,53 @@ JNIEXPORT jstring JNICALL Java_org_pbt_fasih_TTSEngine_doGetPackageDirFromServer
   }
   return 0;
   CATCH2(env,0)
+}
+
+// Fasih 2.2: a Premium voice's join network (Voice networks). Learns it from the voice's own recordings into
+// join.fasihnet in its folder, reporting progress to listener.onProgress(double) (0..1), which returns false to stop
+// (nothing is written then). Returns {accuracy with the network, accuracy without it}, or null when the voice is too
+// small, the network did not learn better than the plain join cost, or the work was stopped.
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_org_pbt_fasih_TTSEngine_doLearnJoinNet
+  (JNIEnv *env, jclass, jstring jdir, jobject listener)
+{
+  try
+    {
+      const char* cdir=env->GetStringUTFChars(jdir,0);
+      if(!cdir) return 0;
+      std::string dir(cdir);
+      env->ReleaseStringUTFChars(jdir,cdir);
+      jmethodID on_progress=0;
+      if(listener)
+        {
+          jclass lc=env->GetObjectClass(listener);
+          on_progress=env->GetMethodID(lc,"onProgress","(D)Z");
+          env->DeleteLocalRef(lc);
+          if(!on_progress) { env->ExceptionClear(); return 0; }
+        }
+      fasih_us::voice v(dir);
+      fasih_us::join_net net;
+      const std::string file=dir+(!dir.empty()&&dir.back()=='/'?"":"/")+"join.fasihnet";
+      bool stopped=false;
+      net.build(v,file,[&](double f)->bool{
+          if(stopped) return false;
+          if(on_progress)
+            {
+              jboolean go=env->CallBooleanMethod(listener,on_progress,(jdouble)f);
+              if(env->ExceptionCheck()) { env->ExceptionClear(); stopped=true; return false; }
+              if(!go) { stopped=true; return false; }
+            }
+          return true;
+        });
+      if(stopped||!net.ready()) return 0;
+      jdoubleArray out=env->NewDoubleArray(2);
+      if(!out) return 0;
+      jdouble vals[2]={net.acc_net,net.acc_raw};
+      env->SetDoubleArrayRegion(out,0,2,vals);
+      return out;
+    }
+  catch(...)
+    {
+      if(env->ExceptionCheck()) env->ExceptionClear();
+      return 0;
+    }
 }

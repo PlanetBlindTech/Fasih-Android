@@ -15,6 +15,7 @@ public final class VoiceListHelper {
     public static final int ACTION_ID_DELETE = 0x7f0a7003;
     public static final int ACTION_ID_CANCEL_DOWNLOAD = 0x7f0a7004;
     public static final int ACTION_ID_USE = 0x7f0a7005;
+    public static final int ACTION_ID_EXPORT = 0x7f0a7006;
 
     public static final int FILTER_ALL = 0;
     public static final int FILTER_DOWNLOADED = 1;
@@ -52,8 +53,11 @@ public final class VoiceListHelper {
             return "";
         }
         String q = voice.quality != null ? voice.quality.trim().toLowerCase(Locale.ROOT) : "";
-        if ("compact".equals(q) || "premium".equals(q) || "official".equals(q)) {
+        if ("compact".equals(q) || "premium".equals(q) || "official".equals(q) || CadenceVoices.QUALITY.equals(q)) {
             return q;
+        }
+        if (CadenceVoices.isCadence(voice)) {
+            return CadenceVoices.QUALITY;
         }
         if (context != null) {
             try {
@@ -213,6 +217,10 @@ public final class VoiceListHelper {
             return false;
         }
         boolean arabic = isArabicVoice(langSpec, voice);
+        // While a bilingual voice is the primary one, no secondary voice is in use, so none is "current".
+        if (!arabic && VoiceCatalog.isBilingualVoice(context, VoiceSelectorHelper.getDefaultPrimaryVoice(context))) {
+            return false;
+        }
         String current = arabic
                 ? VoiceSelectorHelper.getDefaultPrimaryVoice(context)
                 : VoiceSelectorHelper.resolveSecondaryVoice(context);
@@ -241,9 +249,49 @@ public final class VoiceListHelper {
         if (TextUtils.isEmpty(engineName)) {
             return false;
         }
-        VoiceSelectorHelper.saveDefaultVoice(activity, arabic, engineName);
-        Toast.makeText(activity, R.string.voice_set_default_toast, Toast.LENGTH_SHORT).show();
+        if (!useEngineVoiceAsDefault(activity, arabic, engineName)) {
+            return false;
+        }
         activity.refreshAfterSelectionChange();
+        return true;
+    }
+
+    /** True when {@code engineName} is the voice in use for its language (the primary or the secondary voice). */
+    static boolean isCurrentDefaultEngineVoice(Context context, boolean arabic, String engineName) {
+        if (context == null || TextUtils.isEmpty(engineName)) {
+            return false;
+        }
+        if (!arabic && VoiceCatalog.isBilingualVoice(context, VoiceSelectorHelper.getDefaultPrimaryVoice(context))) {
+            return false;
+        }
+        String current = arabic
+                ? VoiceSelectorHelper.getDefaultPrimaryVoice(context)
+                : VoiceSelectorHelper.resolveSecondaryVoice(context);
+        return !TextUtils.isEmpty(current) && current.equalsIgnoreCase(engineName);
+    }
+
+    /**
+     * "Use the voice": {@code engineName} becomes the primary voice (Arabic) or the secondary voice (another
+     * language), as from the voice list. Says so in a short message; false when it cannot be used now.
+     */
+    static boolean useEngineVoiceAsDefault(android.app.Activity activity, boolean arabic, String engineName) {
+        if (activity == null || TextUtils.isEmpty(engineName)) {
+            return false;
+        }
+        if (!arabic && VoiceCatalog.isBilingualVoice(activity, VoiceSelectorHelper.getDefaultPrimaryVoice(activity))) {
+            // A bilingual primary voice reads everything itself: the secondary voice is used again only with a
+            // regular Arabic voice, so the last one comes back (or the first one installed).
+            String regular = VoiceSelectorHelper.regularPrimaryToRestore(activity);
+            if (regular == null) {
+                Toast.makeText(activity, R.string.voice_needs_regular_arabic, Toast.LENGTH_LONG).show();
+                return false;
+            }
+            VoiceSelectorHelper.saveDefaultVoice(activity, false, engineName);
+            VoiceSelectorHelper.saveDefaultVoice(activity, true, regular);
+        } else {
+            VoiceSelectorHelper.saveDefaultVoice(activity, arabic, engineName);
+        }
+        Toast.makeText(activity, R.string.voice_set_default_toast, Toast.LENGTH_SHORT).show();
         return true;
     }
 
@@ -324,9 +372,22 @@ public final class VoiceListHelper {
                         target.versionName = voice.versionName;
                         target.gender = voice.gender;
                         target.quality = voice.quality;
+                        target.requiresLanguage = voice.requiresLanguage;
                     }
                     ctrl.toggleSample(activity.getLanguageSpecForHelper(), target);
                 }
+            }
+            return true;
+        }
+        if ((actionId == ACTION_ID_EXPORT || actionId == ACTION_ID_DELETE) && CadenceVoices.isCadence(voice)) {
+            return false;
+        }
+        if (actionId == ACTION_ID_EXPORT && installed) {
+            VoiceCatalog.InstalledVoice voiceToExport = VoicePackUi.installedVoiceOf(activity, voice);
+            if (voiceToExport != null) {
+                java.util.List<VoiceCatalog.InstalledVoice> one = new java.util.ArrayList<>();
+                one.add(voiceToExport);
+                VoicePackUi.export(activity, one);
             }
             return true;
         }

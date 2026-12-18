@@ -49,6 +49,7 @@ public final class FasihCompat {
         }
     }
 
+    @android.annotation.TargetApi(23)   // only called after Build.VERSION.SDK_INT >= 23
     private static final class Api23 {
         static boolean hasInternet(ConnectivityManager cm) {
             Network n = cm.getActiveNetwork();

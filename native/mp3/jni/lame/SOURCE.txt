@@ -1,0 +1,1 @@
+LAME libmp3lame sources from https://github.com/rbrito/lame (git mirror of LAME SVN, commit af98467, 2017; LAME 3.99.5+/3.100 line). Only libmp3lame (encoder) is used; mpglib_interface.c is left out (no decoder). LGPL (see COPYING).

@@ -1,0 +1,115 @@
+diff -ruN pa/src/hts_engine/HTS_engine.c pb/src/hts_engine/HTS_engine.c
+--- a/src/hts_engine/HTS_engine.c	2026-12-17 23:32:57.736964268 +0300
++++ b/src/hts_engine/HTS_engine.c	2026-12-17 23:32:57.739893610 +0300
+@@ -127,9 +127,36 @@
+    engine->extra.view_pos_in_utt = 0;
+ }
+ 
+-/* HTS_Engine_load: load HTS voices */
++static HTS_Boolean HTS_Engine_load_voices(HTS_Engine * engine, char **voices, size_t num_voices);
++
++/* HTS_Engine_load: load HTS voices.
++   Fasih: an error while loading (such as memory that cannot be allocated) makes the load
++   fail, so the voice is reported as unusable instead of the app being closed. What was
++   loaded before the error is left allocated: this happens only when loading already failed. */
+ HTS_Boolean HTS_Engine_load(HTS_Engine * engine, char **voices, size_t num_voices)
+ {
++   jmp_buf jump;
++   jmp_buf *volatile previous = HTS_get_error_jump();
++   HTS_Boolean result;
++
++   if (setjmp(jump) != 0) {
++      HTS_set_error_jump(previous);
++      engine->condition.msd_threshold = NULL;
++      engine->condition.gv_weight = NULL;
++      engine->condition.duration_iw = NULL;
++      engine->condition.parameter_iw = NULL;
++      engine->condition.gv_iw = NULL;
++      HTS_ModelSet_initialize(&engine->ms);
++      return FALSE;
++   }
++   HTS_set_error_jump(&jump);
++   result = HTS_Engine_load_voices(engine, voices, num_voices);
++   HTS_set_error_jump(previous);
++   return result;
++}
++
++static HTS_Boolean HTS_Engine_load_voices(HTS_Engine * engine, char **voices, size_t num_voices)
++{
+    size_t i, j;
+    size_t nstream;
+    double average_weight;
+diff -ruN pa/src/hts_engine/HTS_hidden.h pb/src/hts_engine/HTS_hidden.h
+--- a/src/hts_engine/HTS_hidden.h	2026-12-17 23:32:57.737066710 +0300
++++ b/src/hts_engine/HTS_hidden.h	2026-12-17 23:32:57.740007196 +0300
+@@ -168,6 +168,11 @@
+ /* HTS_error: output error message */
+ void HTS_error(int error, const char *message, ...);
+ 
++/* Fasih: where HTS_error jumps to while a voice is loading (NULL: exit as before) */
++#include <setjmp.h>
++void HTS_set_error_jump(jmp_buf * jump);
++jmp_buf *HTS_get_error_jump(void);
++
+ /* audio ----------------------------------------------------------- */
+ 
+ /* HTS_Audio_initialize: initialize audio */
+diff -ruN pa/src/hts_engine/HTS_misc.c pb/src/hts_engine/HTS_misc.c
+--- a/src/hts_engine/HTS_misc.c	2026-12-17 23:32:57.736938959 +0300
++++ b/src/hts_engine/HTS_misc.c	2026-12-17 23:32:57.739864667 +0300
+@@ -77,6 +77,7 @@
+ #include <stdlib.h>             /* for exit(),calloc(),free() */
+ #include <stdarg.h>             /* for va_list */
+ #include <string.h>             /* for strcpy(),strlen() */
++#include <setjmp.h>             /* for longjmp() (Fasih: load errors) */
+ 
+ /* hts_engine libraries */
+ #include "HTS_hidden.h"
+@@ -541,10 +542,14 @@
+    mem = (void *) malloc(n);
+ #endif                          /* FESTIVAL */
+ 
+-   memset(mem, 0, n);
+-
+-   if (mem == NULL)
++   /* Fasih: check before clearing, so a failed allocation is reported instead of
++      crashing on a null pointer. */
++   if (mem == NULL) {
+       HTS_error(1, "HTS_calloc: Cannot allocate memory.\n");
++      return NULL;
++   }
++
++   memset(mem, 0, n);
+ 
+    return mem;
+ }
+@@ -598,6 +603,20 @@
+ }
+ 
+ /* HTS_error: output error message */
++/* Fasih: while a voice is being loaded, an error returns to HTS_Engine_load
++   (which then reports a failed load) instead of ending the whole process. */
++static __thread jmp_buf *HTS_error_jump = NULL;
++
++void HTS_set_error_jump(jmp_buf * jump)
++{
++   HTS_error_jump = jump;
++}
++
++jmp_buf *HTS_get_error_jump(void)
++{
++   return HTS_error_jump;
++}
++
+ void HTS_error(int error, const char *message, ...)
+ {
+    va_list arg;
+@@ -616,6 +635,8 @@
+ 
+    fflush(stderr);
+ 
++   if (error > 0 && HTS_error_jump != NULL)
++      longjmp(*HTS_error_jump, 1);
+    if (error > 0)
+       exit(error);
+ }

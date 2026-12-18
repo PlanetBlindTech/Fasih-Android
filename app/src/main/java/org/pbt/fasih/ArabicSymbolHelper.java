@@ -175,10 +175,6 @@ public final class ArabicSymbolHelper {
         return PAT_MULTI_SPACE.matcher(cleaned).replaceAll(" ");
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Voice warm-up
-    // ---------------------------------------------------------------------------------------------
-
     private static String voiceKey(String voice) {
         return voice == null ? "" : voice.trim().toLowerCase(Locale.ROOT);
     }
@@ -243,7 +239,7 @@ public final class ArabicSymbolHelper {
             return false;
         }
         String name = voice.trim();
-        if (isVoiceWarmed(engine, name)) {
+        if (CadenceVoices.isCadence(name) || isVoiceWarmed(engine, name)) {
             return false;
         }
         try {
@@ -274,6 +270,9 @@ public final class ArabicSymbolHelper {
             String secondary = VoiceSelectorHelper.resolveSecondaryVoice(context);
             if (secondary != null && !secondary.isEmpty() && !secondary.equalsIgnoreCase(primary)) {
                 warmUpSingleVoice(engine, secondary);
+            }
+            if (CadenceVoices.isCadence(primary) || CadenceVoices.isCadence(secondary)) {
+                CadenceVoices.prepare(context);
             }
         } catch (Throwable ignored) {
         }
@@ -368,6 +367,7 @@ public final class ArabicSymbolHelper {
             }
             List<String> unwarmed;
             try {
+                service.recycleEngineIfCrowded(tts, priority);
                 unwarmed = getUnwarmedVoices(service, tts.engine, priority);
                 if (!unwarmed.isEmpty()) {
                     warmUpSingleVoice(tts.engine, unwarmed.get(0));
@@ -382,10 +382,6 @@ public final class ArabicSymbolHelper {
             Thread.sleep(80);                            // let a waiting request take the engine
         }
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Audio thread priority
-    // ---------------------------------------------------------------------------------------------
 
     public static void boostAudioThread() {
         boostAudioThreadPriority();

@@ -18,7 +18,6 @@ package org.pbt.fasih;
 import android.speech.tts.Voice;
 import android.text.TextUtils;
 
-
 import java.util.HashSet;
 import java.util.Locale;
 
@@ -113,18 +112,4 @@ public final class AndroidVoiceInfo {
         return source.getName();
     }
 
-//     public Locale getLocale()
-//     {
-//         String language=source.getLanguage().getAlpha2Code();
-//         String country=source.getLanguage().getAlpha2CountryCode();
-//         if(TextUtils.isEmpty(country))
-//             return new Locale(language);
-//         else
-//             return new Locale(language,country);
-// }
-
-//     public Voice getAndroidVoice()
-//     {
-//         return new Voice(getName(),getLocale(),Voice.QUALITY_NORMAL,Voice.LATENCY_NORMAL,false,new HashSet<String>());
-// }
 }

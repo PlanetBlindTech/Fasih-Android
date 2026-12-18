@@ -24,10 +24,6 @@ final class ArabicCountHelper {
     private ArabicCountHelper() {
     }
 
-    // ---------------------------------------------------------------------
-    // Arabic word boundaries
-    // ---------------------------------------------------------------------
-
     private static boolean isArabicLetter(char c) {
         return c >= '\u0621' && c <= '\u064A' || c == '\u0671' || c == '\u06A9' || c == '\u06CC';
     }
@@ -123,9 +119,7 @@ final class ArabicCountHelper {
         return set;
     }
 
-    // ---------------------------------------------------------------------
     // Feminine numbers (as before a counted feminine noun)
-    // ---------------------------------------------------------------------
 
     private static final String[] FEM_3_10 = {
             "", "", "", "ثَلَاثُ", "أَرْبَعُ", "خَمْسُ", "سِتُّ", "سَبْعُ", "ثَمَانِي", "تِسْعُ", "عَشْرُ"};
@@ -186,10 +180,6 @@ final class ArabicCountHelper {
         String words = noun.one + " " + (noun.feminine ? "وَاحِدَةٌ" : "وَاحِدٌ");
         return grammaticalCase == GENITIVE ? words.replace('\u064C', '\u064D') : words;
     }
-
-    // ---------------------------------------------------------------------
-    // Nouns
-    // ---------------------------------------------------------------------
 
     /** A noun the app writes itself (in a duration): its forms for 1, 2, 3..10 and 11..99. */
     static final class Noun {
@@ -341,9 +331,7 @@ final class ArabicCountHelper {
         return false;
     }
 
-    // ---------------------------------------------------------------------
     // F. A number before a noun
-    // ---------------------------------------------------------------------
 
     /** A reading that replaces {@code [start, end)}: the words for the number. */
     static final class Counted {
@@ -463,9 +451,7 @@ final class ArabicCountHelper {
         return index == 0 || !isWordChar(text.charAt(index - 1)) && !Character.isLetterOrDigit(text.charAt(index - 1));
     }
 
-    // ---------------------------------------------------------------------
     // B. Data sizes
-    // ---------------------------------------------------------------------
 
     private static final Pattern PAT_UNIT = Pattern.compile(
             "(?<=[0-9\\u0660-\\u0669\\u06F0-\\u06F9])([ \\u00A0]?)([كمغت])\\.(بت|ب)(\\s?/\\s?ث)?"
@@ -486,7 +472,7 @@ final class ArabicCountHelper {
 
     /** "1.4 غ.ب" → "1.4 غيغابايت", "2 م.ب/ث" → "2 ميغابايت في الثانية" (after a number only). */
     static String expandUnits(String text) {
-        if (text == null || text.indexOf('.') < 0) {
+        if (text == null || text.indexOf('.') < 0 || !PronunciationRules.on(PronunciationRules.UNITS)) {
             return text;
         }
         try {
@@ -511,9 +497,7 @@ final class ArabicCountHelper {
         }
     }
 
-    // ---------------------------------------------------------------------
     // C, D. Durations
-    // ---------------------------------------------------------------------
 
     /** "5 ساعات", "ساعتان", "ساعة واحدة": {@code n} of {@code noun}, as in a duration. */
     static String countOf(int n, Noun noun, int grammaticalCase) {
@@ -611,7 +595,9 @@ final class ArabicCountHelper {
             return out;
         }
         try {
-            findUnitDurations(text, out);
+            if (PronunciationRules.on(PronunciationRules.DURATIONS)) {
+                findUnitDurations(text, out);              // "3 س 16 د": its own switch
+            }
             findColonDurations(text, out);
         } catch (RuntimeException e) {
             out.clear();
@@ -763,7 +749,27 @@ final class ArabicCountHelper {
 
     /** Writes out the durations of {@link #findDurations} (normalizer; ASCII digits). */
     static String expandDurations(String text) {
-        List<Duration> found = findDurations(text);
+        return expand(text, findDurations(text));
+    }
+
+    /**
+     * Writes out only the durations written with letters ("3 س 16 د"): the add-on's normalizer reads the
+     * ones written with a colon itself, with their context ("3:21 / 4:05").
+     */
+    static String expandUnitDurations(String text) {
+        List<Duration> found = new ArrayList<>();
+        if (text == null || text.isEmpty() || !PronunciationRules.on(PronunciationRules.DURATIONS)) {
+            return text;
+        }
+        try {
+            findUnitDurations(text, found);
+        } catch (RuntimeException e) {
+            return text;
+        }
+        return expand(text, found);
+    }
+
+    private static String expand(String text, List<Duration> found) {
         if (found.isEmpty()) {
             return text;
         }
@@ -780,9 +786,7 @@ final class ArabicCountHelper {
         return sb.toString();
     }
 
-    // ---------------------------------------------------------------------
     // A. "1.4": a decimal; "الإصدار 2.5": a version
-    // ---------------------------------------------------------------------
 
     private static final Set<String> VERSION_WORDS = bareSet(
             "الإصدار", "إصدار", "اصدار", "الاصدار", "النسخة", "نسخة", "النسخه", "نسخه", "التحديث", "تحديث",

@@ -17,8 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Voice customization: the voices preferred for numbers and emojis, the app's own rate and pitch
- * limits, and the validation of user dictionary entries.
+ * The voices preferred for numbers and emojis (their cards are on the text preprocessing settings
+ * screen), the app's own rate and pitch limits, and the validation of user dictionary entries.
  */
 public final class VoiceCustomizationHelper {
     private static final String CONTEXT_AUTO = "context_auto";
@@ -55,8 +55,21 @@ public final class VoiceCustomizationHelper {
 
     /** The screen reader's rate when it controls the rate, else the app's; limited to 0.2–8. */
     public static double calculatePrimaryRate(Context context, double appRate, double requestRate) {
-        double rate = screenReaderControlsRateAndPitch(context) ? requestRate : appRate;
+        double rate = screenReaderControlsRateAndPitch(context) ? requestRate : appRate * appRateBoost(context);
         return Math.min(8.0, Math.max(0.2, rate));
+    }
+
+    /** {@link VoiceSettings#RATE_BOOST_FACTOR} while "double the speech rate" is on, else 1. */
+    private static double appRateBoost(Context context) {
+        if (context != null) {
+            try {
+                if (PreferenceManager.getDefaultSharedPreferences(context).getBoolean("rate_boost", false)) {
+                    return VoiceSettings.RATE_BOOST_FACTOR;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return 1.0;
     }
 
     /** The screen reader's pitch when it controls the pitch, else the app's; limited to 0.3–2.5. */
@@ -78,13 +91,25 @@ public final class VoiceCustomizationHelper {
 
     /** Adds a dictionary entry after checking it; shows why when it is refused. */
     public static boolean tryAddEntry(Context context, DictionaryManager.UserDict dict, String original, String replacement) {
+        return tryAddEntry(context, dict, original, replacement, false);
+    }
+
+    /** Adds an entry, plain or regular expression, after checking it; shows why when it is refused. */
+    public static boolean tryAddEntry(Context context, DictionaryManager.UserDict dict, String original,
+                                      String replacement, boolean regex) {
+        return tryAddEntry(context, dict, original, replacement, regex, false);
+    }
+
+    /** Adds an entry of any of the three kinds (replace, regular expression, never spoken). */
+    public static boolean tryAddEntry(Context context, DictionaryManager.UserDict dict, String original,
+                                      String replacement, boolean regex, boolean ignore) {
         String from = original != null ? original.trim() : "";
-        String to = replacement != null ? replacement.trim() : "";
-        if (!isValidEntry(context, dict, from, to, -1)) {
+        String to = ignore ? "" : regex ? RegexRuleHelper.cleanReplacement(replacement) : (replacement != null ? replacement.trim() : "");
+        if (!isValidEntry(context, dict, from, to, -1, regex, ignore)) {
             return false;
         }
         if (dict != null) {
-            dict.add(from, to);
+            dict.add(from, to, regex, ignore);
         }
         return true;
     }
@@ -92,13 +117,23 @@ public final class VoiceCustomizationHelper {
     /** Changes entry {@code index} after checking it; shows why when it is refused. */
     public static boolean tryUpdateEntry(Context context, DictionaryManager.UserDict dict, int index,
                                          String original, String replacement) {
+        return tryUpdateEntry(context, dict, index, original, replacement, false);
+    }
+
+    public static boolean tryUpdateEntry(Context context, DictionaryManager.UserDict dict, int index,
+                                         String original, String replacement, boolean regex) {
+        return tryUpdateEntry(context, dict, index, original, replacement, regex, false);
+    }
+
+    public static boolean tryUpdateEntry(Context context, DictionaryManager.UserDict dict, int index,
+                                         String original, String replacement, boolean regex, boolean ignore) {
         String from = original != null ? original.trim() : "";
-        String to = replacement != null ? replacement.trim() : "";
-        if (!isValidEntry(context, dict, from, to, index)) {
+        String to = ignore ? "" : regex ? RegexRuleHelper.cleanReplacement(replacement) : (replacement != null ? replacement.trim() : "");
+        if (!isValidEntry(context, dict, from, to, index, regex, ignore)) {
             return false;
         }
         if (dict != null) {
-            dict.update(index, from, to);
+            dict.update(index, from, to, regex, ignore);
         }
         return true;
     }
@@ -108,23 +143,32 @@ public final class VoiceCustomizationHelper {
      * {@code skipIndex}) for the same term, written the same way or differing only in diacritics.
      */
     private static boolean isValidEntry(Context context, DictionaryManager.UserDict dict, String from, String to,
-                                        int skipIndex) {
-        if (from.isEmpty() || to.isEmpty()) {
+                                        int skipIndex, boolean regex, boolean ignore) {
+        if (from.isEmpty() || (to.isEmpty() && !regex && !ignore)) {
             toast(context, R.string.dict_err_empty_fields);
             return false;
         }
-        if (from.equals(to)) {
+        if (!ignore && from.equals(to)) {
             toast(context, R.string.dict_err_same_text);
             return false;
+        }
+        if (regex) {
+            int problem = RegexRuleHelper.check(from, to);
+            if (problem != RegexRuleHelper.OK) {
+                toast(context, problem == RegexRuleHelper.ERR_SLOW ? R.string.dict_err_regex_slow
+                        : problem == RegexRuleHelper.ERR_GROUP ? R.string.dict_err_regex_group
+                        : R.string.dict_err_regex_invalid);
+                return false;
+            }
         }
         List<DictionaryManager.UserEntry> entries = dict != null ? dict.getAll() : null;
         if (entries == null) {
             return true;
         }
-        String normalized = UserDictEngine.normalizeForDuplicateCheck(from);
+        String normalized = regex ? "" : UserDictEngine.normalizeForDuplicateCheck(from);
         for (int i = 0; i < entries.size(); i++) {
             DictionaryManager.UserEntry entry = entries.get(i);
-            if (i == skipIndex || entry == null) {
+            if (i == skipIndex || entry == null || entry.isRegex() != regex) {
                 continue;
             }
             boolean duplicate = from.equals(entry.getOriginal())
@@ -184,7 +228,8 @@ public final class VoiceCustomizationHelper {
         }
     }
 
-    public static void setup(final Activity activity) {
+    /** Binds the two voice cards of the text preprocessing settings screen. */
+    public static void setupVoiceCards(final Activity activity) {
         if (activity == null) {
             return;
         }
@@ -196,7 +241,7 @@ public final class VoiceCustomizationHelper {
         if (emojis != null) {
             emojis.setOnClickListener(v -> showEmojisDialog(activity));
         }
-        updateUi(activity);
+        updateVoiceCards(activity);
     }
 
     private static View buildNoteHeader(Activity activity, int title, int body) {
@@ -246,7 +291,7 @@ public final class VoiceCustomizationHelper {
             if (which >= 0 && which < options.size()) {
                 PreferenceManager.getDefaultSharedPreferences(activity).edit()
                         .putString(prefKey, options.get(which).key).apply();
-                updateUi(activity);
+                updateVoiceCards(activity);
                 notifyChange(activity);
             }
             if (dialog != null) {
@@ -258,7 +303,7 @@ public final class VoiceCustomizationHelper {
     }
 
     /** Shows the current choices; the emoji voice only while emojis are read. */
-    public static void updateUi(Activity activity) {
+    public static void updateVoiceCards(Activity activity) {
         if (activity == null) {
             return;
         }

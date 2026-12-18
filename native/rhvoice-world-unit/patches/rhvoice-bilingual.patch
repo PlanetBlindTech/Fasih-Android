@@ -1,0 +1,145 @@
+diff --git a/src/core/data_only_language.cpp b/src/core/data_only_language.cpp
+index f1d5aaa..f68bc4c 100644
+--- a/src/core/data_only_language.cpp
++++ b/src/core/data_only_language.cpp
+@@ -23,6 +23,7 @@
+ #include "core/item.hpp"
+ #include "core/io.hpp"
+ #include "core/data_only_language.hpp"
++#include <cstring>
+ 
+ namespace RHVoice
+ {
+@@ -118,6 +119,90 @@ namespace RHVoice
+     catch(const io::open_error& e)
+       {
+       }
++    try
++      {
++        const std::string en=path::join(info_.get_data_path(),"en");
++        en_lex_fst.reset(new fst(path::join(en,"cmulex.fst")));
++        try { en_lts.reset(new lts(path::join(en,"cmulex.lts"))); } catch(const io::open_error& e) {}
++        try { en_lseq_fst.reset(new fst(path::join(en,"lseq.fst"))); } catch(const io::open_error& e) {}
++      }
++    catch(const io::open_error& e)
++      {
++        en_lex_fst.reset();
++      }
++  }
++
++  namespace
++  {
++    // Fasih: letters are read as Unicode code points: Latin with its accents (café, naïve) is Latin, any other letter is
++    // not; typographic apostrophes are apostrophes
++    bool fasih_latin_letter(utf8::uint32_t c)
++    {
++      return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>=0xC0&&c<=0x24F&&c!=0xD7&&c!=0xF7);
++    }
++
++    bool fasih_apostrophe(utf8::uint32_t c)
++    {
++      return c=='\''||c==0x2019||c==0x2018||c==0x02BC;
++    }
++
++    // the English dictionary has plain letters: an accented letter is looked up as its base letter (é as e)
++    utf8::uint32_t fasih_fold(utf8::uint32_t c)
++    {
++      static const char* base="aaaaaa/ceeeeiiii/nooooo//uuuuy/y"; // U+00E0..U+00FF
++      if(c>='A'&&c<='Z') return c-'A'+'a';
++      if(c>=0xC0&&c<=0xDE&&c!=0xD7) c+=0x20;
++      if(c>=0xE0&&c<=0xFF&&c!=0xF7) { char b=base[c-0xE0]; return b=='/'?c:utf8::uint32_t(b); }
++      if(c>=0x100&&c<=0x17F)
++        {
++          static const char* ext="aaaaaaccccccccdd//eeeeeeeeeegggggggghh//iiiiiiiii///jjkk/llllll////nnnnnn///oooooo//rrrrrrsssssssstttt//uuuuuuuuuuuuwwyyyzzzzzz/";
++          size_t k=c-0x100; if(k<std::strlen(ext)&&ext[k]!='/') return utf8::uint32_t(ext[k]);
++        }
++      return c;
++    }
++
++    std::vector<utf8::uint32_t> fasih_codepoints(const std::string& s)
++    {
++      std::vector<utf8::uint32_t> out;
++      try { utf8::utf8to32(s.begin(),s.end(),std::back_inserter(out)); }
++      catch(const std::exception&) { out.clear(); }
++      return out;
++    }
++  }
++
++  bool data_only_language::is_latin_word(const std::string& name) const
++  {
++    bool latin=false;
++    for(utf8::uint32_t c: fasih_codepoints(name))
++      {
++        if(fasih_latin_letter(c)) latin=true;
++        else if(c>=0x80&&!fasih_apostrophe(c)) return false;
++      }
++    return latin;
++  }
++
++  std::vector<std::string> data_only_language::get_english_transcription(const item& word,const std::string& name) const
++  {
++    // Fasih: the apostrophe stays in the query (the dictionary knows don't, it's), typographic apostrophes are ASCII,
++    // accents are folded to their base letter
++    std::vector<utf8::uint32_t> chars;
++    for(utf8::uint32_t c: fasih_codepoints(name))
++      chars.push_back(fasih_apostrophe(c)?utf8::uint32_t('\''):fasih_fold(c));
++    std::vector<std::string> ph;
++    if(word.has_feature("lseq") && en_lseq_fst)
++      en_lseq_fst->translate(chars.begin(),chars.end(),std::back_inserter(ph));
++    else if(!en_lex_fst->translate(chars.begin(),chars.end(),std::back_inserter(ph)) && en_lts)
++      en_lts->apply(chars.begin(),chars.end(),std::back_inserter(ph));
++    for(auto& p: ph)
++      if(!p.empty() && p!="." && p!="pau")
++        {
++          // Fasih 2.22: the dictionary gives some vowels secondary stress (friday is f r ay1 d ey2); the bilingual
++          // language knows stress 0 and 1 only, and a word with a 2 was left out, so every weekday went unsaid
++          if(p.size()>1 && p.back()=='2')
++            p.back()='1';
++          p=en_prefix+p;
++        }
++    return ph;
+   }
+ 
+   bool data_only_language::try_compound(const std::vector<std::string>& input, std::vector<std::string>& output) const
+@@ -137,6 +222,13 @@ namespace RHVoice
+   {
+     std::vector<std::string> transcription;
+     std::string name=word.get("name").as<std::string>();
++    if(en_lex_fst && is_latin_word(name))
++      {
++        std::vector<std::string> en=get_english_transcription(word,name);
++        if(!en.empty())
++          return en;
++        // Fasih: nothing from the English dictionary: the language's own rules are tried, rather than no word at all
++      }
+         if(word.has_feature("lseq"))
+       {
+         lseq_fst.translate(str::utf8_string_begin(name),str::utf8_string_end(name),std::back_inserter(transcription));
+diff --git a/src/include/core/data_only_language.hpp b/src/include/core/data_only_language.hpp
+index 0a98b20..7738726 100644
+--- a/src/include/core/data_only_language.hpp
++++ b/src/include/core/data_only_language.hpp
+@@ -19,6 +19,7 @@
+ #include "str.hpp"
+ #include "property.hpp"
+ #include "fst.hpp"
++#include "lts.hpp"
+ #include "language.hpp"
+ 
+ namespace RHVoice
+@@ -77,6 +78,15 @@ std::unique_ptr<fst> gg2g_fst;
+ std::unique_ptr<fst> c_split_fst;
+ std::unique_ptr<fst> c_g2p_fst;
+ std::unique_ptr<fst> sl_lex_fst;
++    // Fasih bilingual: a language whose folder also holds en/cmulex.fst (and en/cmulex.lts, en/lseq.fst) reads
++    // words written in Latin letters with that English dictionary, giving English phones marked with en_prefix,
++    // so one voice speaks both languages in one breath without handing over to another voice
++    std::unique_ptr<fst> en_lex_fst;
++    std::unique_ptr<lts> en_lts;
++    std::unique_ptr<fst> en_lseq_fst;
++    std::string en_prefix{"e"};
++    bool is_latin_word(const std::string& name) const;
++    std::vector<std::string> get_english_transcription(const item& word,const std::string& name) const;
+   };
+ }
+ #endif

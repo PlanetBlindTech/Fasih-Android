@@ -43,6 +43,8 @@ LOCAL_SRC_FILES += $(patsubst $(LOCAL_PATH)/%, %, $(wildcard $(LOCAL_PATH)/$(MY_
 LOCAL_SRC_FILES += $(patsubst $(LOCAL_PATH)/%, %, $(wildcard $(LOCAL_PATH)/$(MY_PKG_DIR)/*.cpp))
 LOCAL_SRC_FILES += $(MY_SONIC_DIR)/sonic.c $(MY_CORE_DIR)/miniz/miniz.c
 LOCAL_CFLAGS := $(MY_CORE_DEFINES) $(MY_COMMON_DEFINES)
+# Fasih 2.2's unit-selection code (generic lambdas, std::make_unique) needs C++17; the rest builds the same
+LOCAL_CPPFLAGS := -std=c++17
 ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
 LOCAL_ARM_NEON := true
 endif
@@ -56,6 +58,7 @@ LOCAL_SRC_FILES := native.cpp
 LOCAL_WHOLE_STATIC_LIBRARIES := RHVoice_core hts_engine
 LOCAL_STATIC_LIBRARIES := fasih_opus
 LOCAL_CFLAGS := $(MY_COMMON_DEFINES)
+LOCAL_CPPFLAGS := -std=c++17
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
 LOCAL_LDFLAGS += -Wl,-z,max-page-size=16384
 endif

@@ -33,11 +33,9 @@ public class DataSyncWorker extends DataWorker implements IDataSyncCallback {
     }
 
     public void onLanguageDownloadStart(LanguagePack language) {
-
     }
 
     public void onLanguageDownloadDone(LanguagePack language) {
-
     }
 
     public void onLanguageInstallation(LanguagePack language) {
@@ -53,7 +51,6 @@ public class DataSyncWorker extends DataWorker implements IDataSyncCallback {
     }
 
     public void onVoiceDownloadStart(VoicePack voice) {
-
     }
 
     public void onVoiceDownloadDone(VoicePack voice) {

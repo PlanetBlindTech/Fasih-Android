@@ -54,6 +54,7 @@ final class LatinTextNormalizer {
         }
         switch (language.toLowerCase(Locale.ROOT)) {
             case "english":
+            case "englishgb":
                 return EN;
             case "spanish":
                 return ES;
@@ -107,10 +108,6 @@ final class LatinTextNormalizer {
         t = abbreviations(t, lang);
         return ampersand(t, lang);
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Helpers
-    // ---------------------------------------------------------------------------------------------
 
     private interface Rewriter {
         /** The replacement of the match, or null to keep it. */
@@ -299,9 +296,7 @@ final class LatinTextNormalizer {
         return new HashSet<>(Arrays.asList(words));
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Thousands: "1 250 000" (no-break or thin spaces; in French also plain spaces), "1.250.000" (French)
-    // ---------------------------------------------------------------------------------------------
 
     private static final Pattern THOUSANDS_NBSP = Pattern.compile(
             "(?<![\\d.,])(?<!\\d[ \\u00A0\\u202F\\u2009])\\d{1,3}(?:[\\u00A0\\u202F\\u2009]\\d{3})+(?![\\d]|[.,]\\d{3})");
@@ -319,9 +314,7 @@ final class LatinTextNormalizer {
         return t;
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Dates: "15/01/2024", "2024-01-15"
-    // ---------------------------------------------------------------------------------------------
 
     private static final String[][] MONTHS = {
             {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
@@ -394,9 +387,7 @@ final class LatinTextNormalizer {
         });
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Money: "$5", "1,99 €", "R$ 5,99", "$2.5B"
-    // ---------------------------------------------------------------------------------------------
 
     private static final boolean[] FEM_ES_PT_FR = {false, true, true, true};
     private static final Map<String, Noun> MONEY = new HashMap<>();
@@ -502,9 +493,7 @@ final class LatinTextNormalizer {
         return replace(MONEY_AFTER, t, m -> moneyWords(m.group(1), m.group(2), null, null, lang));
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Percent (English reads it already)
-    // ---------------------------------------------------------------------------------------------
 
     private static final Pattern PERCENT = Pattern.compile("(\\d)[ \\u00A0\\u202F]?%");
     private static final String[] PERCENT_WORDS = {null, " por ciento", " por cento", " pour cent"};
@@ -516,9 +505,7 @@ final class LatinTextNormalizer {
         return replace(PERCENT, text, m -> m.group(1) + PERCENT_WORDS[lang]);
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Durations: "3h 16m 27s", "2 h", "45 min", "10h30", "03:16:27", "duración 12:45"
-    // ---------------------------------------------------------------------------------------------
 
     private static final boolean[] FEM_ES_PT_FR_HOUR = {false, true, true, true};
     private static final boolean[] FEM_FR = {false, false, false, true};
@@ -705,10 +692,29 @@ final class LatinTextNormalizer {
                         || DATE_BEFORE.matcher(text.substring(Math.max(0, m.start() - 16), m.start())).find()) {
                     return null;
                 }
-                return durationOf(a, b, c, lang);
+                String words = durationOf(a, b, c, lang);
+                return words != null ? words : count("0", SECOND, lang);       // "0:00:00"
             }
-            return isDurationWordBefore(text, m.start(), lang) ? durationOf(0, a, b, lang) : null;
+            if (isDurationWordBefore(text, m.start(), lang)) {
+                return durationOf(0, a, b, lang);
+            }
+            // No hours ("0:04", as a voice message or a timer shows it): a length of time, as in the Arabic and
+            // English readings; not after a clock word ("a las 0:30", "à 0:30") nor as the end of a spaced number.
+            if ("0".equals(m.group(1)) && !CLOCK_WORDS.get(lang).contains(before) && !afterSpacedDigit(text, m.start())) {
+                String words = durationOf(0, 0, b, lang);
+                return words != null ? words : count("0", SECOND, lang);
+            }
+            return null;
         });
+    }
+
+    /** A digit just before {@code start}, past spaces ("1 0:30"): the number goes on from there. */
+    private static boolean afterSpacedDigit(String text, int start) {
+        int i = start - 1;
+        while (i >= 0 && (text.charAt(i) == ' ' || text.charAt(i) == '\u00A0')) {
+            i--;
+        }
+        return i >= 0 && i < start - 1 && Character.isDigit(text.charAt(i));
     }
 
     /** French clock times: "10:30" → "10 heures 30", "1:05" → "une heure 5". */
@@ -737,9 +743,7 @@ final class LatinTextNormalizer {
         });
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Units after a number: "1,4 GB", "120 km/h", "36,6 °C"
-    // ---------------------------------------------------------------------------------------------
 
     private static final Map<String, Noun> UNITS = new HashMap<>();
     /** Tokens used only in some languages. */
@@ -979,9 +983,7 @@ final class LatinTextNormalizer {
         });
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Ordinals: "1.º" (Spanish, Portuguese); "1er", "2e", "XXIe" (French)
-    // ---------------------------------------------------------------------------------------------
 
     private static final Pattern ORDINAL_DOT = Pattern.compile("(?<![\\d.,])(\\d+)\\.([ºª°])");
     private static final Pattern FR_ORDINAL = Pattern.compile(
@@ -1136,9 +1138,7 @@ final class LatinTextNormalizer {
         return cardinal + "ième";
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Decimals in Portuguese and French: the engine drops the comma ("1,4" → "um quatro")
-    // ---------------------------------------------------------------------------------------------
 
     private static final Pattern DECIMAL_COMMA = Pattern.compile(
             "(?<![\\d.,])(\\d{1,3}(?:\\.\\d{3})+|\\d+),(\\d+)(?![\\d]|[.,]\\d)");
@@ -1185,9 +1185,7 @@ final class LatinTextNormalizer {
         return t;
     }
 
-    // ---------------------------------------------------------------------------------------------
     // Arithmetic between numbers: "2 + 2 = 4"
-    // ---------------------------------------------------------------------------------------------
 
     private static final Pattern MATH = Pattern.compile("(?<=\\d)[ \\u00A0]+([+=×÷])[ \\u00A0]+(?=[\\d(−-])");
     private static final Map<Character, String[]> MATH_WORDS = new HashMap<>();
@@ -1203,9 +1201,7 @@ final class LatinTextNormalizer {
         return replace(MATH, text, m -> " " + MATH_WORDS.get(m.group(1).charAt(0))[lang] + " ");
     }
 
-    // ---------------------------------------------------------------------------------------------
     // English "9am" / "9 PM" (the engine says the word "am")
-    // ---------------------------------------------------------------------------------------------
 
     private static final Pattern AM_PM = Pattern.compile(
             "(?<![\\p{L}\\d:.,])(\\d{1,2})[ \\u00A0]?([AaPp])\\.?[Mm]\\.?(?![\\p{L}\\d])");
@@ -1223,10 +1219,6 @@ final class LatinTextNormalizer {
             return m.group(1) + " " + m.group(2).toLowerCase(Locale.ROOT) + " m" + (fullStop ? "." : "");
         });
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Abbreviations
-    // ---------------------------------------------------------------------------------------------
 
     /** Titles before a name: the dot is not the end of a sentence. */
     private static final List<Map<String, String>> TITLES = new ArrayList<>();

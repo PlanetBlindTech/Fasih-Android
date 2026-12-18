@@ -65,7 +65,7 @@ public final class FasihTextExt {
                 return "عَلَامَةُ اليَسَارِ";
             case '‏': // right-to-left mark
                 return "عَلَامَةُ اليَمِينِ";
-            case '﻿': // byte order mark
+            case '\uFEFF': // byte order mark
                 return INVISIBLE_SYMBOL;
             default:
                 // Bidi embeddings/overrides and the invisible operators.

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="action_default_dict_edit" type="id" />
+    <item name="action_default_dict_disable" type="id" />
+    <item name="action_default_dict_restore" type="id" />
+    <item name="action_cadence_package_1" type="id" />
+    <item name="action_cadence_package_2" type="id" />
+</resources>

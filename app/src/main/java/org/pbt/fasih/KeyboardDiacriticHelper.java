@@ -132,9 +132,7 @@ public final class KeyboardDiacriticHelper {
         }
         return null;
     }
-    // ---------------------------------------------------------------------
     // Expanding lone marks and symbols in running text
-    // ---------------------------------------------------------------------
 
     private static String expandSsmlSegment(String segment) {
         if (segment == null || segment.trim().isEmpty()) {
@@ -213,7 +211,6 @@ public final class KeyboardDiacriticHelper {
             text = sb.toString();
         }
 
-        // Tokens between commas.
         m = PAT_MID_COMMA_TOKEN.matcher(text);
         if (m.find()) {
             StringBuffer sb = new StringBuffer(text.length() + 16);
@@ -237,9 +234,7 @@ public final class KeyboardDiacriticHelper {
         return nameLoneLetters(text);
     }
 
-    // ---------------------------------------------------------------------
     // Letters standing on their own
-    // ---------------------------------------------------------------------
 
     /** Punctuation that can stand around a lone letter ("ل, تم حذف", "(ب)", "أ- المقدمة", «ج»). */
     private static final String LONE_SEPARATORS = ",\u060C;\u061B:!?\u061F()[]{}\u00AB\u00BB\"'\u201C\u201D\u2018\u2019"
@@ -469,10 +464,6 @@ public final class KeyboardDiacriticHelper {
         return text.length() >= 2 && text.replace(".", "").isEmpty();
     }
 
-    // ---------------------------------------------------------------------
-    // Naming diacritics
-    // ---------------------------------------------------------------------
-
     public static boolean isArabicDiacriticOrMark(char c) {
         return c == TATWEEL || c == 'ٰ'
                 || (c >= 'ؐ' && c <= 'ؚ')
@@ -612,7 +603,7 @@ public final class KeyboardDiacriticHelper {
             case ' ':
             case '­':
             case '؜':
-            case '﻿':
+            case '\uFEFF':
             case '︎':
             case '️':
                 return true;

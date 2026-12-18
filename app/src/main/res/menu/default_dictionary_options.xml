@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <item
+        android:id="@+id/action_default_search"
+        android:icon="@android:drawable/ic_menu_search"
+        android:title="@string/dict_search_hint"
+        android:contentDescription="@string/dict_search_hint"
+        app:showAsAction="always|collapseActionView"
+        app:actionViewClass="androidx.appcompat.widget.SearchView" />
+
+    <item
+        android:id="@+id/action_restore_default_dictionary"
+        android:title="@string/dict_default_restore_all"
+        android:contentDescription="@string/dict_default_restore_all"
+        app:showAsAction="never" />
+
+</menu>

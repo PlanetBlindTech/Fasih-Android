@@ -35,7 +35,7 @@ final class EnglishTimeReader {
         try {
             for (VoiceCatalog.InstalledVoice installed : FasihCache.installedSecondary(context)) {
                 if (voice.equalsIgnoreCase(installed.engineName) || voice.equalsIgnoreCase(installed.folderId)) {
-                    return "English".equalsIgnoreCase(installed.langDirName);
+                    return "English".equalsIgnoreCase(installed.langDirName) || "EnglishGB".equalsIgnoreCase(installed.langDirName);
                 }
             }
         } catch (Throwable ignored) {
@@ -60,11 +60,86 @@ final class EnglishTimeReader {
             if (out == null) {
                 out = new StringBuffer(text.length() + 16);
             }
+            if (isDuration(m, text)) {
+                m.appendReplacement(out, Matcher.quoteReplacement(durationOf(minute, second)));
+                continue;
+            }
             String spoken = spoken(hour, minute, second, m.group(4));
             if (m.group(4) != null && m.group(4).endsWith(".") && endsSentence(text, m.end())) {
                 spoken += ".";                                   // "at 10 a.m. Then" keeps its full stop
             }
             m.appendReplacement(out, Matcher.quoteReplacement(spoken));
+        }
+        if (out == null) {
+            return text;
+        }
+        m.appendTail(out);
+        return out.toString();
+    }
+
+    /**
+     * A length of time rather than a time of day: no hours ("0:04", "0:12:05", as a voice message or a timer
+     * shows it) and no a.m. / p.m. The same rule as the Arabic numbers (a zero hour is a duration);
+     * "00:04" stays a time of day (a 24-hour clock just after midnight).
+     */
+    private static boolean isDuration(Matcher m, String text) {
+        if (!"0".equals(m.group(1)) || m.group(4) != null) {
+            return false;
+        }
+        // not the last digit of a spaced-out number before it ("1 0:30" from a phone number and "10:30")
+        int i = m.start() - 1;
+        while (i >= 0 && text.charAt(i) == ' ') {
+            i--;
+        }
+        return i < 0 || i == m.start() - 1 || !Character.isDigit(text.charAt(i));
+    }
+
+    /**
+     * The words of a duration from the second and third numbers: "0:04" is 0 minutes and 4 seconds
+     * ({@code third} -1), "0:12:05" is 0 hours, 12 minutes and 5 seconds.
+     */
+    private static String durationOf(int second, int third) {
+        return third < 0 ? duration(0, second) : duration(second, third);
+    }
+
+    /** "four seconds", "twelve minutes and five seconds", "one minute". */
+    private static String duration(int minute, int second) {
+        if (minute == 0 && second <= 0) {
+            return "zero seconds";
+        }
+        StringBuilder words = new StringBuilder();
+        if (minute > 0) {
+            words.append(number(minute)).append(minute == 1 ? " minute" : " minutes");
+        }
+        if (second > 0) {
+            if (words.length() > 0) {
+                words.append(" and ");
+            }
+            words.append(number(second)).append(second == 1 ? " second" : " seconds");
+        }
+        return words.toString();
+    }
+
+    /** {@code text} with only its durations ("0:04") in words; times of day are left as they are. */
+    static String durations(String text) {
+        if (text == null || text.indexOf(':') < 0) {
+            return text;
+        }
+        Matcher m = TIME.matcher(text);
+        StringBuffer out = null;
+        while (m.find()) {
+            if (!isDuration(m, text)) {
+                continue;
+            }
+            int minute = Integer.parseInt(m.group(2));
+            int second = m.group(3) != null ? Integer.parseInt(m.group(3)) : -1;
+            if (minute > 59 || second > 59) {
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuffer(text.length() + 16);
+            }
+            m.appendReplacement(out, Matcher.quoteReplacement(durationOf(minute, second)));
         }
         if (out == null) {
             return text;

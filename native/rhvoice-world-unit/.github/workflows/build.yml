@@ -57,6 +57,10 @@ jobs:
           scons external/libs/boost/include/boost
           cp -r ../world src/core/world
           patch -p1 < ../patches/rhvoice-world-vocoder.patch
+          patch -p1 < ../patches/rhvoice-question-intonation.patch
+          patch -p1 < ../patches/rhvoice-skip-bad-words.patch
+          patch -p1 < ../patches/rhvoice-bilingual.patch
+          patch -p1 < ../patches/rhvoice-hts-safe-load.patch
           cp ../arabic_lang/arabic.hpp src/include/core/arabic.hpp
           cp ../arabic_lang/arabic.cpp src/core/arabic.cpp
           cp ../unit/us_core.hpp src/include/core/us_core.hpp

@@ -27,15 +27,30 @@ public class AdvancedSettingsActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_advanced_settings);
         Intent intent = getIntent();
-        boolean secondary = intent != null && intent.getBooleanExtra(FasihQualityHelper.EXTRA_SECONDARY_MODE, false);
-        if (secondary ? UnitsPackageHelper.isSecondaryUnitVoice(this) : UnitsPackageHelper.isPrimaryUnitVoice(this)) {
+        // A voice's own settings ("independent settings for each voice"); its screen checked the voice.
+        String voiceId = intent != null ? intent.getStringExtra(VoiceSettings.EXTRA_VOICE) : null;
+        boolean secondary = voiceId == null && intent != null
+                && intent.getBooleanExtra(FasihQualityHelper.EXTRA_SECONDARY_MODE, false);
+        if (voiceId == null
+                && (secondary ? UnitsPackageHelper.isSecondaryUnitVoice(this) : UnitsPackageHelper.isPrimaryUnitVoice(this))) {
             finish();
             return;
         }
+        if (voiceId != null) {
+            android.widget.TextView modulation = findViewById(R.id.tv_modulation_desc);
+            if (modulation != null) {
+                modulation.setText(R.string.modulation_postfilter_desc_voice);    // one voice's own settings
+            }
+        }
         boolean showRepair = !secondary && (intent == null || intent.getBooleanExtra(FasihQualityHelper.EXTRA_SHOW_REPAIR, true));
-        final String clarityKey = secondary ? FasihQualityHelper.PREF_SEC_CLARITY : FasihQualityHelper.PREF_CLARITY;
-        final String breathinessKey = secondary ? FasihQualityHelper.PREF_SEC_BREATHINESS : FasihQualityHelper.PREF_BREATHINESS;
-        final String modulationKey = secondary ? FasihQualityHelper.PREF_SEC_MODULATION : FasihQualityHelper.PREF_MODULATION;
+        final String clarityKey = voiceId != null ? VoiceSettings.key(voiceId, VoiceSettings.CLARITY)
+                : secondary ? FasihQualityHelper.PREF_SEC_CLARITY : FasihQualityHelper.PREF_CLARITY;
+        final String breathinessKey = voiceId != null ? VoiceSettings.key(voiceId, VoiceSettings.BREATHINESS)
+                : secondary ? FasihQualityHelper.PREF_SEC_BREATHINESS : FasihQualityHelper.PREF_BREATHINESS;
+        final String modulationKey = voiceId != null ? VoiceSettings.key(voiceId, VoiceSettings.MODULATION)
+                : secondary ? FasihQualityHelper.PREF_SEC_MODULATION : FasihQualityHelper.PREF_MODULATION;
+        final String repairKey = voiceId != null ? VoiceSettings.key(voiceId, VoiceSettings.REPAIR)
+                : FasihQualityHelper.PREF_REPAIR;
 
         MaterialToolbar toolbar = findViewById(R.id.settings_toolbar);
         if (toolbar != null) {
@@ -93,9 +108,9 @@ public class AdvancedSettingsActivity extends AppCompatActivity {
         CompoundButton repair = findViewById(R.id.switch_consonant_repair);
         if (repair != null) {
             if (showRepair) {
-                repair.setChecked(prefs.getBoolean("consonant_repair", false));
+                repair.setChecked(prefs.getBoolean(repairKey, false));
                 repair.setOnCheckedChangeListener((button, checked) -> {
-                    prefs.edit().putBoolean("consonant_repair", checked).apply();
+                    prefs.edit().putBoolean(repairKey, checked).apply();
                     FasihQualityHelper.scheduleApply(this);
                 });
             } else {

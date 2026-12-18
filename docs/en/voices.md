@@ -2,7 +2,7 @@
 
 This page lists all the voices our team has trained, and all of them are available in Fasih for Android. The Arabic voices are also available in the [Fasih add-on](https://github.com/riadassoum/Fasih) for the NVDA screen reader on Windows and in the [Fasih app for iOS](https://testflight.apple.com/join/TT6pD5be), where Zayd comes in a version that Riad Assoum retrained with the Fasih recipe.
 
-Our current Arabic voices are in Compact quality, and our English voice Adam comes in both Compact and Premium quality. We will train our next voices in both qualities.
+Our current Arabic voices are in Compact quality, and our English voices Adam and Amy come in both Compact and Premium quality. We will train our next voices in both qualities.
 
 The other Fasih voices were trained by Riad Assoum and are documented in the [Fasih repository](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md). We only host their Android packages.
 
@@ -54,6 +54,20 @@ The Compact Android package is in [the voice's folder](../../voices/English/Adam
 
 [Listen to a sample of Adam (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/English/Premium/Adam-Premium.mp3)
 
+## 4. Amy (English)
+
+A female voice in American English, with a clear conversational tone suited to conversations, everyday text and reading articles.
+
+- **Dataset:** trained on 12.02 hours of cleaned recordings: 6,770 audio clips we generated with the high-quality Gemini TTS engine from sentences of the [LJ Speech](https://keithito.com/LJ-Speech-Dataset/) dataset (public domain).
+- **Compact:** a statistical voice trained with the Fasih architecture, small and fast. Its Android package is about 35 MB.
+- **Premium:** a unit-selection voice assembled from the real recordings, compressed with Opus. Its package is about 211 MB.
+
+The Compact Android package is in [the voice's folder](../../voices/English/Amy), and the computer packages (Compact for the Fasih add-on, and Premium for computers and Android) are on [the releases page](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
+
+[Listen to a sample of Amy (Compact)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/English/Amy/Amy.mp3)
+
+[Listen to a sample of Amy (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/English/Premium/Amy-Premium.mp3)
+
 ## Premium versions of Zayd and Aseel
 
 Riad Assoum trained Premium versions of Zayd and Aseel from our team's data. They are documented in the [Fasih repository](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md).
@@ -61,3 +75,5 @@ Riad Assoum trained Premium versions of Zayd and Aseel from our team's data. The
 ## License
 
 All these voices are licensed under the same license as the app, the [GNU General Public License version 3](../../LICENSE), except Adam, which is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), the license under which the author of its training data (RyanSpeech) publishes it. Adam is for personal, research and educational non-commercial use only, and is not covered by the GPL. See [its license file](../../voices/English/Adam/LICENSE.md).
+
+Amy is also for non-commercial use only, and is not covered by the GPL. See [its license file](../../voices/English/Amy/LICENSE.md).

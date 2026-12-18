@@ -44,6 +44,8 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        // Android 15+: the text box and the play button stay above the keyboard.
+        KeyboardInsetsHelper.keepAboveKeyboard(((android.view.ViewGroup) findViewById(android.R.id.content)).getChildAt(0));
 
         MaterialToolbar toolbar = findViewById(R.id.toolbar);
         if (toolbar != null) {
@@ -61,7 +63,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable ignored) {}
 
         initTTS();
-        VoiceSelectorHelper.setup(this, findViewById(R.id.voice), tts);
+        VoiceSelectorHelper.setup(this, findViewById(R.id.btn_primary_voice), tts);
         PlayButtonHelper.setup(btnPlay, textInput);
 
         if (btnPlay != null) {
@@ -91,6 +93,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (!UpdateHelper.onActivityResult(this, requestCode, resultCode)) {
+            super.onActivityResult(requestCode, resultCode, data);
+        }
+    }
+
+    @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         getMenuInflater().inflate(R.menu.main_options, menu);
         return true;
@@ -107,6 +117,12 @@ public class MainActivity extends AppCompatActivity {
             return true;
         } else if (id == R.id.action_dictionary) {
             startActivity(new Intent(this, DictionaryActivity.class));
+            return true;
+        } else if (id == R.id.action_diacritize_text) {
+            startActivity(new Intent(this, DiacritizeActivity.class));
+            return true;
+        } else if (id == R.id.action_convert_audio) {
+            startActivity(new Intent(this, ConvertAudioActivity.class));
             return true;
         } else if (id == R.id.action_check_updates) {
             UpdateHelper.checkManually(this);
