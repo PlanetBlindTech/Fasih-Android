@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Жүктөлүүдө: %1$s</string>
     <string name="voice_updating_title">Жаңыртылууда: %1$s</string>
     <string name="cancel_download_btn">Жүктөөнү жокко чыгаруу</string>
-    <string name="voice_download_success">Үн жүктөлдү.</string>
-    <string name="voice_update_success">Үн жаңыртылды.</string>
     <string name="voice_download_cancelled">Жүктөө жокко чыгарылды.</string>
     <string name="voice_download_failed">Үндү жүктөп алуу ишке ашкан жок. Интернет байланышыңызды текшериңиз.</string>
     <string name="voice_internet_required">Интернет байланышы талап кылынат.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, жаңыртууну күтүүдө</string>
     <string name="notif_channel_voice_downloads">Үндөрдү жүктөө</string>
     <string name="notif_downloading_voice_progress">%1$s жүктөлүүдө: %2$d%%</string>
+    <string name="notif_downloading_package">%1$s жүктөлүүдө: %2$d%%</string>
+    <string name="notif_download_complete_voice">%1$s жүктөлдү</string>
+    <string name="notif_update_complete_voice">%1$s жаңыртылды</string>
+    <string name="notif_package_downloaded">%1$s жүктөлдү</string>
+    <string name="notif_package_failed">%1$s жүктөлбөй калды</string>
     <string name="notif_updating_voice_progress">%1$s жаңыртылууда: %2$d%%</string>
     <string name="notif_waiting_download_voice">%1$s жүктөөнү күтүүдө</string>
     <string name="notif_waiting_update_voice">%1$s жаңыртууну күтүүдө</string>
-    <string name="notif_download_complete_voice">%1$s жүктөлдү</string>
-    <string name="notif_update_complete_voice">%1$s жаңыртылды</string>
     <string name="notif_download_failed_voice">%1$s жүктөлбөй калды</string>
     <string name="notif_update_failed_voice">%1$s жаңыртылбай калды</string>
     <string name="update_in_background_btn">Фондо жаңыртуу</string>
@@ -439,7 +440,6 @@
     <string name="cadence_download">Топтомду жүктөп алуу</string>
     <string name="cadence_delete">Топтомду өчүрүү</string>
     <string name="cadence_downloading">Топтом жүктөлүүдө… %1$d%%</string>
-    <string name="cadence_downloaded">Топтом жүктөлдү. Анын үндөрү эми үндөр тизмесинде.</string>
     <string name="cadence_deleted">Топтом өчүрүлдү.</string>
     <string name="cadence_download_failed">Топтомду жүктөп алуу мүмкүн болбоду. Интернет байланышын текшерип, кайра аракет кылыңыз.</string>
     <string name="cadence_delete_message">Өчүрөсүзбү: %1$s? Анын үндөрүнүн бири колдонулуп жатса, Fasih демейки үнүнө кайтат.</string>

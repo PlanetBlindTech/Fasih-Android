@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Pobieranie: %1$s</string>
     <string name="voice_updating_title">Aktualizowanie: %1$s</string>
     <string name="cancel_download_btn">Anuluj pobieranie</string>
-    <string name="voice_download_success">Głos pobrany.</string>
-    <string name="voice_update_success">Głos zaktualizowany.</string>
     <string name="voice_download_cancelled">Pobieranie anulowane.</string>
     <string name="voice_download_failed">Nie udało się pobrać głosu. Sprawdź połączenie z internetem.</string>
     <string name="voice_internet_required">Wymagane jest połączenie z internetem.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, oczekiwanie na aktualizację</string>
     <string name="notif_channel_voice_downloads">Pobieranie głosów</string>
     <string name="notif_downloading_voice_progress">Pobieranie %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Pobieranie %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">Pobrano %1$s</string>
+    <string name="notif_update_complete_voice">Zaktualizowano %1$s</string>
+    <string name="notif_package_downloaded">Pobrano %1$s</string>
+    <string name="notif_package_failed">Nie udało się pobrać %1$s</string>
     <string name="notif_updating_voice_progress">Aktualizowanie %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Oczekiwanie na pobranie %1$s</string>
     <string name="notif_waiting_update_voice">Oczekiwanie na aktualizację %1$s</string>
-    <string name="notif_download_complete_voice">Pobrano %1$s</string>
-    <string name="notif_update_complete_voice">Zaktualizowano %1$s</string>
     <string name="notif_download_failed_voice">Nie udało się pobrać %1$s</string>
     <string name="notif_update_failed_voice">Nie udało się zaktualizować %1$s</string>
     <string name="update_in_background_btn">Aktualizuj w tle</string>
@@ -441,7 +442,6 @@
     <string name="cadence_download">Pobierz pakiet</string>
     <string name="cadence_delete">Usuń pakiet</string>
     <string name="cadence_downloading">Pobieranie pakietu… %1$d%%</string>
-    <string name="cadence_downloaded">Pakiet został pobrany. Jego głosy są teraz na liście głosów.</string>
     <string name="cadence_deleted">Pakiet został usunięty.</string>
     <string name="cadence_download_failed">Nie udało się pobrać pakietu. Sprawdź połączenie z internetem i spróbuj ponownie.</string>
     <string name="cadence_delete_message">Usunąć: %1$s? Jeśli któryś z jego głosów jest używany, Fasih wróci do głosu domyślnego.</string>

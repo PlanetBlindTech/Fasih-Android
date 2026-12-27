@@ -397,15 +397,25 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
     }
 
     /** "أصوات Tiny Voca، انقر لعرض التفاصيل": their packages are on a screen of their own, or the only one opens. */
-    private void bindTinyRow(View row) {
+    /** The Tiny Voca packages of the language; when it has only one, the row stands for it: its progress and its actions. */
+    private void bindTinyRow(View row, final VoicePackage pack) {
+        String separator = getString(R.string.voice_label_separator);
+        boolean only = TinyVocaActivity.packagesOf(this.langId).size() == 1;
+        String text = (only && pack.isDownloading() ? getString(R.string.cadence_row_downloading, pack.progress()) + separator : "")
+                + getString(R.string.cadence_tap_details);
         TextView title = row.findViewById(R.id.vm_item_title);
         title.setText(R.string.tiny_engine);
         TextView details = row.findViewById(R.id.vm_item_subtitle);
         details.setVisibility(View.VISIBLE);
-        details.setText(R.string.cadence_tap_details);
-        row.setTag(null);
-        row.setContentDescription(getString(R.string.tiny_engine) + getString(R.string.voice_label_separator) + getString(R.string.cadence_tap_details));
+        details.setText(text);
+        row.setContentDescription(getString(R.string.tiny_engine) + separator + text);
         row.setOnClickListener(v -> startActivity(TinyVocaActivity.intent(this, this.langId)));
+        if (only) {
+            row.setTag(pack.id());
+            PackageActions.bind(this, row, pack, () -> refreshPackageRow(pack), this::loadLanguageAndVoices);
+            return;
+        }
+        row.setTag(null);
         row.setOnLongClickListener(null);
         row.setLongClickable(false);
         androidx.core.view.ViewCompat.setAccessibilityDelegate(row, null);
@@ -413,7 +423,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
 
     private void bindPackageRow(View row, final VoicePackage pack) {
         if (pack.isTiny() && this.query.isEmpty()) {
-            bindTinyRow(row);
+            bindTinyRow(row, pack);
             return;
         }
         String name = pack.fullName(this);
@@ -435,101 +445,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         row.setTag(pack.id());
         row.setContentDescription(name + separator + details);
         row.setOnClickListener(v -> startActivity(VoicePackageActivity.intent(this, pack)));
-        // the package's actions, as on a voice: long press (and TalkBack's actions)
-        row.setLongClickable(true);
-        row.setOnLongClickListener(v -> {
-            showPackageActions(pack);
-            return true;
-        });
-        // The same actions in TalkBack's actions menu, each by its own name.
-        androidx.core.view.ViewCompat.setAccessibilityDelegate(row, new androidx.core.view.AccessibilityDelegateCompat() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host,
-                    androidx.core.view.accessibility.AccessibilityNodeInfoCompat info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                // Only the named actions: a plain "long press" item would repeat them.
-                info.setLongClickable(false);
-                info.removeAction(androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK);
-                List<String> labels = new ArrayList<>();
-                packageActions(pack, labels, new ArrayList<>());
-                for (int i = 0; i < labels.size() && i < PACKAGE_ACTION_IDS.length; i++) {
-                    info.addAction(new androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat(
-                            PACKAGE_ACTION_IDS[i], labels.get(i)));
-                }
-            }
-
-            @Override
-            public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                List<Runnable> actions = new ArrayList<>();
-                packageActions(pack, new ArrayList<>(), actions);
-                for (int i = 0; i < actions.size() && i < PACKAGE_ACTION_IDS.length; i++) {
-                    if (action == PACKAGE_ACTION_IDS[i]) {
-                        actions.get(i).run();
-                        return true;
-                    }
-                }
-                return super.performAccessibilityAction(host, action, args);
-            }
-        });
-    }
-
-    private static final int[] PACKAGE_ACTION_IDS = {R.id.action_cadence_package_1, R.id.action_cadence_package_2};
-
-    /**
-     * A package's actions from the list: "Download the package" (or "Cancel the download" while it
-     * downloads), or, once downloaded, "Delete the package" and "Export the package".
-     */
-    private void showPackageActions(final VoicePackage pack) {
-        final List<String> labels = new ArrayList<>();
-        final List<Runnable> actions = new ArrayList<>();
-        packageActions(pack, labels, actions);
-        new AlertDialog.Builder(this)
-                .setTitle(pack.fullName(this))
-                .setItems(labels.toArray(new CharSequence[0]), (d, which) -> actions.get(which).run())
-                .show();
-    }
-
-    /** The package's actions as they stand now (the same for the long press and for TalkBack's actions). */
-    private void packageActions(final VoicePackage pack, List<String> labels, List<Runnable> actions) {
-        if (pack.isDownloading()) {
-            labels.add(getString(R.string.cadence_cancel_download));
-            actions.add(() -> pack.cancel());
-        } else if (pack.isInstalled(this)) {
-            labels.add(getString(R.string.cadence_delete));
-            actions.add(() -> confirmPackageDelete(pack));
-            labels.add(getString(R.string.cadence_export));
-            actions.add(() -> VoicePackUi.export(this, java.util.Collections.singletonList(pack.asItem(this))));
-        } else {
-            labels.add(getString(R.string.cadence_download));
-            actions.add(() -> {
-                if (!VoiceCatalog.isNetworkAvailable(this)) {
-                    Toast.makeText(this, R.string.voice_internet_required, Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                pack.download(this);
-                refreshPackageRow(pack);
-            });
-        }
-    }
-
-    private void confirmPackageDelete(final VoicePackage pack) {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.cadence_delete)
-                .setMessage(pack.deleteQuestion(this))
-                .setPositiveButton(R.string.cadence_delete, (d, w) -> {
-                    // Off the main thread: it waits for a voice that is loading or speaking.
-                    new Thread(() -> {
-                        pack.delete(getApplicationContext());
-                        runOnUiThread(() -> {
-                            Toast.makeText(getApplicationContext(), R.string.cadence_deleted, Toast.LENGTH_SHORT).show();
-                            if (!isFinishing() && !isDestroyed()) {
-                                loadLanguageAndVoices();
-                            }
-                        });
-                    }, "Fasih-Delete").start();
-                })
-                .setNegativeButton(R.string.cancel, null)
-                .show();
+        PackageActions.bind(this, row, pack, () -> refreshPackageRow(pack), this::loadLanguageAndVoices);
     }
 
     /** A package's row again, in place (keeps TalkBack where it is). */
@@ -565,7 +481,8 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                 return;
             }
             if (installed) {
-                Toast.makeText(VoicesListActivity.this, R.string.cadence_downloaded, Toast.LENGTH_LONG).show();
+                Toast.makeText(VoicesListActivity.this,
+                        getString(R.string.notif_package_downloaded, pack.fullName(VoicesListActivity.this)), Toast.LENGTH_LONG).show();
             } else if (failure == VoiceManagerHelper.FAIL_NO_SPACE) {
                 Toast.makeText(VoicesListActivity.this, R.string.voice_pack_no_space, Toast.LENGTH_LONG).show();
             } else if (failure != 0) {

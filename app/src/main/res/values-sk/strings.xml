@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Sťahovanie: %1$s</string>
     <string name="voice_updating_title">Aktualizácia: %1$s</string>
     <string name="cancel_download_btn">Zrušiť sťahovanie</string>
-    <string name="voice_download_success">Hlas stiahnutý.</string>
-    <string name="voice_update_success">Hlas aktualizovaný.</string>
     <string name="voice_download_cancelled">Sťahovanie zrušené.</string>
     <string name="voice_download_failed">Nepodarilo sa stiahnuť hlas. Skontrolujte pripojenie na internet.</string>
     <string name="voice_internet_required">Vyžaduje sa pripojenie na internet.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, čakanie na aktualizáciu</string>
     <string name="notif_channel_voice_downloads">Sťahovanie hlasov</string>
     <string name="notif_downloading_voice_progress">Sťahovanie %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Sťahovanie %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">Hlas %1$s stiahnutý</string>
+    <string name="notif_update_complete_voice">Hlas %1$s aktualizovaný</string>
+    <string name="notif_package_downloaded">Stiahnuté: %1$s</string>
+    <string name="notif_package_failed">Nepodarilo sa stiahnuť %1$s</string>
     <string name="notif_updating_voice_progress">Aktualizácia %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Čakanie na stiahnutie %1$s</string>
     <string name="notif_waiting_update_voice">Čakanie na aktualizáciu %1$s</string>
-    <string name="notif_download_complete_voice">Hlas %1$s stiahnutý</string>
-    <string name="notif_update_complete_voice">Hlas %1$s aktualizovaný</string>
     <string name="notif_download_failed_voice">Nepodarilo sa stiahnuť %1$s</string>
     <string name="notif_update_failed_voice">Nepodarilo sa aktualizovať %1$s</string>
     <string name="update_in_background_btn">Aktualizovať na pozadí</string>
@@ -441,7 +442,6 @@
     <string name="cadence_download">Stiahnuť balík</string>
     <string name="cadence_delete">Odstrániť balík</string>
     <string name="cadence_downloading">Sťahovanie balíka… %1$d %%</string>
-    <string name="cadence_downloaded">Balík bol stiahnutý. Jeho hlasy sú teraz v zozname hlasov.</string>
     <string name="cadence_deleted">Balík bol odstránený.</string>
     <string name="cadence_download_failed">Balík sa nepodarilo stiahnuť. Skontrolujte pripojenie na internet a skúste to znova.</string>
     <string name="cadence_delete_message">Odstrániť: %1$s? Ak sa niektorý z jeho hlasov používa, Fasih sa vráti k predvolenému hlasu.</string>

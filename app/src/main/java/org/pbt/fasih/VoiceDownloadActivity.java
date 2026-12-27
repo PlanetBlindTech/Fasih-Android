@@ -305,7 +305,8 @@ public class VoiceDownloadActivity extends AppCompatActivity implements VoiceDow
 
     private void showOutcome(VoiceDownloadService.TaskInfo task) {
         if (task.success) {
-            Toast.makeText(this, this.isUpdate ? R.string.voice_update_success : R.string.voice_download_success, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(this.isUpdate ? R.string.notif_update_complete_voice
+                    : R.string.notif_download_complete_voice, task.displayName), Toast.LENGTH_SHORT).show();
         } else {
             Toast.makeText(this, VoiceDownloadService.failureMessage(this, task), Toast.LENGTH_LONG).show();
         }

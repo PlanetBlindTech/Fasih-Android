@@ -30,7 +30,7 @@ public class TinyVocaActivity extends AppCompatActivity implements VoicePackage.
                 : new Intent(context, TinyVocaActivity.class).putExtra(EXTRA_LANGUAGE, language);
     }
 
-    private static List<VoicePackage> packagesOf(String language) {
+    static List<VoicePackage> packagesOf(String language) {
         List<VoicePackage> out = new ArrayList<>();
         for (VoicePackage p : VoicePackage.rowsOf(language)) {
             if (p.isTiny()) {
@@ -62,6 +62,7 @@ public class TinyVocaActivity extends AppCompatActivity implements VoicePackage.
             ((LinearLayout.LayoutParams) row.getLayoutParams()).topMargin = Math.round(12 * getResources().getDisplayMetrics().density);
             ((TextView) row.findViewById(R.id.vm_item_title)).setText(p.name(this));
             row.setOnClickListener(v -> startActivity(VoicePackageActivity.intent(this, p)));
+            PackageActions.bind(this, row, p, this::refresh, this::refresh);
             rows.add(row);
             list.addView(row);
         }
@@ -107,7 +108,7 @@ public class TinyVocaActivity extends AppCompatActivity implements VoicePackage.
             return;
         }
         if (installed) {
-            Toast.makeText(this, R.string.cadence_downloaded, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.notif_package_downloaded, VoicePackage.of(packageId).fullName(this)), Toast.LENGTH_LONG).show();
         } else if (failure == VoiceManagerHelper.FAIL_NO_SPACE) {
             Toast.makeText(this, R.string.voice_pack_no_space, Toast.LENGTH_LONG).show();
         } else if (failure != 0) {

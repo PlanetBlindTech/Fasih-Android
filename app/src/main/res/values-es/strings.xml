@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Descargando %1$s</string>
     <string name="voice_updating_title">Actualizando %1$s</string>
     <string name="cancel_download_btn">Cancelar descarga</string>
-    <string name="voice_download_success">Voz descargada.</string>
-    <string name="voice_update_success">Voz actualizada.</string>
     <string name="voice_download_cancelled">Descarga cancelada.</string>
     <string name="voice_download_failed">Error al descargar la voz. Comprueba tu conexión a internet.</string>
     <string name="voice_internet_required">Se requiere conexión a internet.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, esperando actualización</string>
     <string name="notif_channel_voice_downloads">Descargas de voces</string>
     <string name="notif_downloading_voice_progress">Descargando %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Descargando %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">Se descargó %1$s</string>
+    <string name="notif_update_complete_voice">Se actualizó %1$s</string>
+    <string name="notif_package_downloaded">Se descargó %1$s</string>
+    <string name="notif_package_failed">Error al descargar %1$s</string>
     <string name="notif_updating_voice_progress">Actualizando %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Esperando para descargar %1$s</string>
     <string name="notif_waiting_update_voice">Esperando para actualizar %1$s</string>
-    <string name="notif_download_complete_voice">Se descargó %1$s</string>
-    <string name="notif_update_complete_voice">Se actualizó %1$s</string>
     <string name="notif_download_failed_voice">Error al descargar %1$s</string>
     <string name="notif_update_failed_voice">Error al actualizar %1$s</string>
     <string name="update_in_background_btn">Actualizar en segundo plano</string>
@@ -440,7 +441,6 @@
     <string name="cadence_download">Descargar el paquete</string>
     <string name="cadence_delete">Eliminar el paquete</string>
     <string name="cadence_downloading">Descargando el paquete… %1$d %%</string>
-    <string name="cadence_downloaded">El paquete se ha descargado. Sus voces ya están en la lista de voces.</string>
     <string name="cadence_deleted">El paquete se ha eliminado.</string>
     <string name="cadence_download_failed">No se pudo descargar el paquete. Comprueba tu conexión a Internet e inténtalo de nuevo.</string>
     <string name="cadence_delete_message">¿Eliminar el %1$s? Si una de sus voces está en uso, Fasih vuelve a su voz predeterminada.</string>

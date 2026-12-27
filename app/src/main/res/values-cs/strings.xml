@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Stahování: %1$s</string>
     <string name="voice_updating_title">Aktualizace: %1$s</string>
     <string name="cancel_download_btn">Zrušit stahování</string>
-    <string name="voice_download_success">Hlas stažen.</string>
-    <string name="voice_update_success">Hlas aktualizován.</string>
     <string name="voice_download_cancelled">Stahování zrušeno.</string>
     <string name="voice_download_failed">Nepodařilo se stáhnout hlas. Zkontrolujte připojení k internetu.</string>
     <string name="voice_internet_required">Je vyžadováno připojení k internetu.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, čekání na aktualizaci</string>
     <string name="notif_channel_voice_downloads">Stahování hlasů</string>
     <string name="notif_downloading_voice_progress">Stahování %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Stahování %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">Hlas %1$s stažen</string>
+    <string name="notif_update_complete_voice">Hlas %1$s aktualizován</string>
+    <string name="notif_package_downloaded">Staženo: %1$s</string>
+    <string name="notif_package_failed">Stažení %1$s se nezdařilo</string>
     <string name="notif_updating_voice_progress">Aktualizace %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Čekání na stažení %1$s</string>
     <string name="notif_waiting_update_voice">Čekání na aktualizaci %1$s</string>
-    <string name="notif_download_complete_voice">Hlas %1$s stažen</string>
-    <string name="notif_update_complete_voice">Hlas %1$s aktualizován</string>
     <string name="notif_download_failed_voice">Stažení %1$s se nezdařilo</string>
     <string name="notif_update_failed_voice">Aktualizace %1$s se nezdařila</string>
     <string name="update_in_background_btn">Aktualizovat na pozadí</string>
@@ -441,7 +442,6 @@
     <string name="cadence_download">Stáhnout balíček</string>
     <string name="cadence_delete">Smazat balíček</string>
     <string name="cadence_downloading">Stahování balíčku… %1$d %%</string>
-    <string name="cadence_downloaded">Balíček byl stažen. Jeho hlasy jsou nyní v seznamu hlasů.</string>
     <string name="cadence_deleted">Balíček byl smazán.</string>
     <string name="cadence_download_failed">Balíček se nepodařilo stáhnout. Zkontrolujte připojení k internetu a zkuste to znovu.</string>
     <string name="cadence_delete_message">Smazat: %1$s? Pokud se některý z jeho hlasů používá, Fasih se vrátí k výchozímu hlasu.</string>

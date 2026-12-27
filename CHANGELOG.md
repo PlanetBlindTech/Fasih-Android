@@ -21,6 +21,7 @@
 - **Longest piece of a sentence** in General settings: a sentence longer than this is read in parts, and 0 reads every sentence whole, however long.
 - In Customize pronunciation rules: **Word endings in the middle of a sentence** (full, light or sukoon), **Numbers take the case of their place in the sentence**, **Read verification codes digit by digit**, and the pause at a bracket or quotation mark.
 - A **Search** button at the top of each language's voice list: type a voice's name or part of it, in Arabic or in Latin letters.
+- Voice packages can now go on downloading in the background, with a notification that shows the name of the package, its progress and a cancel button, as voices do.
 - **Import data** in the main menu: it recognizes the file by itself, whether a backup, a voice pack, an NVDA add-on, a pronunciation rules file or a dictionary file, and opens it in the right place.
 
 ### Sound quality and speed

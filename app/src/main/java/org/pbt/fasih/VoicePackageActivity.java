@@ -33,12 +33,14 @@ import java.util.Map;
  */
 public class VoicePackageActivity extends AppCompatActivity implements VoicePackage.Listener {
     static final String EXTRA_PACKAGE = "package";
+    private static final int REQ_POST_NOTIFICATIONS = 9102;
 
     private VoicePackage pack;
     private TextView statusView;
     private TextView progressText;
     private ProgressBar progressBar;
     private MaterialButton actionButton;
+    private MaterialButton backgroundButton;
     private MaterialButton cancelButton;
     private final Map<String, MaterialButton> sampleButtons = new HashMap<>();
     private final Map<String, MaterialButton> useButtons = new HashMap<>();
@@ -75,6 +77,7 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         progressText = findViewById(R.id.vp_progress_text);
         progressBar = findViewById(R.id.vp_progress);
         actionButton = findViewById(R.id.vp_action);
+        backgroundButton = findViewById(R.id.vp_background);
         cancelButton = findViewById(R.id.vp_cancel);
         exportButton = findViewById(R.id.vp_export);
         exportButton.setOnClickListener(v -> {
@@ -86,7 +89,33 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         showVoices();
 
         actionButton.setOnClickListener(v -> onAction());
-        cancelButton.setOnClickListener(v -> pack.cancel());
+        backgroundButton.setOnClickListener(v -> onBackground());
+        cancelButton.setOnClickListener(v -> PackageDownloadService.cancel(this, pack));
+    }
+
+    /** As in {@link VoiceDownloadActivity}: asks to show notifications, then goes on whatever the answer. */
+    private void onBackground() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIFICATIONS);
+            return;
+        }
+        continueInBackground();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            continueInBackground();
+        }
+    }
+
+    private void continueInBackground() {
+        if (pack.isDownloading()) {                         // else it ended meanwhile, and this page says so
+            PackageDownloadService.sendToBackground(this, pack);
+            finish();
+        }
     }
 
     /** {@link AddedVoices#revision} of the voices shown. */
@@ -107,6 +136,7 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
     protected void onResume() {
         super.onResume();
         VoicePackage.addListener(this);
+        PackageDownloadService.clearEnd(this, pack);
         if (shown != AddedVoices.revision()) {
             showVoices();                       // one was added, renamed or deleted meanwhile
         }
@@ -117,6 +147,9 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
     protected void onPause() {
         VoicePackage.removeListener(this);
         stopSample();
+        if (isFinishing()) {                                // left with Back: the download goes on, as a voice's does
+            PackageDownloadService.sendToBackground(this, pack);
+        }
         super.onPause();
     }
 
@@ -189,8 +222,8 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         // A button that goes away takes a screen reader's place with it: the one that replaces it gets it.
         View next = null;
         if (actionButton.isAccessibilityFocused() && downloading) {
-            next = cancelButton;
-        } else if (cancelButton.isAccessibilityFocused() && !downloading) {
+            next = backgroundButton;
+        } else if ((cancelButton.isAccessibilityFocused() || backgroundButton.isAccessibilityFocused()) && !downloading) {
             next = actionButton;
         }
         statusView.setText(getString(R.string.cadence_status, getString(installed
@@ -206,6 +239,7 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         exportButton.setVisibility(installed && !downloading ? View.VISIBLE : View.GONE);
         progressText.setVisibility(downloading ? View.VISIBLE : View.GONE);
         progressBar.setVisibility(downloading ? View.VISIBLE : View.GONE);
+        backgroundButton.setVisibility(downloading && !PackageDownloadService.isInBackground(pack) ? View.VISIBLE : View.GONE);
         cancelButton.setVisibility(downloading ? View.VISIBLE : View.GONE);
         actionButton.setVisibility(downloading ? View.GONE : View.VISIBLE);
         actionButton.setText(installed ? R.string.cadence_delete : R.string.cadence_download);
@@ -272,8 +306,9 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         if (!pack.id().equals(packageId)) {
             return;
         }
+        PackageDownloadService.clearEnd(this, pack);        // this page says it
         if (installed) {
-            Toast.makeText(this, R.string.cadence_downloaded, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.notif_package_downloaded, pack.fullName(this)), Toast.LENGTH_LONG).show();
         } else if (failure == VoiceManagerHelper.FAIL_NO_SPACE) {
             Toast.makeText(this, R.string.voice_pack_no_space, Toast.LENGTH_LONG).show();
         } else if (failure != 0) {

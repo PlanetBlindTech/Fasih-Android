@@ -252,7 +252,7 @@ The chosen conditions apply together, so choosing **Female** and **Premium** sho
 Each Cadence, Mixer TTS and Phonon package appears in the voice list of its language as a single row with its name and state (**Downloaded** or **Not downloaded**). The Tiny Voca packages are kept in the **Tiny Voca voices** row; tap it to see the packages of the language. Then tap a package to see its details:
 
 - The package's description, size and state.
-- The **Download the package** button, which becomes **Delete the package** once it is downloaded. **Cancel the download** appears while downloading.
+- The **Download the package** button, which becomes **Delete the package** once it is downloaded. While it downloads there are two buttons: **Download in background** and **Cancel download**. In the background, a notification shows the name of the package, its progress and a cancel button.
 - **Export the package**, once it is downloaded.
 - **Voices**, with their number, each with a button that plays its sample. The Cadence and Mixer TTS samples are part of the app, so they work offline; the Phonon and Tiny Voca samples need the internet.
 

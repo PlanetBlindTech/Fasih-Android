@@ -448,6 +448,9 @@ public class AddedVoiceActivity extends AppCompatActivity {
                     }
                     for (VoicePackage p : packages) {
                         p.download(activity.getApplicationContext());
+                        if (p != packages.get(0)) {         // the first one's page opens
+                            PackageDownloadService.sendToBackground(activity, p);
+                        }
                     }
                     wanted[0] = true;
                 })

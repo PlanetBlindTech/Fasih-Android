@@ -105,8 +105,6 @@
     <string name="voice_downloading_title">%1$s göçürilip alynýar</string>
     <string name="voice_updating_title">%1$s täzelenýär</string>
     <string name="cancel_download_btn">Göçürip almagy ýatyrmak</string>
-    <string name="voice_download_success">Ses göçürilip alyndy.</string>
-    <string name="voice_update_success">Ses täzelendi.</string>
     <string name="voice_download_cancelled">Göçürip almak ýatyryldy.</string>
     <string name="voice_download_failed">Sesi göçürip alyp bolmady. Internet birikmäňizi barlaň.</string>
     <string name="voice_internet_required">Internet birikmesi zerur.</string>
@@ -142,11 +140,14 @@
     <string name="voice_state_queued_update">%1$s, täzelemäge garaşylýar</string>
     <string name="notif_channel_voice_downloads">Ses göçürip almalary</string>
     <string name="notif_downloading_voice_progress">%1$s göçürilýär: %2$d%%</string>
+    <string name="notif_downloading_package">%1$s göçürilýär: %2$d%%</string>
+    <string name="notif_download_complete_voice">%1$s göçürildi</string>
+    <string name="notif_update_complete_voice">%1$s täzelendi</string>
+    <string name="notif_package_downloaded">%1$s göçürildi</string>
+    <string name="notif_package_failed">%1$s göçürip bolmady</string>
     <string name="notif_updating_voice_progress">%1$s täzelenýär: %2$d%%</string>
     <string name="notif_waiting_download_voice">%1$s göçürip alma garaşylýar</string>
     <string name="notif_waiting_update_voice">%1$s täzelemäge garaşylýar</string>
-    <string name="notif_download_complete_voice">%1$s göçürildi</string>
-    <string name="notif_update_complete_voice">%1$s täzelendi</string>
     <string name="notif_download_failed_voice">%1$s göçürip bolmady</string>
     <string name="notif_update_failed_voice">%1$s täzeläp bolmady</string>
     <string name="update_in_background_btn">Fon tertibinde täzele</string>
@@ -439,7 +440,6 @@
     <string name="cadence_download">Toplumy ýükläň</string>
     <string name="cadence_delete">Toplumy pozuň</string>
     <string name="cadence_downloading">Toplum ýüklenýär… %1$d%%</string>
-    <string name="cadence_downloaded">Toplum ýüklendi. Onuň sesleri indi sesler sanawynda.</string>
     <string name="cadence_deleted">Toplum pozuldy.</string>
     <string name="cadence_download_failed">Toplumy ýükläp bolmady. Internet baglanyşygyny barlaň we täzeden synanyşyň.</string>
     <string name="cadence_delete_message">Pozulsynmy: %1$s? Onuň seslerinden biri ulanylýan bolsa, Fasih adaty sesine gaýdyp gelýär.</string>

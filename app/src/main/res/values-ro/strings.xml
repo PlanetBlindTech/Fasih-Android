@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Se descarcă %1$s</string>
     <string name="voice_updating_title">Se actualizează %1$s</string>
     <string name="cancel_download_btn">Anulează descărcarea</string>
-    <string name="voice_download_success">Voce descărcată.</string>
-    <string name="voice_update_success">Voce actualizată.</string>
     <string name="voice_download_cancelled">Descărcare anulată.</string>
     <string name="voice_download_failed">Descărcarea vocii a eșuat. Verificați conexiunea la internet.</string>
     <string name="voice_internet_required">Este necesară o conexiune la internet.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, în așteptare pentru actualizare</string>
     <string name="notif_channel_voice_downloads">Descărcări de voci</string>
     <string name="notif_downloading_voice_progress">Se descarcă %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Se descarcă %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">%1$s a fost descărcată</string>
+    <string name="notif_update_complete_voice">%1$s a fost actualizată</string>
+    <string name="notif_package_downloaded">Descărcat: %1$s</string>
+    <string name="notif_package_failed">Descărcarea %1$s a eșuat</string>
     <string name="notif_updating_voice_progress">Se actualizează %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Se așteaptă descărcarea %1$s</string>
     <string name="notif_waiting_update_voice">Se așteaptă actualizarea %1$s</string>
-    <string name="notif_download_complete_voice">%1$s a fost descărcată</string>
-    <string name="notif_update_complete_voice">%1$s a fost actualizată</string>
     <string name="notif_download_failed_voice">Descărcarea %1$s a eșuat</string>
     <string name="notif_update_failed_voice">Actualizarea %1$s a eșuat</string>
     <string name="update_in_background_btn">Actualizează în fundal</string>
@@ -440,7 +441,6 @@
     <string name="cadence_download">Descărcați pachetul</string>
     <string name="cadence_delete">Ștergeți pachetul</string>
     <string name="cadence_downloading">Se descarcă pachetul… %1$d%%</string>
-    <string name="cadence_downloaded">Pachetul a fost descărcat. Vocile lui sunt acum în lista de voci.</string>
     <string name="cadence_deleted">Pachetul a fost șters.</string>
     <string name="cadence_download_failed">Pachetul nu a putut fi descărcat. Verificați conexiunea la internet și încercați din nou.</string>
     <string name="cadence_delete_message">Ștergeți %1$s? Dacă una dintre vocile lui este folosită, Fasih revine la vocea implicită.</string>

@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Спампоўка: %1$s</string>
     <string name="voice_updating_title">Абнаўленне: %1$s</string>
     <string name="cancel_download_btn">Скасаваць спампоўку</string>
-    <string name="voice_download_success">Голас спампаваны.</string>
-    <string name="voice_update_success">Голас абноўлены.</string>
     <string name="voice_download_cancelled">Спампоўка скасавана.</string>
     <string name="voice_download_failed">Не ўдалося спампаваць голас. Праверце падключэнне да інтэрнэту.</string>
     <string name="voice_internet_required">Патрабуецца падключэнне да інтэрнэту.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, чаканне абнаўлення</string>
     <string name="notif_channel_voice_downloads">Спампоўванне галасоў</string>
     <string name="notif_downloading_voice_progress">Спампоўванне %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Спампоўванне %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">Голас %1$s спампаваны</string>
+    <string name="notif_update_complete_voice">Голас %1$s абноўлены</string>
+    <string name="notif_package_downloaded">Спампавана: %1$s</string>
+    <string name="notif_package_failed">Не ўдалося спампаваць %1$s</string>
     <string name="notif_updating_voice_progress">Абнаўленне %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Чаканне спампоўвання %1$s</string>
     <string name="notif_waiting_update_voice">Чаканне абнаўлення %1$s</string>
-    <string name="notif_download_complete_voice">Голас %1$s спампаваны</string>
-    <string name="notif_update_complete_voice">Голас %1$s абноўлены</string>
     <string name="notif_download_failed_voice">Не ўдалося спампаваць %1$s</string>
     <string name="notif_update_failed_voice">Не ўдалося абнавіць %1$s</string>
     <string name="update_in_background_btn">Абнавіць у фоне</string>
@@ -441,7 +442,6 @@
     <string name="cadence_download">Спампаваць пакет</string>
     <string name="cadence_delete">Выдаліць пакет</string>
     <string name="cadence_downloading">Спампоўка пакета… %1$d%%</string>
-    <string name="cadence_downloaded">Пакет спампаваны. Яго галасы цяпер у спісе галасоў.</string>
     <string name="cadence_deleted">Пакет выдалены.</string>
     <string name="cadence_download_failed">Не ўдалося спампаваць пакет. Праверце падключэнне да інтэрнэту і паспрабуйце яшчэ раз.</string>
     <string name="cadence_delete_message">Выдаліць: %1$s? Калі адзін з яго галасоў выкарыстоўваецца, Fasih вернецца да голасу па змаўчанні.</string>

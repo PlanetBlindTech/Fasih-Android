@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">%1$s डाउनलोड हुँदै छ</string>
     <string name="voice_updating_title">%1$s अद्यावधिक हुँदै छ</string>
     <string name="cancel_download_btn">डाउनलोड रद्द गर्नुहोस्</string>
-    <string name="voice_download_success">आवाज डाउनलोड भयो।</string>
-    <string name="voice_update_success">आवाज अद्यावधिक भयो।</string>
     <string name="voice_download_cancelled">डाउनलोड रद्द गरियो।</string>
     <string name="voice_download_failed">आवाज डाउनलोड गर्न असफल भयो। आफ्नो इन्टरनेट जडान जाँच गर्नुहोस्।</string>
     <string name="voice_internet_required">इन्टरनेट जडान आवश्यक छ।</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, अद्यावधिकको प्रतीक्षामा</string>
     <string name="notif_channel_voice_downloads">आवाज डाउनलोडहरू</string>
     <string name="notif_downloading_voice_progress">%1$s डाउनलोड हुँदैछ: %2$d%%</string>
+    <string name="notif_downloading_package">%1$s डाउनलोड हुँदैछ: %2$d%%</string>
+    <string name="notif_download_complete_voice">%1$s डाउनलोड भयो</string>
+    <string name="notif_update_complete_voice">%1$s अद्यावधिक भयो</string>
+    <string name="notif_package_downloaded">%1$s डाउनलोड भयो</string>
+    <string name="notif_package_failed">%1$s डाउनलोड गर्न असफल भयो</string>
     <string name="notif_updating_voice_progress">%1$s अद्यावधिक हुँदैछ: %2$d%%</string>
     <string name="notif_waiting_download_voice">%1$s डाउनलोडको प्रतीक्षामा</string>
     <string name="notif_waiting_update_voice">%1$s अद्यावधिकको प्रतीक्षामा</string>
-    <string name="notif_download_complete_voice">%1$s डाउनलोड भयो</string>
-    <string name="notif_update_complete_voice">%1$s अद्यावधिक भयो</string>
     <string name="notif_download_failed_voice">%1$s डाउनलोड गर्न असफल भयो</string>
     <string name="notif_update_failed_voice">%1$s अद्यावधिक गर्न असफल भयो</string>
     <string name="update_in_background_btn">पृष्ठभूमिमा अद्यावधिक गर्नुहोस्</string>
@@ -439,7 +440,6 @@
     <string name="cadence_download">प्याकेज डाउनलोड गर्नुहोस्</string>
     <string name="cadence_delete">प्याकेज मेटाउनुहोस्</string>
     <string name="cadence_downloading">प्याकेज डाउनलोड हुँदैछ… %1$d%%</string>
-    <string name="cadence_downloaded">प्याकेज डाउनलोड भयो। यसका आवाजहरू अब आवाज सूचीमा छन्।</string>
     <string name="cadence_deleted">प्याकेज मेटाइयो।</string>
     <string name="cadence_download_failed">प्याकेज डाउनलोड गर्न सकिएन। इन्टरनेट जडान जाँच गरेर फेरि प्रयास गर्नुहोस्।</string>
     <string name="cadence_delete_message">%1$s मेटाउने? यसको कुनै आवाज प्रयोगमा छ भने Fasih आफ्नो पूर्वनिर्धारित आवाजमा फर्कन्छ।</string>

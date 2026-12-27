@@ -94,6 +94,7 @@ abstract class VoicePackage {
 
     static void notifyProgress(final String packageId, final int percent) {
         MAIN.post(() -> {
+            PackageDownloadService.onProgress(packageId, percent);
             for (Listener l : LISTENERS) {
                 l.onProgress(packageId, percent);
             }
@@ -102,7 +103,7 @@ abstract class VoicePackage {
 
     static void notifyFinished(final String packageId, final boolean installed, final int failure) {
         MAIN.post(() -> {
-            boolean told = false;
+            boolean told = PackageDownloadService.onFinished(packageId, installed, failure);
             UNTOLD.remove(packageId);
             for (Listener l : LISTENERS) {
                 told |= l.follows(packageId);

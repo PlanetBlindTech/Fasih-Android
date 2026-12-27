@@ -105,8 +105,6 @@
     <string name="voice_downloading_title">%1$s gëtt erofgelueden</string>
     <string name="voice_updating_title">%1$s gëtt aktualiséiert</string>
     <string name="cancel_download_btn">Eroflueden ofbriechen</string>
-    <string name="voice_download_success">Stëmm erofgelueden.</string>
-    <string name="voice_update_success">Stëmm aktualiséiert.</string>
     <string name="voice_download_cancelled">Eroflueden ofgebrach.</string>
     <string name="voice_download_failed">D\'Stëmm konnt net erofgeluede ginn. Iwwerpréift Är Internetverbindung.</string>
     <string name="voice_internet_required">Eng Internetverbindung ass néideg.</string>
@@ -142,11 +140,14 @@
     <string name="voice_state_queued_update">%1$s, waart op d\'Aktualiséierung</string>
     <string name="notif_channel_voice_downloads">Stëmm-Downloads</string>
     <string name="notif_downloading_voice_progress">%1$s gëtt erofgelueden: %2$d%%</string>
+    <string name="notif_downloading_package">%1$s gëtt erofgelueden: %2$d%%</string>
+    <string name="notif_download_complete_voice">%1$s erofgelueden</string>
+    <string name="notif_update_complete_voice">%1$s aktualiséiert</string>
+    <string name="notif_package_downloaded">%1$s erofgelueden</string>
+    <string name="notif_package_failed">Feeler beim Erofluede vu %1$s</string>
     <string name="notif_updating_voice_progress">%1$s gëtt aktualiséiert: %2$d%%</string>
     <string name="notif_waiting_download_voice">Waart op d\'Erofluede vu %1$s</string>
     <string name="notif_waiting_update_voice">Waart op d\'Aktualiséierung vu %1$s</string>
-    <string name="notif_download_complete_voice">%1$s erofgelueden</string>
-    <string name="notif_update_complete_voice">%1$s aktualiséiert</string>
     <string name="notif_download_failed_voice">Feeler beim Erofluede vu %1$s</string>
     <string name="notif_update_failed_voice">Feeler beim Aktualiséiere vu %1$s</string>
     <string name="update_in_background_btn">Am Hannergrond aktualiséieren</string>
@@ -439,7 +440,6 @@
     <string name="cadence_download">De Pak eroflueden</string>
     <string name="cadence_delete">De Pak läschen</string>
     <string name="cadence_downloading">De Pak gëtt erofgelueden… %1$d%%</string>
-    <string name="cadence_downloaded">De Pak gouf erofgelueden. Seng Stëmme sinn elo an der Lëscht vun de Stëmmen.</string>
     <string name="cadence_deleted">De Pak gouf geläscht.</string>
     <string name="cadence_download_failed">De Pak konnt net erofgelueden ginn. Iwwerpréift Är Internetverbindung a probéiert nach eng Kéier.</string>
     <string name="cadence_delete_message">%1$s läschen? Wann eng vu senge Stëmme benotzt gëtt, geet Fasih op seng Standardstëmm zréck.</string>

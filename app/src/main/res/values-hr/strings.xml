@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Preuzimanje: %1$s</string>
     <string name="voice_updating_title">Ažuriranje: %1$s</string>
     <string name="cancel_download_btn">Odustani od preuzimanja</string>
-    <string name="voice_download_success">Glas je preuzet.</string>
-    <string name="voice_update_success">Glas je ažuriran.</string>
     <string name="voice_download_cancelled">Preuzimanje je otkazano.</string>
     <string name="voice_download_failed">Preuzimanje glasa nije uspjelo. Provjerite internetsku vezu.</string>
     <string name="voice_internet_required">Potrebna je internetska veza.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, čekanje na ažuriranje</string>
     <string name="notif_channel_voice_downloads">Preuzimanja glasova</string>
     <string name="notif_downloading_voice_progress">Preuzimanje %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Preuzimanje %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">Preuzet glas %1$s</string>
+    <string name="notif_update_complete_voice">Ažuriran glas %1$s</string>
+    <string name="notif_package_downloaded">Preuzeto: %1$s</string>
+    <string name="notif_package_failed">Preuzimanje %1$s nije uspjelo</string>
     <string name="notif_updating_voice_progress">Ažuriranje %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Čekanje na preuzimanje %1$s</string>
     <string name="notif_waiting_update_voice">Čekanje na ažuriranje %1$s</string>
-    <string name="notif_download_complete_voice">Preuzet glas %1$s</string>
-    <string name="notif_update_complete_voice">Ažuriran glas %1$s</string>
     <string name="notif_download_failed_voice">Preuzimanje %1$s nije uspjelo</string>
     <string name="notif_update_failed_voice">Ažuriranje %1$s nije uspjelo</string>
     <string name="update_in_background_btn">Ažuriraj u pozadini</string>
@@ -440,7 +441,6 @@
     <string name="cadence_download">Preuzmi paket</string>
     <string name="cadence_delete">Izbriši paket</string>
     <string name="cadence_downloading">Preuzimanje paketa… %1$d %%</string>
-    <string name="cadence_downloaded">Paket je preuzet. Njegovi su glasovi sada na popisu glasova.</string>
     <string name="cadence_deleted">Paket je izbrisan.</string>
     <string name="cadence_download_failed">Paket nije moguće preuzeti. Provjerite internetsku vezu i pokušajte ponovno.</string>
     <string name="cadence_delete_message">Izbrisati: %1$s? Ako se neki od njegovih glasova koristi, Fasih se vraća na zadani glas.</string>

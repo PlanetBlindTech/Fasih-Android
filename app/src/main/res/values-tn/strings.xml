@@ -105,8 +105,6 @@
     <string name="voice_downloading_title">Go kopololwa %1$s</string>
     <string name="voice_updating_title">Go ntšhwafadiwa %1$s</string>
     <string name="cancel_download_btn">Khansela go kopolola</string>
-    <string name="voice_download_success">Lentswe le kopolotswe.</string>
-    <string name="voice_update_success">Lentswe le ntšhwafaditswe.</string>
     <string name="voice_download_cancelled">Go kopolola go khansetswe.</string>
     <string name="voice_download_failed">Go kopolola lentswe go retetse. Tlhola kgolagano ya gago ya inthanete.</string>
     <string name="voice_internet_required">Kgolagano ya inthanete e a tlhokega.</string>
@@ -142,11 +140,14 @@
     <string name="voice_state_queued_update">%1$s, e letetse go ntšhwafatsa</string>
     <string name="notif_channel_voice_downloads">Dikopololo tsa mantswe</string>
     <string name="notif_downloading_voice_progress">E kopolola %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">E kopolola %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">%1$s e kopolotswe</string>
+    <string name="notif_update_complete_voice">%1$s e ntšhwafaditswe</string>
+    <string name="notif_package_downloaded">%1$s e kopolotswe</string>
+    <string name="notif_package_failed">Go kopolola %1$s go padile</string>
     <string name="notif_updating_voice_progress">E ntšhwafatsa %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">E letetse go kopolola %1$s</string>
     <string name="notif_waiting_update_voice">E letetse go ntšhwafatsa %1$s</string>
-    <string name="notif_download_complete_voice">%1$s e kopolotswe</string>
-    <string name="notif_update_complete_voice">%1$s e ntšhwafaditswe</string>
     <string name="notif_download_failed_voice">Go kopolola %1$s go padile</string>
     <string name="notif_update_failed_voice">Go ntšhwafatsa %1$s go padile</string>
     <string name="update_in_background_btn">Ntšhwafatsa kwa morago</string>
@@ -439,7 +440,6 @@
     <string name="cadence_download">Tsenya sephuthelo</string>
     <string name="cadence_delete">Phimola sephuthelo</string>
     <string name="cadence_downloading">Sephuthelo se a tsenngwa… %1$d%%</string>
-    <string name="cadence_downloaded">Sephuthelo se tsentswe. Mantswe a sone jaanong a mo lenaneng la mantswe.</string>
     <string name="cadence_deleted">Sephuthelo se phimotswe.</string>
     <string name="cadence_download_failed">Sephuthelo ga se a kgona go tsenngwa. Tlhola kgolagano ya gago ya inthanete o leke gape.</string>
     <string name="cadence_delete_message">A o batla go phimola %1$s? Fa lengwe la mantswe a sone le dirisiwa, Fasih o boela kwa lentsweng la gagwe la tlwaelo.</string>

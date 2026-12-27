@@ -106,8 +106,6 @@
     <string name="voice_downloading_title">Завантаження %1$s</string>
     <string name="voice_updating_title">Оновлення %1$s</string>
     <string name="cancel_download_btn">Скасувати завантаження</string>
-    <string name="voice_download_success">Голос завантажено.</string>
-    <string name="voice_update_success">Голос оновлено.</string>
     <string name="voice_download_cancelled">Завантаження скасовано.</string>
     <string name="voice_download_failed">Не вдалося завантажити голос. Перевірте підключення до інтернету.</string>
     <string name="voice_internet_required">Потрібне підключення до інтернету.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, очікування оновлення</string>
     <string name="notif_channel_voice_downloads">Завантаження голосів</string>
     <string name="notif_downloading_voice_progress">Завантаження %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Завантаження %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">Голос %1$s завантажено</string>
+    <string name="notif_update_complete_voice">Голос %1$s оновлено</string>
+    <string name="notif_package_downloaded">Завантажено: %1$s</string>
+    <string name="notif_package_failed">Не вдалося завантажити %1$s</string>
     <string name="notif_updating_voice_progress">Оновлення %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Очікування завантаження %1$s</string>
     <string name="notif_waiting_update_voice">Очікування оновлення %1$s</string>
-    <string name="notif_download_complete_voice">Голос %1$s завантажено</string>
-    <string name="notif_update_complete_voice">Голос %1$s оновлено</string>
     <string name="notif_download_failed_voice">Не вдалося завантажити %1$s</string>
     <string name="notif_update_failed_voice">Не вдалося оновити %1$s</string>
     <string name="update_in_background_btn">Оновити у фоновому режимі</string>
@@ -441,7 +442,6 @@
     <string name="cadence_download">Завантажити пакет</string>
     <string name="cadence_delete">Видалити пакет</string>
     <string name="cadence_downloading">Завантаження пакета… %1$d%%</string>
-    <string name="cadence_downloaded">Пакет завантажено. Його голоси тепер у списку голосів.</string>
     <string name="cadence_deleted">Пакет видалено.</string>
     <string name="cadence_download_failed">Не вдалося завантажити пакет. Перевірте підключення до інтернету та спробуйте ще раз.</string>
     <string name="cadence_delete_message">Видалити: %1$s? Якщо один із його голосів використовується, Fasih повернеться до голосу за замовчуванням.</string>

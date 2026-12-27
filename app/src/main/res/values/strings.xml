@@ -114,8 +114,6 @@
     <string name="voice_downloading_title">Downloading %1$s</string>
     <string name="voice_updating_title">Updating %1$s</string>
     <string name="cancel_download_btn">Cancel download</string>
-    <string name="voice_download_success">Voice downloaded.</string>
-    <string name="voice_update_success">Voice updated.</string>
     <string name="voice_download_cancelled">Download cancelled.</string>
     <string name="voice_download_failed">Failed to download voice. Check your internet connection.</string>
     <string name="voice_internet_required">Internet connection is required.</string>
@@ -143,11 +141,14 @@
     <string name="voice_state_queued_update">%1$s, waiting to update</string>
     <string name="notif_channel_voice_downloads">Voice downloads</string>
     <string name="notif_downloading_voice_progress">Downloading %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Downloading %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">Downloaded %1$s</string>
+    <string name="notif_update_complete_voice">Updated %1$s</string>
+    <string name="notif_package_downloaded">Downloaded %1$s</string>
+    <string name="notif_package_failed">Failed to download %1$s</string>
     <string name="notif_updating_voice_progress">Updating %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Waiting to download %1$s</string>
     <string name="notif_waiting_update_voice">Waiting to update %1$s</string>
-    <string name="notif_download_complete_voice">Downloaded %1$s</string>
-    <string name="notif_update_complete_voice">Updated %1$s</string>
     <string name="notif_download_failed_voice">Failed to download %1$s</string>
     <string name="notif_update_failed_voice">Failed to update %1$s</string>
     <string name="update_in_background_btn">Update in background</string>
@@ -439,7 +440,6 @@
     <string name="cadence_download">Download the package</string>
     <string name="cadence_delete">Delete the package</string>
     <string name="cadence_downloading">Downloading the package… %1$d%%</string>
-    <string name="cadence_downloaded">The package was downloaded. Its voices are now in the voice list.</string>
     <string name="cadence_deleted">The package was deleted.</string>
     <string name="cadence_download_failed">The package could not be downloaded. Check your internet connection and try again.</string>
     <string name="cadence_delete_message">Delete the %1$s? If one of its voices is in use, Fasih goes back to its default voice.</string>

@@ -105,8 +105,6 @@
     <string name="voice_downloading_title">Йөкләнә: %1$s</string>
     <string name="voice_updating_title">Яңартыла: %1$s</string>
     <string name="cancel_download_btn">Йөкләүдән баш тарту</string>
-    <string name="voice_download_success">Тавыш йөкләнде.</string>
-    <string name="voice_update_success">Тавыш яңартылды.</string>
     <string name="voice_download_cancelled">Йөкләү туктатылды.</string>
     <string name="voice_download_failed">Тавышны йөкләп булмады. Интернет тоташуыгызны тикшерегез.</string>
     <string name="voice_internet_required">Интернет тоташуы кирәк.</string>
@@ -142,11 +140,14 @@
     <string name="voice_state_queued_update">%1$s, яңарту көтелә</string>
     <string name="notif_channel_voice_downloads">Тавыш йөкләүләре</string>
     <string name="notif_downloading_voice_progress">%1$s йөкләнә: %2$d%%</string>
+    <string name="notif_downloading_package">%1$s йөкләнә: %2$d%%</string>
+    <string name="notif_download_complete_voice">%1$s йөкләнде</string>
+    <string name="notif_update_complete_voice">%1$s яңартылды</string>
+    <string name="notif_package_downloaded">%1$s йөкләнде</string>
+    <string name="notif_package_failed">%1$s йөкләп булмады</string>
     <string name="notif_updating_voice_progress">%1$s яңартыла: %2$d%%</string>
     <string name="notif_waiting_download_voice">%1$s йөкләү көтелә</string>
     <string name="notif_waiting_update_voice">%1$s яңарту көтелә</string>
-    <string name="notif_download_complete_voice">%1$s йөкләнде</string>
-    <string name="notif_update_complete_voice">%1$s яңартылды</string>
     <string name="notif_download_failed_voice">%1$s йөкләп булмады</string>
     <string name="notif_update_failed_voice">%1$s яңартып булмады</string>
     <string name="update_in_background_btn">Фонда яңарту</string>
@@ -438,7 +439,6 @@
     <string name="cadence_download">Пакетны йөкләү</string>
     <string name="cadence_delete">Пакетны бетерү</string>
     <string name="cadence_downloading">Пакет йөкләнә… %1$d%%</string>
-    <string name="cadence_downloaded">Пакет йөкләнде. Аның тавышлары хәзер тавышлар исемлегендә.</string>
     <string name="cadence_deleted">Пакет бетерелде.</string>
     <string name="cadence_download_failed">Пакетны йөкләп булмады. Интернет тоташуын тикшерегез һәм яңадан тырышып карагыз.</string>
     <string name="cadence_delete_message">Бетерергәме: %1$s? Аның тавышларының берсе кулланыла икән, Fasih төп тавышына кайта.</string>

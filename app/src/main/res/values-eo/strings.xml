@@ -105,8 +105,6 @@
     <string name="voice_downloading_title">Elŝutante %1$s</string>
     <string name="voice_updating_title">Ĝisdatigante %1$s</string>
     <string name="cancel_download_btn">Nuligi elŝuton</string>
-    <string name="voice_download_success">Voĉo elŝutita.</string>
-    <string name="voice_update_success">Voĉo ĝisdatigita.</string>
     <string name="voice_download_cancelled">Elŝuto nuligita.</string>
     <string name="voice_download_failed">Malsukcesis elŝuti voĉon. Kontrolu vian retkonekton.</string>
     <string name="voice_internet_required">Retkonekto estas postulata.</string>
@@ -142,11 +140,14 @@
     <string name="voice_state_queued_update">%1$s, atendas ĝisdatigon</string>
     <string name="notif_channel_voice_downloads">Voĉelŝutoj</string>
     <string name="notif_downloading_voice_progress">Elŝutante %1$s: %2$d%%</string>
+    <string name="notif_downloading_package">Elŝutante %1$s: %2$d%%</string>
+    <string name="notif_download_complete_voice">%1$s elŝutita</string>
+    <string name="notif_update_complete_voice">%1$s ĝisdatigita</string>
+    <string name="notif_package_downloaded">Elŝutita: %1$s</string>
+    <string name="notif_package_failed">Malsukcesis elŝuti %1$s</string>
     <string name="notif_updating_voice_progress">Ĝisdatigante %1$s: %2$d%%</string>
     <string name="notif_waiting_download_voice">Atendas elŝuton de %1$s</string>
     <string name="notif_waiting_update_voice">Atendas ĝisdatigon de %1$s</string>
-    <string name="notif_download_complete_voice">%1$s elŝutita</string>
-    <string name="notif_update_complete_voice">%1$s ĝisdatigita</string>
     <string name="notif_download_failed_voice">Malsukcesis elŝuti %1$s</string>
     <string name="notif_update_failed_voice">Malsukcesis ĝisdatigi %1$s</string>
     <string name="update_in_background_btn">Ĝisdatigi fone</string>
@@ -439,7 +440,6 @@
     <string name="cadence_download">Elŝuti la pakaĵon</string>
     <string name="cadence_delete">Forigi la pakaĵon</string>
     <string name="cadence_downloading">Elŝutante la pakaĵon… %1$d%%</string>
-    <string name="cadence_downloaded">La pakaĵo estas elŝutita. Ĝiaj voĉoj nun estas en la listo de voĉoj.</string>
     <string name="cadence_deleted">La pakaĵo estas forigita.</string>
     <string name="cadence_download_failed">Ne eblis elŝuti la pakaĵon. Kontrolu vian retkonekton kaj reprovu.</string>
     <string name="cadence_delete_message">Ĉu forigi: %1$s? Se unu el ĝiaj voĉoj estas uzata, Fasih revenas al sia defaŭlta voĉo.</string>
