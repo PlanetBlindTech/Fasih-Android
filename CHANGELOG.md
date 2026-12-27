@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2
+## 1.2 (2026-12-27)
 
 ### New voices
 
@@ -45,6 +45,7 @@
 - We fixed signs that were not read or were read wrongly, such as currency signs beside an amount (₪50 and ₺50), the check mark ✓, the fraction ½, and the small digits in CO₂.
 - Verses of the Qur'an in Uthmani script are read more correctly, including the separate letters that open some chapters, the pause signs and the verse numbers.
 - Pauses are closer to natural ones: the last word before a comma, a colon, a bracket or an automatic pause ends in sukoon.
+- A new update is available for the French voice Elise in Compact quality. You can download it from **Manage voices** through your screen reader's actions, or by long-pressing the voice and choosing **Update voice**.
 - English and French voices read numbers, abbreviations and words spelled alike more correctly, and French voices link words as French speakers do.
 
 ### Reading in more than one language
