@@ -24,7 +24,7 @@ public final class LoudnessNormalizer {
     private static final double PROVISIONAL_GAIN_DB = 9.5;
     private static final double MAX_GAIN_DB = 18.0;
     private static final double MIN_GAIN_DB = -6.0;
-    private static final double MEASURE_SECONDS = 30.0;
+    private static final double MEASURE_SECONDS = 12.0;   // 1.2: was 30; a voice reaches its own level sooner
 
     private static final String PREFS = "fasih_loudness";
     private static final ConcurrentHashMap<String, Double> GAINS = new ConcurrentHashMap<>();
@@ -108,6 +108,78 @@ public final class LoudnessNormalizer {
         }
         GAINS.put(key, gain);
         MEASURED.put(key, true);
+    }
+
+    /** Least speech a voice's calibration text must give for its level to be trusted. */
+    private static final double CALIBRATION_MIN_SECONDS = 4.0;
+
+    private static final String CALIBRATION_AR = "كَانَ الْجَوُّ جَمِيلًا فِي ذَلِكَ الصَّبَاحِ، فَخَرَجْنَا إِلَى الْحَدِيقَةِ "
+            + "الْقَرِيبَةِ مِنَ الْبَيْتِ. جَلَسْنَا تَحْتَ شَجَرَةٍ كَبِيرَةٍ نَقْرَأُ الْكُتُبَ وَنَتَحَدَّثُ عَنْ خُطَطِنَا "
+            + "لِلْأَيَّامِ الْقَادِمَةِ.";
+    private static final String CALIBRATION_EN = "The weather was beautiful that morning, so we walked to the park near "
+            + "the house. We sat under a large tree, reading our books and talking about our plans for the coming days.";
+
+    /**
+     * Measures a voice's level before it is ever heard, by speaking a short text silently, so every voice
+     * reads at its own measured level from its first word and the level never changes on its own afterwards. Returns
+     * true when the level was measured and saved; a voice whose text gave too little speech is left to be measured as
+     * it speaks, as before.
+     */
+    static boolean calibrate(Context context, TTSEngine engine, String voice, boolean arabic,
+                             java.util.function.BooleanSupplier stop) {
+        if (context == null || engine == null || voice == null || !needsMeasurement(context, voice)) {
+            return false;
+        }
+        final int rate = 24000;
+        final LoudnessMeter meter = new LoudnessMeter(rate);
+        final AudioPostFilter filter = new AudioPostFilter();
+        final boolean[] stopped = {false};
+        try {
+            SynthesisParameters params = new SynthesisParameters();
+            params.setVoiceProfile(voice);
+            params.setRate(1.0);
+            params.setPitch(1.0);
+            params.setVolume(1.0);
+            engine.speak(arabic ? CALIBRATION_AR : CALIBRATION_EN, params, new TTSClient() {
+                @Override
+                public boolean playSpeech(short[] samples) {
+                    if (stop.getAsBoolean()) {
+                        stopped[0] = true;
+                        return false;
+                    }
+                    if (samples != null && samples.length > 0) {
+                        short[] copy = samples.clone();
+                        filter.process(copy);       // as in synthesis: measured after the post filter
+                        meter.process(copy);
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean setSampleRate(int sampleRate) {
+                    return true;
+                }
+            });
+        } catch (Throwable t) {
+            return false;
+        }
+        if (stopped[0] || meter.measuredSeconds() < CALIBRATION_MIN_SECONDS) {
+            return false;
+        }
+        double lufs = meter.integratedLoudness();
+        if (Double.isNaN(lufs) || Double.isInfinite(lufs)) {
+            return false;
+        }
+        String key = key(context, voice);
+        double gain = Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, TARGET_LUFS - lufs));
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat(key, (float) gain).apply();
+        } catch (Throwable ignored) {
+        }
+        GAINS.put(key, gain);
+        MEASURED.put(key, true);
+        METERS.remove(key);
+        return true;
     }
 
     private static final ConcurrentHashMap<String, String> KEYS = new ConcurrentHashMap<>();

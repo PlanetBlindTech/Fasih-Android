@@ -35,6 +35,11 @@ final class SpeechRequests {
         OWN.remove();
     }
 
+    /** True on a thread that works for a speech request, which can be stopped. */
+    static boolean isBound() {
+        return OWN.get() != null;
+    }
+
     /** True on a thread working for a request that has been stopped since; false anywhere else. */
     static boolean isStale() {
         int[] own = OWN.get();

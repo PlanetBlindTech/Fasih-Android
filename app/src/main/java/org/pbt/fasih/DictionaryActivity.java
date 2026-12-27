@@ -3,9 +3,6 @@ package org.pbt.fasih;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
-import android.speech.tts.TextToSpeech;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.Menu;
@@ -46,8 +43,6 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
     private String currentSearchQuery = "";
     private List<DictionaryManager.IndexedUserEntry> displayedEntries = new ArrayList<>();
 
-    private TextToSpeech tts;
-
     private final ActivityResultLauncher<Intent> importLauncher =
         registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             if (result.getResultCode() == RESULT_OK && result.getData() != null) {
@@ -64,8 +59,6 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
         setContentView(R.layout.activity_dictionary);
 
         dictionary = new DictionaryManager.UserDict(this);
-
-        tts = new TextToSpeech(this, status -> {});
 
         MaterialToolbar toolbar = findViewById(R.id.dictionary_toolbar);
         if (toolbar != null) {
@@ -107,15 +100,6 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
         if (adapter != null) {
             refreshList();
         }
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (tts != null) {
-            tts.stop();
-            tts.shutdown();
-        }
-        super.onDestroy();
     }
 
     @Override
@@ -219,24 +203,33 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
         }
     }
 
-    private void handleImportUri(Uri uri) {
-        try (InputStream is = getContentResolver().openInputStream(uri)) {
-            if (is == null) {
-                speakError();
-                return;
+    /** Read whole on a worker thread first (a cloud provider may download it), then added to the dictionary. */
+    private void handleImportUri(final Uri uri) {
+        final android.content.Context app = getApplicationContext();
+        final DictionaryManager.UserDict target = dictionary;
+        new Thread(() -> {
+            int added = -1;
+            try (InputStream is = app.getContentResolver().openInputStream(uri)) {
+                if (is != null) {
+                    byte[] text = DictionaryManager.readUtf8(is, DictionaryManager.MAX_IMPORT_BYTES)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    added = target.importEntries(new java.io.ByteArrayInputStream(text));
+                }
+            } catch (Exception | OutOfMemoryError e) {
+                Log.e(TAG, "Import failed", e);
             }
-            int count = dictionary.importEntries(is);
-            if (count < 0) {
-                speakError();
-            } else {
-                refreshList();
-                notifyDictionaryChanged();
-                Toast.makeText(this, R.string.dict_import_success, Toast.LENGTH_SHORT).show();
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Import failed", e);
-            speakError();
-        }
+            final int count = added;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                if (count >= 0) {
+                    notifyDictionaryChanged();
+                    if (!isFinishing() && !isDestroyed()) {
+                        refreshList();
+                    }
+                }
+                Toast.makeText(app, count < 0 ? R.string.dict_import_fail : R.string.dict_import_success,
+                        count < 0 ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+            });
+        }, "fasih-dict-import").start();
     }
 
     private void handleIncomingIntent(Intent intent) {
@@ -247,14 +240,6 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
             handleImportUri(data);
             intent.setAction(null);
             intent.setData(null);
-        }
-    }
-
-    private void speakError() {
-        String errorMsg = getString(R.string.dict_import_fail);
-        Toast.makeText(this, errorMsg, Toast.LENGTH_LONG).show();
-        if (tts != null) {
-            tts.speak(errorMsg, TextToSpeech.QUEUE_FLUSH, null, "dict_import_error");
         }
     }
 
@@ -390,11 +375,37 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
 
         public EntryAdapter(OnItemLongClickListener listener) {
             this.listener = listener;
+            // An entry keeps its row when the list is filled again, so a screen reader stays where it was.
+            setHasStableIds(true);
         }
+
+        /** The number given to an entry: by its text, and by its order among entries with the same text. */
+        private final java.util.Map<String, Long> known = new java.util.HashMap<>();
+        private long[] ids = new long[0];
 
         public void submitList(List<DictionaryManager.IndexedUserEntry> newItems) {
             this.items = new ArrayList<>(newItems);
+            java.util.Map<String, Integer> seen = new java.util.HashMap<>();
+            ids = new long[items.size()];
+            for (int i = 0; i < ids.length; i++) {
+                String text = items.get(i).getEntry().getOriginal();
+                Integer before = seen.get(text);
+                int order = before == null ? 0 : before;
+                seen.put(text, order + 1);
+                String key = order + "\u0000" + text;
+                Long id = known.get(key);
+                if (id == null) {
+                    id = (long) known.size();
+                    known.put(key, id);
+                }
+                ids[i] = id;
+            }
             notifyDataSetChanged();
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position >= 0 && position < ids.length ? ids[position] : RecyclerView.NO_ID;
         }
 
         @NonNull

@@ -27,6 +27,11 @@ public final class VoiceSortHelper {
                 }
             }
         }
+        for (VoicePackage p : VoicePackage.rowsOf(language.id)) {
+            if (p.isInstalled(context)) {
+                return true;
+            }
+        }
         File dataDir = VoiceCatalog.getDataDir(context);
         if (dataDir != null && language.id != null) {
             File[] folders = new File(dataDir, "voices/" + language.id).listFiles();
@@ -49,65 +54,19 @@ public final class VoiceSortHelper {
         if (context == null || voice == null) {
             return false;
         }
-        if (VoiceCatalog.isVoiceFolderValid(VoiceCatalog.getVoiceFolder(context, voice))) {
-            return true;
-        }
-        File dataDir = VoiceCatalog.getDataDir(context);
-        if (dataDir == null || voice.voiceDirLang == null || voice.id == null) {
+        if (voice.voiceDirLang == null || voice.id == null) {
             return false;
         }
-        File languageDir = findLanguageDir(new File(dataDir, "voices"), voice.voiceDirLang);
-        File[] folders = languageDir != null ? languageDir.listFiles() : null;
-        if (folders == null) {
-            return false;
-        }
-        for (File folder : folders) {
-            if (folder == null || !folder.isDirectory() || !VoiceCatalog.isVoiceFolderValid(folder)) {
-                continue;
-            }
-            if (folder.getName().equalsIgnoreCase(voice.id)) {
-                return true;
-            }
-            String name = VoiceCatalog.readVoiceInfoField(new File(folder, "voice.info"), "name", null);
-            if (name != null && name.equalsIgnoreCase(voice.id)) {
+        // The installed voices are read from the folders once and kept (FasihCache), not for every voice of a list.
+        List<VoiceCatalog.InstalledVoice> installed = "Arabic".equalsIgnoreCase(voice.voiceDirLang)
+                ? VoiceCatalog.getInstalledArabicVoices(context) : VoiceCatalog.getInstalledSecondaryVoices(context);
+        for (VoiceCatalog.InstalledVoice one : installed) {
+            if (voice.voiceDirLang.equalsIgnoreCase(one.langDirName)
+                    && (voice.id.equalsIgnoreCase(one.folderId) || voice.id.equalsIgnoreCase(one.engineName))) {
                 return true;
             }
         }
         return false;
-    }
-
-    /** The language folder named {@code name}, or one whose name differs only in case. */
-    private static File findLanguageDir(File voicesDir, String name) {
-        File exact = new File(voicesDir, name);
-        if (exact.isDirectory()) {
-            return exact;
-        }
-        File[] folders = voicesDir.listFiles();
-        if (folders != null) {
-            for (File folder : folders) {
-                if (folder != null && folder.isDirectory() && folder.getName().equalsIgnoreCase(name)) {
-                    return folder;
-                }
-            }
-        }
-        return null;
-    }
-
-    /** Moves installed voices to the front, keeping the order within each group. */
-    public static void sortInstalledVoicesFirst(Context context, List<VoiceCatalogData.VoiceSpec> voices) {
-        if (context == null || voices == null || voices.size() <= 1) {
-            return;
-        }
-        List<VoiceCatalogData.VoiceSpec> installed = new ArrayList<>();
-        List<VoiceCatalogData.VoiceSpec> others = new ArrayList<>();
-        for (VoiceCatalogData.VoiceSpec voice : voices) {
-            if (voice != null) {
-                (VoiceCatalog.isVoiceInstalled(context, voice) ? installed : others).add(voice);
-            }
-        }
-        voices.clear();
-        voices.addAll(installed);
-        voices.addAll(others);
     }
 
     /** Moves languages with an installed voice to the front, keeping the order within each group. */

@@ -41,11 +41,15 @@ public final class ErrorReportHelper {
     static final String SUPPORT_TELEGRAM = "https://t.me/PlanetBlindTech";
 
     private static final String CHANNEL_ID = "fasih_errors";
-    private static final int NOTIFICATION_ID = 7301;
+    private static final int NOTIFICATION_ID = 7400;     // apart from BackgroundJobService (7200-7302)
     /** A Telegram message holds 4096 characters; a little is kept free for safety. */
     private static final int TELEGRAM_LIMIT = 4000;
 
     private static volatile boolean dialogShowing;
+    // The dialog being shown, its screen and its report (main thread only).
+    private static AlertDialog shownDialog;
+    private static java.lang.ref.WeakReference<Activity> shownOn = new java.lang.ref.WeakReference<>(null);
+    private static String shownReport;
 
     private ErrorReportHelper() {
     }
@@ -122,6 +126,34 @@ public final class ErrorReportHelper {
         }
     }
 
+    /**
+     * {@code activity} is gone. When the error dialog was open on it and the screen was not closed by the user (it is
+     * made again, e.g. after turning the phone), this gives the report back, to be shown on the new one; else null.
+     */
+    static String takeReportOf(Activity activity) {
+        if (!dialogShowing || shownOn.get() != activity) {
+            return null;
+        }
+        AlertDialog dialog = shownDialog;
+        String report = activity.isFinishing() ? null : shownReport;
+        forgetDialog();
+        if (dialog != null) {
+            try {
+                dialog.setOnDismissListener(null);          // it would close the new screen
+                dialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        return report;
+    }
+
+    private static void forgetDialog() {
+        dialogShowing = false;
+        shownDialog = null;
+        shownOn = new java.lang.ref.WeakReference<>(null);
+        shownReport = null;
+    }
+
     /** Whether the error dialog can be shown over {@code activity} (one of the app's own screens). */
     static boolean canShowOn(Activity activity) {
         return activity instanceof AppCompatActivity && !activity.isFinishing()
@@ -180,14 +212,19 @@ public final class ErrorReportHelper {
             });
             ok.setOnClickListener(v -> dialog.dismiss());
             dialog.setOnDismissListener(d -> {
-                dialogShowing = false;
+                if (shownDialog == dialog) {
+                    forgetDialog();
+                }
                 finishIfHost(activity);
             });
             dialogShowing = true;
+            shownDialog = dialog;
+            shownOn = new java.lang.ref.WeakReference<>(activity);
+            shownReport = report;
             dialog.show();
         } catch (Throwable t) {
             Log.w(TAG, "Could not show the error dialog", t);
-            dialogShowing = false;
+            forgetDialog();
             finishIfHost(activity);
         }
     }
@@ -207,9 +244,9 @@ public final class ErrorReportHelper {
         }
     }
 
-    /** The message sent to the team: a line for the user, then the whole report. */
+    /** The message sent to the team: the report itself, nothing added. */
     private static String messageBody(Context context, String report) {
-        return context.getString(R.string.error_report_intro) + "\n\n\n" + report;
+        return report;
     }
 
     private static void sendEmail(Activity activity, String report) {

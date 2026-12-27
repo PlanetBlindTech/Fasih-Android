@@ -37,6 +37,8 @@ public final class VoiceDownloadService extends Service {
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(MAX_CONCURRENT);
     private static final ConcurrentHashMap<String, TaskInfo> TASKS = new ConcurrentHashMap<>();
     private static final CopyOnWriteArraySet<Listener> LISTENERS = new CopyOnWriteArraySet<>();
+    /** Downloads that ended while no screen was in front, for the screen that comes back (see {@link #takeOutcome}). */
+    private static final ConcurrentHashMap<String, TaskInfo> UNTOLD = new ConcurrentHashMap<>();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static volatile VoiceDownloadService sInstance = null;
     private static volatile int sForegroundNotifId = 0;
@@ -102,7 +104,8 @@ public final class VoiceDownloadService extends Service {
                         ? (!TextUtils.isEmpty(voiceSpec.nameAr) ? voiceSpec.nameAr : voiceSpec.nameEn)
                         : voiceSpec.nameEn;
             }
-            this.displayName = !TextUtils.isEmpty(loc) ? loc : (!TextUtils.isEmpty(voiceSpec.nameEn) ? voiceSpec.nameEn : voiceSpec.id);
+            String name = !TextUtils.isEmpty(loc) ? loc : (!TextUtils.isEmpty(voiceSpec.nameEn) ? voiceSpec.nameEn : voiceSpec.id);
+            this.displayName = ctx != null ? VoicePackHelper.listName(ctx, name) : name;
             this.isUpdate = isUpdate;
             this.notifId = 10000 + Math.abs(this.key.hashCode() % 50000);
         }
@@ -135,6 +138,18 @@ public final class VoiceDownloadService extends Service {
         return null;
     }
 
+    /** How the voice's last download ended, when no screen has said it yet; asked once. */
+    static TaskInfo takeOutcome(Context ctx, String voiceId) {
+        TaskInfo task = TextUtils.isEmpty(voiceId) ? null : UNTOLD.remove(normalizeKey(voiceId));
+        if (task != null && ctx != null) {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(task.notifId + 100000);           // the same news
+            }
+        }
+        return task;
+    }
+
     public static TaskInfo startOrAttach(Context ctx, VoiceCatalogData.LanguageSpec langSpec, VoiceCatalogData.VoiceSpec voiceSpec, boolean isUpdate) {
         if (ctx == null || langSpec == null || voiceSpec == null) {
             return null;
@@ -148,6 +163,7 @@ public final class VoiceDownloadService extends Service {
             }
             task = new TaskInfo(ctx, langSpec, voiceSpec, isUpdate);
             TASKS.put(key, task);
+            UNTOLD.remove(key);
         }
         Context app = ctx.getApplicationContext();
         Intent i = new Intent(app, VoiceDownloadService.class);
@@ -176,7 +192,12 @@ public final class VoiceDownloadService extends Service {
         Intent i = new Intent(app, VoiceDownloadService.class);
         i.setAction(ACTION_PROMOTE);
         i.putExtra(EXTRA_VOICE_ID, task.voiceId);
-        startForegroundServiceCompat(app, i);
+        try {
+            startForegroundServiceCompat(app, i);
+        } catch (RuntimeException e) {
+            // Android 12 and later refuse it while the app is in the background; the download itself goes on.
+            Log.w(TAG, "The download could not be sent to the background", e);
+        }
         notifyListeners(task);
     }
 
@@ -297,6 +318,14 @@ public final class VoiceDownloadService extends Service {
         super.onDestroy();
     }
 
+    /** Android 15 gives such a service six hours a day; past them it must stop at once, or the app is closed. */
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        sForegroundNotifId = 0;
+        stopForegroundCompat(true);
+        stopSelf();
+    }
+
     private void ensureTaskStarted(final TaskInfo task) {
         if (task == null || !task.submitted.compareAndSet(false, true)) {
             return;
@@ -372,7 +401,10 @@ public final class VoiceDownloadService extends Service {
 
     private void finishTask(Context app, TaskInfo task, boolean ok) {
         if (task.cancelledFlag || task.cancelAtomic.get()) {
-            TASKS.remove(task.key);
+            TASKS.remove(task.key, task);
+            if (TASKS.containsKey(task.key)) {
+                return;                       // cancelled, and already asked for again: what follows belongs to the new task
+            }
             reconcileForegroundAfterRemoval(task.notifId);
             NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
@@ -384,14 +416,19 @@ public final class VoiceDownloadService extends Service {
         if (ok) {
             task.progress = 100;
         }
+        // The screen that shows this download was left (or the phone locked): its end is told when it is back.
+        boolean watched = !LISTENERS.isEmpty();
+        if (!task.backgrounded) {
+            UNTOLD.put(task.key, task);
+        }
         task.finished = true;
-        TASKS.remove(task.key);
+        TASKS.remove(task.key, task);
 
         reconcileForegroundAfterRemoval(task.notifId);
         NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.cancel(task.notifId);
-            if (task.backgrounded) {
+            if (task.backgrounded || !watched) {
                 nm.notify(task.notifId + 100000, buildCompletionNotification(app, task, ok));
             }
         }
@@ -572,11 +609,16 @@ public final class VoiceDownloadService extends Service {
     }
 
     private void startForegroundCompat(int id, Notification notif) {
-        sForegroundNotifId = id;
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(id, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(id, notif);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(id, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(id, notif);
+            }
+            sForegroundNotifId = id;
+        } catch (Throwable t) {
+            // Android 12 and later refuse it while the app is in the background; the download itself goes on.
+            Log.w(TAG, "The download could not be shown as a foreground service", t);
         }
     }
 
@@ -599,8 +641,8 @@ public final class VoiceDownloadService extends Service {
                         sWakeLock.setReferenceCounted(false);
                     }
                 }
-                if (sWakeLock != null && !sWakeLock.isHeld()) {
-                    sWakeLock.acquire(30 * 60 * 1000L);
+                if (sWakeLock != null) {
+                    sWakeLock.acquire(60 * 60 * 1000L);         // each download starts the hour again
                 }
             } catch (Throwable ignored) {
             }

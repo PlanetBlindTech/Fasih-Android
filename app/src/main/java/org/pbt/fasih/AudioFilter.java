@@ -57,7 +57,8 @@ public final class AudioFilter {
         return own;
     }
 
-    public AudioFilter(Context context, int sampleRate) {
+    /** {@code firstVoice}: the voice about to speak; null takes the one that spoke last. */
+    AudioFilter(Context context, int sampleRate, String firstVoice) {
         boolean boostVolume = false;
         int highPass = 0;
         boolean wants48khz = false;
@@ -98,7 +99,7 @@ public final class AudioFilter {
         this.processor = new PcmProcessor(sampleRate, 1, GAIN_NORMAL, highPass);
         this.secProcessor = new PcmProcessor(sampleRate, 1, GAIN_NORMAL, secHighPass);
 
-        String voice = activeVoice;
+        String voice = firstVoice != null && !firstVoice.isEmpty() ? firstVoice : activeVoice;
         if (perVoice) {
             String speaking = voice != null ? voice : VoiceSelectorHelper.resolveVoice(context, null);
             wants48khz = VoiceSettings.getBoolean(context, VoiceSettings.idOf(context, speaking), VoiceSettings.USE_48K);
@@ -120,14 +121,6 @@ public final class AudioFilter {
 
     public int getEffectiveSampleRate(int sampleRate) {
         return use48khz ? OUTPUT_RATE_48K : sampleRate;
-    }
-
-    public boolean is48khz() {
-        return use48khz;
-    }
-
-    public short[] process(short[] samples) {
-        return process(samples, activeVoice);
     }
 
     public short[] process(short[] samples, String voice) {

@@ -36,10 +36,6 @@ final class ZipIndex implements Closeable {
             this.localHeaderOffset = localHeaderOffset;
             this.encrypted = encrypted;
         }
-
-        boolean isDirectory() {
-            return name.endsWith("/");
-        }
     }
 
     private static final int EOCD_SIG = 0x06054b50;

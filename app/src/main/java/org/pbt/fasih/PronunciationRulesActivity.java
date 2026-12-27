@@ -63,12 +63,10 @@ public class PronunciationRulesActivity extends AppCompatActivity {
     /** A punctuation mark's row: its title and the line that says what happens at it. */
     private static final class MarkRow {
         final PronunciationRules.Mark mark;
-        final View card;
         final TextView summary;
 
-        MarkRow(PronunciationRules.Mark mark, View card, TextView summary) {
+        MarkRow(PronunciationRules.Mark mark, TextView summary) {
             this.mark = mark;
-            this.card = card;
             this.summary = summary;
         }
     }
@@ -113,6 +111,12 @@ public class PronunciationRulesActivity extends AppCompatActivity {
             build();
         }
         refresh();
+        // A rules file opened from "Import data": imported as if it had been picked here
+        Intent opened = getIntent();
+        if (savedInstanceState == null && opened != null && Intent.ACTION_VIEW.equals(opened.getAction())
+                && opened.getData() != null) {
+            importFrom(opened.getData());
+        }
     }
 
     @Override
@@ -162,7 +166,7 @@ public class PronunciationRulesActivity extends AppCompatActivity {
             TextView summary = card.findViewById(R.id.rule_summary);
             summary.setVisibility(View.VISIBLE);
             card.setOnClickListener(v -> showMark(mark));
-            markRows.add(new MarkRow(mark, card, summary));
+            markRows.add(new MarkRow(mark, summary));
             container.addView(card);
         }
     }
@@ -422,21 +426,16 @@ public class PronunciationRulesActivity extends AppCompatActivity {
 
     /** Asks for a pause length in milliseconds and stores it when it is a whole number in range. */
     private void askCustomLength(final PronunciationRules.Rule rule, int current, final Runnable after) {
-        final android.widget.EditText input = new android.widget.EditText(this);
+        NamedField field = new NamedField(this, rule.title.get(this) + getString(R.string.voice_label_separator)
+                + getString(R.string.rule_custom_hint, PronunciationRules.CUSTOM_MS_MIN, PronunciationRules.CUSTOM_MS_MAX));
+        final android.widget.EditText input = field.input;
         input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        input.setHint(getString(R.string.rule_custom_hint, PronunciationRules.CUSTOM_MS_MIN, PronunciationRules.CUSTOM_MS_MAX));
-        input.setContentDescription(getString(R.string.rule_custom_hint, PronunciationRules.CUSTOM_MS_MIN, PronunciationRules.CUSTOM_MS_MAX));
         if (current > 0) {
             input.setText(String.valueOf(current));
             input.setSelection(input.getText().length());
         }
-        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        box.setPadding(pad, pad / 2, pad, 0);
-        box.addView(input);
         final androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle(rule.title.get(this))
-                .setView(box)
+                .setView(field.view)
                 .setPositiveButton(R.string.dict_save, null)
                 .setNegativeButton(R.string.dict_cancel, null)
                 .create();
@@ -528,33 +527,40 @@ public class PronunciationRulesActivity extends AppCompatActivity {
         }
     }
 
-    private void importFrom(Uri uri) {
-        String json;
-        try (InputStream in = getContentResolver().openInputStream(uri)) {
-            if (in == null) {
-                throw new java.io.IOException("No stream");
-            }
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] chunk = new byte[8192];
-            int read;
-            while ((read = in.read(chunk)) > 0) {
-                buffer.write(chunk, 0, read);
-                if (buffer.size() > MAX_IMPORT_BYTES) {
-                    throw new java.io.IOException("File too large");
+    /** The file is read on a worker thread: a cloud provider may first download it. */
+    private void importFrom(final Uri uri) {
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            String text = null;
+            try (InputStream in = app.getContentResolver().openInputStream(uri)) {
+                if (in == null) {
+                    throw new java.io.IOException("No stream");
                 }
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int read;
+                while ((read = in.read(chunk)) > 0) {
+                    buffer.write(chunk, 0, read);
+                    if (buffer.size() > MAX_IMPORT_BYTES) {
+                        throw new java.io.IOException("File too large");
+                    }
+                }
+                text = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+            } catch (Exception e) {
+                Log.e(TAG, "Import failed", e);
             }
-            json = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            Log.e(TAG, "Import failed", e);
-            Toast.makeText(this, R.string.rules_import_fail, Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (PronunciationRules.importRules(this, json) < 0) {
-            Toast.makeText(this, R.string.rules_import_fail, Toast.LENGTH_LONG).show();
+            final String json = text;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> importText(json));
+        }, "fasih-rules-import").start();
+    }
+
+    private void importText(String json) {
+        if (json == null || PronunciationRules.importRules(this, json) < 0) {
+            Toast.makeText(getApplicationContext(), R.string.rules_import_fail, Toast.LENGTH_LONG).show();
             return;
         }
         changed();
-        Toast.makeText(this, R.string.rules_import_done, Toast.LENGTH_SHORT).show();
+        Toast.makeText(getApplicationContext(), R.string.rules_import_done, Toast.LENGTH_SHORT).show();
     }
 
     private void confirmReset() {

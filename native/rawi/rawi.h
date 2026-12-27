@@ -27,6 +27,13 @@ uint32_t rawi_class_count(const rawi *m);
  * Returns 0, or a negative value: -1 bad arguments, -2 an id outside the vocabulary, -3 out of memory. */
 int rawi_run(rawi *m, const int64_t *ids, uint32_t n, int32_t *cls, float *conf);
 
+/* The same, given up as soon as rawi_stop() is called: it then returns 1 and cls and conf mean nothing. stops is what
+ * rawi_stops() answered before the caller found that its text was still wanted, so that no stop is missed; negative: it
+ * is not to be stopped. */
+int rawi_run_until(rawi *m, const int64_t *ids, uint32_t n, int32_t *cls, float *conf, int32_t stops);
+int32_t rawi_stops(void);
+void rawi_stop(void);
+
 void rawi_close(rawi *m);
 
 #ifdef __cplusplus

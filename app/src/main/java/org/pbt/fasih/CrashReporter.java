@@ -34,8 +34,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CrashReporter {
 
     private static final String TAG = "CrashReporter";
-    private static final String PREF_PENDING_CRASH = "pending_crash_report_payload";
-    private static final String PREF_LAST_COPIED_HASH = "last_copied_crash_hash";
 
     // Ensures we only copy once per crash cascade
     private static final AtomicBoolean HAS_COPIED_CRASH_ONCE = new AtomicBoolean(false);
@@ -112,7 +110,12 @@ public final class CrashReporter {
             public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
 
             @Override
-            public void onActivityDestroyed(Activity activity) {}
+            public void onActivityDestroyed(Activity activity) {
+                String report = ErrorReportHelper.takeReportOf(activity);
+                if (report != null && dialogReport == null) {
+                    dialogReport = report;                   // shown again on the screen that takes its place
+                }
+            }
         });
     }
 
@@ -138,15 +141,43 @@ public final class CrashReporter {
      * Each new error is reported once.
      */
     public static void captureError(Context context, String source, Throwable throwable) {
-        if (context == null || throwable == null) return;
+        if (context == null || throwable == null || justReported(source, throwable)) return;
         String report = formatErrorReport(context, "CAUGHT_ERROR: " + source, Thread.currentThread().getName(), throwable);
         Log.e(TAG, report, throwable);
         report(context, report);
     }
 
+    private static final long AGAIN_MS = 60_000;
+    private static final java.util.Map<String, Long> JUST_REPORTED = new java.util.HashMap<>();
+
+    /**
+     * True when this very error was reported within the last minute. One that every sentence meets would otherwise
+     * have its report written out each time, on the thread that speaks.
+     */
+    private static boolean justReported(String source, Object what) {
+        String key = source + "|" + what;
+        if (what instanceof Throwable) {
+            StackTraceElement[] at = ((Throwable) what).getStackTrace();
+            key += at.length > 0 ? "|" + at[0] : "";
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        synchronized (JUST_REPORTED) {
+            Long last = JUST_REPORTED.get(key);
+            if (last != null && now - last < AGAIN_MS) {
+                Log.w(TAG, "Again: " + source + ": " + what);
+                return true;
+            }
+            if (JUST_REPORTED.size() > 50) {
+                JUST_REPORTED.clear();
+            }
+            JUST_REPORTED.put(key, now);
+            return false;
+        }
+    }
+
     /** Reports an error that is not an exception (a failed start, an engine with no voices). */
     public static void reportProblem(Context context, String source, String details) {
-        if (context == null) return;
+        if (context == null || justReported(source, details)) return;
         String report = formatErrorReport(context, "PROBLEM: " + source, Thread.currentThread().getName(),
                 new IllegalStateException(details));
         Log.e(TAG, report);
@@ -212,10 +243,22 @@ public final class CrashReporter {
     private static void report(Context context, String report, boolean always) {
         final Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(app);
-        if (!always && CrashReporterHelper.isReported(app, prefs, CrashReporterHelper.reportKey(report))) {
-            return;
+        if (!always) {
+            int key = CrashReporterHelper.reportKey(report);
+            // An error that every sentence meets is saved and announced once, not each time on the speech thread.
+            if (CrashReporterHelper.isReported(app, prefs, key) || CrashReporterHelper.isPending(prefs, key)) {
+                return;
+            }
         }
-        savePendingCrashReport(app, report);
+        try {
+            CrashReporterHelper.savePendingSoon(app, prefs, report);
+        } catch (Throwable ignored) {
+        }
+        announce(app, report);
+    }
+
+    /** Shows the saved {@code report} over the screen in front, else as a notification. */
+    static void announce(final Context app, final String report) {
         new Handler(Looper.getMainLooper()).post(() -> {
             java.lang.ref.WeakReference<Activity> ref = resumedActivity;
             Activity front = ref != null ? ref.get() : null;
@@ -267,7 +310,7 @@ public final class CrashReporter {
         String timestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(new Date());
 
         sb.append("========================================\n");
-        sb.append("🔴 Fasih - ERROR REPORT\n");
+        sb.append("Fasih - ERROR REPORT\n");
         sb.append("========================================\n");
         sb.append("Type: ").append(errorType).append("\n");
         sb.append("Time: ").append(timestamp).append("\n");
@@ -300,7 +343,8 @@ public final class CrashReporter {
         }
         try {
             return "Voice: " + VoiceSelectorHelper.getDefaultPrimaryVoice(context)
-                    + " | Secondary: " + VoiceSelectorHelper.resolveSecondaryVoice(context) + "\n";
+                    + " | Secondary: " + VoiceSelectorHelper.resolveSecondaryVoice(context)
+                    + (ScriptVoices.inUse(context).isEmpty() ? "" : " | Other letters: " + ScriptVoices.inUse(context)) + "\n";
         } catch (Throwable t) {
             return "";
         }

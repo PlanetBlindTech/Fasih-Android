@@ -312,6 +312,12 @@ final class VoiceSettings {
                 Math.min(4.0, Math.max(0.0, volume))};
     }
 
+    /** The speed {@code voice} speaks at: its own while every voice has its settings, else {@code general}. */
+    static double rateOf(Context context, String voice, double general) {
+        return isEnabled(context) && ConvertSettings.active() == null
+                ? speechParameters(voice, BilingualHelper.lastRequestRate, 1.0, 1.0)[0] : general;
+    }
+
     /** The quality settings a voice folder should have while the option is on. */
     static FasihQualityHelper.QualityState qualityState(Context context, String folderName, boolean arabic) {
         String id = folderName.toLowerCase(Locale.ROOT);

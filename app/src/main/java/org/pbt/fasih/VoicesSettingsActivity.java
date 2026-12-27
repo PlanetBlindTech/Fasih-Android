@@ -10,6 +10,8 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.appbar.MaterialToolbar;
 
@@ -46,48 +48,96 @@ public class VoicesSettingsActivity extends AppCompatActivity {
             finish();
             return;
         }
+        AssetExtractor.whenReady(this, this::fillList);
         fillList();
     }
 
+    /** The voices shown now: the rows are made again only when they change, so a screen reader keeps its place. */
+    private String shown;
+
     private void fillList() {
-        ViewGroup container = findViewById(R.id.voices_container);
+        RecyclerView container = findViewById(R.id.voices_container);
         View empty = findViewById(R.id.tv_voices_empty);
         if (container == null) {
             return;
         }
-        container.removeAllViews();
         List<VoiceCatalog.InstalledVoice> voices = VoiceCatalog.getInstalledAllVoices(this);
+        StringBuilder now = new StringBuilder();
+        for (VoiceCatalog.InstalledVoice voice : voices) {
+            now.append(voice.langDirName).append('/').append(voice.folderId).append('|').append(voice.engineName).append('|')
+                    .append(voice.displayName).append('|').append(voice.systemName).append('\n');
+        }
+        if (now.toString().equals(shown)) {
+            return;
+        }
+        shown = now.toString();
         if (empty != null) {
             empty.setVisibility(voices.isEmpty() ? View.VISIBLE : View.GONE);
         }
-        LayoutInflater inflater = LayoutInflater.from(this);
-        for (final VoiceCatalog.InstalledVoice voice : voices) {
-            View row = inflater.inflate(R.layout.item_voice_settings, container, false);
-            final String name = nameOf(voice);
-            String details = detailsOf(this, voice);
-            TextView title = row.findViewById(R.id.tv_voice_name);
-            TextView subtitle = row.findViewById(R.id.tv_voice_details);
-            title.setText(name);
-            subtitle.setText(details);
-            row.setContentDescription(TextUtils.isEmpty(details) ? name : name + separator(this) + details);
-            row.setOnClickListener(v -> {
-                Intent intent = new Intent(this, VoiceOwnSettingsActivity.class);
-                intent.putExtra(VoiceSettings.EXTRA_VOICE, voice.folderId.toLowerCase(Locale.ROOT));
-                intent.putExtra(EXTRA_VOICE_TITLE, name);
-                intent.putExtra(EXTRA_VOICE_ARABIC, voice.isArabic);
-                intent.putExtra(EXTRA_VOICE_LANGUAGE, voice.langDirName);
-                intent.putExtra(EXTRA_VOICE_ENGINE, voice.engineName);
-                intent.putExtra(EXTRA_VOICE_FOLDER, voice.folderId);
-                startActivity(intent);
-            });
-            container.addView(row);
+        if (container.getAdapter() == null) {
+            container.setLayoutManager(new LinearLayoutManager(this));
         }
+        container.setAdapter(new VoiceAdapter(voices));
+    }
+
+    /** A row of one voice. */
+    private static final class Row extends RecyclerView.ViewHolder {
+        final TextView title;
+        final TextView subtitle;
+
+        Row(View view) {
+            super(view);
+            title = view.findViewById(R.id.tv_voice_name);
+            subtitle = view.findViewById(R.id.tv_voice_details);
+        }
+    }
+
+    /** The rows are made as they come on the screen: with every package there are over a hundred voices. */
+    private final class VoiceAdapter extends RecyclerView.Adapter<Row> {
+        private final List<VoiceCatalog.InstalledVoice> voices;
+
+        VoiceAdapter(List<VoiceCatalog.InstalledVoice> voices) {
+            this.voices = voices;
+        }
+
+        @Override
+        public Row onCreateViewHolder(ViewGroup parent, int viewType) {
+            return new Row(LayoutInflater.from(parent.getContext()).inflate(R.layout.item_voice_settings, parent, false));
+        }
+
+        @Override
+        public int getItemCount() {
+            return voices.size();
+        }
+
+        @Override
+        public void onBindViewHolder(Row row, int position) {
+            final VoiceCatalog.InstalledVoice voice = voices.get(position);
+            final String name = nameOf(voice);
+            String details = detailsOf(VoicesSettingsActivity.this, voice);
+            row.title.setText(name);
+            row.subtitle.setText(details);
+            row.itemView.setContentDescription(TextUtils.isEmpty(details) ? name
+                    : name + separator(VoicesSettingsActivity.this) + details);
+            row.itemView.setOnClickListener(v -> open(voice, name));
+        }
+    }
+
+    private void open(VoiceCatalog.InstalledVoice voice, String name) {
+        Intent intent = new Intent(this, VoiceOwnSettingsActivity.class);
+        intent.putExtra(VoiceSettings.EXTRA_VOICE, voice.folderId.toLowerCase(Locale.ROOT));
+        intent.putExtra(EXTRA_VOICE_TITLE, name);
+        intent.putExtra(EXTRA_VOICE_ARABIC, voice.isArabic);
+        intent.putExtra(EXTRA_VOICE_LANGUAGE, voice.langDirName);
+        intent.putExtra(EXTRA_VOICE_ENGINE, voice.engineName);
+        intent.putExtra(EXTRA_VOICE_FOLDER, voice.folderId);
+        startActivity(intent);
     }
 
     /** The voice's name without its language or quality. */
     static String nameOf(VoiceCatalog.InstalledVoice voice) {
         String name = voice.isArabic ? voice.displayName : voice.systemName;
-        name = name.replaceAll("(?i)\\s*\\((?:compact|premium)\\)$", "");
+        name = VoicePackHelper.baseName(name);
         if (!voice.isArabic) {
             int open = name.lastIndexOf(" (");
             if (open > 0 && name.endsWith(")")) {
@@ -118,6 +168,10 @@ public class VoicesSettingsActivity extends AppCompatActivity {
         File folder = dataDir == null ? null : new File(new File(dataDir, "voices/" + voice.langDirName), voice.folderId);
         if (folder != null && UnitsPackageHelper.isUnitVoiceDir(folder)) {
             return "Premium";
+        }
+        NeuralVoices.Spec neural = NeuralVoices.find(voice.engineName);
+        if (neural != null) {
+            return NeuralVoices.qualityWord(context, neural);
         }
         String lower = voice.systemName.toLowerCase(Locale.ROOT);
         if (lower.endsWith("(premium)")) {

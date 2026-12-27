@@ -20,8 +20,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -34,10 +32,10 @@ public class MainActivity extends AppCompatActivity {
     private TextToSpeech tts;
     private boolean ttsInitialized = false;
     private boolean isSpeakingState = false;
-    private final ExecutorService executorService = Executors.newSingleThreadExecutor();
 
-    private String lastInputText = null;
-    private String cachedProcessedText = null;
+    /** Characters of one speech request; a longer text is cut at the end of a line or a sentence. */
+    private static final int REQUEST_CHARS = 500;
+
     private String lastTargetUtteranceId = null;
 
     @Override
@@ -63,7 +61,6 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable ignored) {}
 
         initTTS();
-        VoiceSelectorHelper.setup(this, findViewById(R.id.btn_primary_voice), tts);
         PlayButtonHelper.setup(btnPlay, textInput);
 
         if (btnPlay != null) {
@@ -75,12 +72,20 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
         }
+        LongTextState.restore(this, textInput, "main", savedInstanceState);
         UpdateHelper.onMainActivityCreate(this);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        LongTextState.save(this, textInput, "main", outState);
+        super.onSaveInstanceState(outState);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        AssetExtractor.whenReady(this, () -> VoiceSelectorHelper.updateSecondaryVisibility(this));
         VoiceSelectorHelper.updateSecondaryVisibility(this);
         PlayButtonHelper.syncState(btnPlay, textInput, isSpeakingState);
         UpdateHelper.onMainActivityResume(this);
@@ -109,7 +114,10 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
         int id = item.getItemId();
-        if (id == R.id.action_manage_voices) {
+        if (id == R.id.action_import_data) {
+            startActivity(new Intent(this, DataImportActivity.class));
+            return true;
+        } else if (id == R.id.action_manage_voices) {
             startActivity(new Intent(this, VoiceLanguagesActivity.class));
             return true;
         } else if (id == R.id.action_settings) {
@@ -135,7 +143,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void initTTS() {
+        if (tts != null) {
+            tts.shutdown();
+        }
         tts = new TextToSpeech(this, status -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
             if (status == TextToSpeech.SUCCESS) {
                 int result = tts.setLanguage(new Locale("ara"));
                 if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -146,8 +160,6 @@ public class MainActivity extends AppCompatActivity {
                 }
                 if (result >= TextToSpeech.LANG_AVAILABLE) {
                     ttsInitialized = true;
-                    VoiceSelectorHelper.updateVoice(tts, this);
-                    VoiceSelectorHelper.onTtsReady(this, tts);
                 } else {
                     Log.e(TAG, "Language not supported by TTS engine");
                     CrashReporter.reportProblem(MainActivity.this, "MainActivity.initTTS", "setLanguage(ara/ar/ar-EG) failed with code: " + result);
@@ -205,60 +217,39 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private List<String> chunkTextForTTS(String text) {
-        List<String> chunks = new ArrayList<>();
-        if (text == null || text.trim().isEmpty()) {
-            return chunks;
-        }
-
-        String[] sentences = text.split("(?<=[.،؛؟!?\\n])\\s*");
-        StringBuilder currentChunk = new StringBuilder();
-
-        for (String sentence : sentences) {
-            if (sentence.trim().isEmpty()) continue;
-
-            if (sentence.length() > 500) {
-                String[] words = sentence.split("\\s+");
-                for (String word : words) {
-                    if (currentChunk.length() + word.length() + 1 > 500) {
-                        if (currentChunk.length() > 0) {
-                            chunks.add(currentChunk.toString().trim());
-                            currentChunk.setLength(0);
-                        }
-                    }
-                    if (currentChunk.length() > 0) currentChunk.append(" ");
-                    currentChunk.append(word);
-                }
-            } else {
-                if (currentChunk.length() + sentence.length() + 1 > 500) {
-                    if (currentChunk.length() > 0) {
-                        chunks.add(currentChunk.toString().trim());
-                        currentChunk.setLength(0);
-                    }
-                }
-                if (currentChunk.length() > 0) currentChunk.append(" ");
-                currentChunk.append(sentence);
+    /** {@code text} in requests of at most REQUEST_CHARS; the marks and lines inside each stay as they were typed. */
+    static List<String> requests(String text) {
+        List<String> out = new ArrayList<>();
+        String rest = text.trim();
+        while (rest.length() > REQUEST_CHARS) {
+            int cut = rest.lastIndexOf('\n', REQUEST_CHARS);
+            if (cut < REQUEST_CHARS / 3) {
+                cut = AudioConverter.lastBreak(rest, REQUEST_CHARS, ".!?\u061F\u06D4\u2026;\u061B");
             }
+            if (cut < 0) {
+                cut = AudioConverter.lastBreak(rest, REQUEST_CHARS, ",\u060C:");
+            }
+            if (cut < 0) {
+                cut = rest.lastIndexOf(' ', REQUEST_CHARS);
+            }
+            if (cut <= 0) {
+                cut = Character.isHighSurrogate(rest.charAt(REQUEST_CHARS - 1)) ? REQUEST_CHARS - 1 : REQUEST_CHARS;
+            }
+            out.add(rest.substring(0, cut).trim());
+            rest = rest.substring(cut).trim();
         }
-
-        if (currentChunk.length() > 0) {
-            chunks.add(currentChunk.toString().trim());
+        if (!rest.isEmpty()) {
+            out.add(rest);
         }
-
-        if (chunks.isEmpty() && !text.trim().isEmpty()) {
-            chunks.add(text.trim());
-        }
-
-        return chunks;
+        return out;
     }
 
     private void speakTextChunks(String textToSpeak) {
         if (tts == null) return;
         tts.setSpeechRate(1.0f);
         tts.setPitch(1.0f);
-        VoiceSelectorHelper.updateVoice(tts, this);
 
-        List<String> chunks = chunkTextForTTS(textToSpeak);
+        List<String> chunks = requests(textToSpeak);
         if (chunks.isEmpty()) {
             setPlayingState(false);
             return;
@@ -298,24 +289,7 @@ public class MainActivity extends AppCompatActivity {
 
         setPlayingState(true);
 
-        if (text.equals(lastInputText) && cachedProcessedText != null) {
-            speakTextChunks(cachedProcessedText);
-            return;
-        }
-
-        executorService.execute(() -> {
-            final String textToSpeak = text;
-            cachedProcessedText = textToSpeak;
-            lastInputText = text;
-
-            runOnUiThread(() -> {
-                if (!ttsInitialized) {
-                    setPlayingState(false);
-                    return;
-                }
-                speakTextChunks(textToSpeak);
-            });
-        });
+        speakTextChunks(text);
     }
 
     private void stopText() {
@@ -328,7 +302,6 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        executorService.shutdown();
         if (tts != null) {
             tts.stop();
             tts.shutdown();

@@ -1,9 +1,3 @@
-buildscript {
-    dependencies {
-        classpath files('libs/xz-1.10.jar')
-    }
-}
-
 plugins {
     id 'com.android.application'
 }
@@ -27,9 +21,8 @@ android {
         applicationId 'org.pbt.fasih'
         minSdk rootProject.ext.fasihMinSdk
         targetSdk rootProject.ext.fasihTargetSdk
-        versionCode 47
-        versionName '1.1'
-        multiDexEnabled true
+        versionCode 94
+        versionName '1.2'
         ndk {
             abiFilters 'armeabi-v7a', 'arm64-v8a'
         }
@@ -98,7 +91,7 @@ android {
     androidResources {
         // Already compressed: stored as they are, so reading them does not inflate twice, and the voice samples
         // (mp3) can be played straight from the APK.
-        noCompress += ['xz', 'mp3']
+        noCompress += ['fz', 'mp3']
         // Only the app's own interface languages: the libraries' translations into other languages are never
         // shown and only made resources.arsc (stored uncompressed) larger.
         localeFilters += ['en', 'ar', 'be', 'cs', 'eo', 'es', 'fr', 'hr', 'ka', 'ky', 'lb', 'mk', 'ne', 'pl',
@@ -113,30 +106,19 @@ android {
 
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
+    // The versions the libraries below are resolved with.
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.documentfile:documentfile:1.0.1'
-
-    def lifecycle_version = '2.5.1'
-    implementation "androidx.lifecycle:lifecycle-livedata:$lifecycle_version"
-    implementation "androidx.lifecycle:lifecycle-service:$lifecycle_version"
-    implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:$lifecycle_version"
 
     implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.1.0'
     implementation 'androidx.preference:preference:1.2.0'
     implementation 'androidx.recyclerview:recyclerview:1.2.1'
-    implementation 'androidx.work:work-runtime:2.8.1'
-    implementation 'androidx.multidex:multidex:2.0.1'
 
     implementation 'com.google.android.material:material:1.12.0'
-    implementation 'com.google.guava:guava:31.1-android'
-    implementation 'com.squareup.moshi:moshi:1.14.0'
-
-    implementation 'com.google.android.exoplayer:exoplayer-core:2.18.7'
-    implementation 'com.google.android.exoplayer:exoplayer-ui:2.18.7'
 
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.3'
 
-    // Reads the data files that the build stores xz-compressed (see xzAssets below).
+    // Unpacks the data files that the build packs (see packedAssets below).
     implementation files('libs/xz-1.10.jar')
 
     // Cadence Pulse 7.2 by GFF: its Java interface; the native library (libcadence_pulse.so) is in jniLibs.
@@ -153,44 +135,24 @@ tasks.register('copyRuntimeJars', Copy) {
     into layout.buildDirectory.dir('deps')
 }
 
-// The largest bundled data files are stored xz-compressed in the APK; AssetExtractor writes them
-// out under their own name on first start. Only files that gain more than 20 KB over the APK's
-// own compression are listed. The dictionary is capped at 8 MiB so decoding needs little memory.
-// The output is the same on every build.
-def xzAssets = [
+// The largest bundled data files are packed (AssetPacker in buildSrc, which also checks that each comes out as it was);
+// AssetExtractor writes them out under their own name on first start, on several threads.
+def packedAssets = [
         'data/languages/English/cmulex.fst',
         'data/languages/English/cmulex.lts',
         'data/voices/Arabic/Zayd/24000/voice.data',
         'data/voices/English/BDL/24000/voice.data',
 ]
 
-def xzCompress = { File src, File dest ->
-    def options = new org.tukaani.xz.LZMA2Options(9)
-    int dict = 1 << 16
-    while (dict < src.length() && dict < (8 << 20)) {
-        dict <<= 1
-    }
-    options.setDictSize(dict)
-    options.setNiceLen(org.tukaani.xz.LZMA2Options.NICE_LEN_MAX)
-    options.setDepthLimit(512)
-    dest.withOutputStream { out ->
-        def xz = new org.tukaani.xz.XZOutputStream(new BufferedOutputStream(out, 1 << 16), options,
-                org.tukaani.xz.XZ.CHECK_CRC64)
-        src.withInputStream { xz << it }
-        xz.close()
-    }
-}
-
 tasks.matching { it.name ==~ /merge\w+Assets/ && it.hasProperty('outputDir') }.configureEach { task ->
     task.doLast {
         File out = task.outputDir.get().asFile
-        xzAssets.each { rel ->
+        packedAssets.each { rel ->
             File src = new File(out, rel)
             if (src.isFile()) {
-                File dest = new File(out, rel + '.xz')
-                xzCompress(src, dest)
+                org.pbt.fasih.AssetPacker.pack(src, new File(out, rel + '.fz'))
                 if (!src.delete()) {
-                    throw new GradleException("Cannot remove ${src} after compressing it")
+                    throw new GradleException("Cannot remove ${src} after packing it")
                 }
             }
         }
@@ -212,7 +174,7 @@ def buildToolsDir = {
 
 tasks.matching { it.name ==~ /package\w+Release/ && it.hasProperty('outputDirectory') }.configureEach { task ->
     task.doLast {
-        if (!keystoreProps['storeFile']) {
+        if (!keystoreProps['storeFile'] || project.hasProperty('fast')) {     // -Pfast: a trial build, without the 3 minutes of Zopfli
             return
         }
         File tools = buildToolsDir()

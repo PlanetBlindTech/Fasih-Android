@@ -28,22 +28,21 @@ import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Convert text to audio (Fasih 2.2): pasted text, or an imported book or document, read by Fasih and made into a
+ * Convert text to audio: pasted text, or an imported book or document, read by Fasih and made into a
  * WAV, M4A or (Android 10 and later) Opus file. The conversion runs in {@link BackgroundJobService}; when it is
  * done, "Conversion complete" ({@link ConvertResultActivity}) plays, saves or shares the file, which is kept until
  * the next conversion or until this page is left. "Convert with independent settings" reads with the voices and settings chosen here, without changing
  * the app's own.
  */
 public class ConvertAudioActivity extends AppCompatActivity implements BackgroundJobService.Listener {
+    /** Convert pages that exist now (main thread only): an old one can still be closing when a new one opens. */
+    private static int livePages;
     private static final int BOX_LIMIT = 20000;
     /** The format last chosen (MP3 until one is chosen). */
     private static final String PREF_FORMAT = "convert_audio_format";
@@ -75,6 +74,7 @@ public class ConvertAudioActivity extends AppCompatActivity implements Backgroun
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        livePages++;
         setContentView(R.layout.activity_convert_audio);
         MaterialToolbar toolbar = findViewById(R.id.settings_toolbar);
         if (toolbar != null) {
@@ -135,6 +135,13 @@ public class ConvertAudioActivity extends AppCompatActivity implements Backgroun
         bindSettings();
         // The keyboard must not hide the options: the page scrolls above it.
         KeyboardInsetsHelper.keepAboveKeyboard(findViewById(R.id.convert_root));
+        LongTextState.restore(this, input, "convert", savedInstanceState);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        LongTextState.save(this, input, "convert", outState);
+        super.onSaveInstanceState(outState);
     }
 
     @Override
@@ -173,8 +180,14 @@ public class ConvertAudioActivity extends AppCompatActivity implements Backgroun
     protected void onDestroy() {
         dismissProgress();
         worker.shutdownNow();
-        if (isFinishing() && BackgroundJobService.running(BackgroundJobService.KIND_CONVERT) == null) {
-            // Leaving the page drops the converted file (it was played, saved or shared by now).
+        livePages--;
+        if (isFinishing() && livePages <= 0 && !ConvertResultActivity.isOpen()
+                && BackgroundJobService.running(BackgroundJobService.KIND_CONVERT) == null
+                && !PreferenceManager.getDefaultSharedPreferences(this)
+                .getBoolean(ConvertResultActivity.PREF_UNSEEN, false)) {
+            // Leaving the page drops the converted file (it was played, saved or shared by now). Android may call this
+            // seconds after the page was left: a file converted meanwhile and not shown yet, or one that a newer page
+            // or the result page is showing, is kept.
             clearResult();
         }
         super.onDestroy();
@@ -194,7 +207,7 @@ public class ConvertAudioActivity extends AppCompatActivity implements Backgroun
                 });
     }
 
-    /** Fasih 2.22: the silence between sentences and between paragraphs (kept for the next conversion). */
+    /** The silence between sentences and between paragraphs (kept for the next conversion). */
     private void bindPauses() {
         final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
         final String[] labels = new String[AudioConverter.PAUSE_CHOICES.length];
@@ -240,6 +253,7 @@ public class ConvertAudioActivity extends AppCompatActivity implements Backgroun
             prefs.edit().putBoolean(ConvertSettings.PREF_ON, checked).apply();
             panel.setVisibility(checked ? View.VISIBLE : View.GONE);
         });
+        AssetExtractor.whenReady(this, () -> VoiceSelectorHelper.bindConvertPickers(this, settings));
         VoiceSelectorHelper.bindConvertPickers(this, settings);
         bindSlider(R.id.seek_cv_speed, settings.rate, v -> settings.rate = v);
         CompoundButton boost = findViewById(R.id.switch_cv_rate_boost);
@@ -496,5 +510,6 @@ public class ConvertAudioActivity extends AppCompatActivity implements Backgroun
         PreferenceManager.getDefaultSharedPreferences(this).edit()
                 .remove(ConvertResultActivity.PREF_RESULT).remove(ConvertResultActivity.PREF_UNSEEN).apply();
         AudioConverter.deleteAll(AudioConverter.folder(getApplicationContext()));
+        AudioConverter.deleteAll(new File(getCacheDir(), "converted"));     // where versions before 1.2 kept it
     }
 }

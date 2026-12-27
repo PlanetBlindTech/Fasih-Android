@@ -1,16 +1,16 @@
 package org.pbt.fasih;
 
-import androidx.multidex.MultiDexApplication;
-import android.content.Context;
+import android.app.Application;
 import android.util.Log;
+
+import androidx.appcompat.app.AppCompatDelegate;
+
 import com.google.android.material.color.DynamicColors;
 
-public final class MyApplication extends MultiDexApplication {
-    private static final String TAG = "ArabicTTS.App";
+import java.io.File;
 
-    public static void copyToClipboard(Context context, String label, String text) {
-        CrashReporter.copyToClipboardDirect(context, label, text, false);
-    }
+public final class MyApplication extends Application {
+    private static final String TAG = "ArabicTTS.App";
 
     @Override
     public void onCreate() {
@@ -21,22 +21,24 @@ public final class MyApplication extends MultiDexApplication {
         step("crash reporter", () -> CrashReporter.initialize(this));
         step("cache", () -> FasihCache.setApp(this));
         step("text rules", () -> AddonText.init(this));
-        step("repository", () -> Repository.initialize(this));
         step("diagnostics", () -> FasihDiagnostics.recordPreviousNativeExit(this));
         step("colors", () -> DynamicColors.applyToActivitiesIfAvailable(this));
-        step("night mode", () -> androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
-                androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES));
+        step("navigation bar", () -> KeyboardInsetsHelper.install(this));
+        step("night mode", () -> AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES));
 
-        // Run heavy asset extraction, repository initialization, and dictionary loading
-        // in a dedicated background thread so process creation on the main UI thread
-        // is instantaneous (<10ms), preventing any freeze in Android Settings or TalkBack.
+        final long startedNanos = System.nanoTime();
+        final long startedMillis = System.currentTimeMillis();
+        // In the background, so that the process starts at once for Android's settings and TalkBack.
         new Thread(() -> {
             try {
+                step("unfinished installations", () -> AssetExtractor.removeLeftovers(this, startedNanos, startedMillis));
+                step("unfinished downloads", () -> LeftoverFiles.sweep(this, startedMillis));
                 AssetExtractor.copyAssets(this);
-                Repository.preload(this);
+                removeOldFiles();
                 DictionaryManager.loadDefault(this);
                 DictionaryManager.initEmojiAsync(this);
                 step("text rules (tables)", () -> AddonText.preload(this));
+                step("added voices", () -> AddedVoices.settle(this));
                 if (BuildConfig.DEBUG) {
                     Log.d(TAG, "Background preloading completed successfully");
                 }
@@ -44,6 +46,26 @@ public final class MyApplication extends MultiDexApplication {
                 Log.e(TAG, "Background initialization error", t);
             }
         }, "MyApplication-BgInit").start();
+    }
+
+    /** The voice list, certificates and job database that versions before this one kept; nothing reads them now. */
+    private void removeOldFiles() {
+        AssetExtractor.removeUnusedBdlFiles(this);
+        deleteAll(new File(getFilesDir().getParentFile(), "app_packages"));
+        for (String name : new String[]{"androidx.work.workdb", "androidx.work.workdb-shm", "androidx.work.workdb-wal"}) {
+            new File(getNoBackupFilesDir(), name).delete();
+            getDatabasePath(name).delete();
+        }
+    }
+
+    private static void deleteAll(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteAll(child);
+            }
+        }
+        file.delete();
     }
 
     private void step(String what, Runnable action) {

@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -39,7 +40,6 @@ public final class DictionaryManager {
         final String original;
         final String replacement;
         final Pattern pattern;
-        final String quotedReplacement;
         final char filterChar;
         /**
          * Pieces of the key that every match contains, in the form {@link #canonicalBare} gives a
@@ -52,7 +52,6 @@ public final class DictionaryManager {
             this.original = orig;
             this.replacement = repl;
             this.pattern = pattern;
-            this.quotedReplacement = java.util.regex.Matcher.quoteReplacement(repl);
 
             char found = 0;
             String clean = orig.replaceAll("[\\u064B-\\u065F\\u0670\\u0640]", "").trim();
@@ -149,20 +148,8 @@ public final class DictionaryManager {
     /** The default entries left out at the last load (stopped, or replaced by the user). */
     private static volatile java.util.Set<String> loadedSkip = new java.util.HashSet<>();
 
-    private static final String AR_LETTER = "[\\u0621-\\u064A\\u0670\\u0671]";
-    private static final String TASHKEEL_PATTERN = "[\\u064B-\\u065F\\u0670\\u0640]*";
-    private static final String AR_ANY_PRECEDING = "[\\u0621-\\u064A\\u0670\\u0671\\u064B-\\u065F\\u0640]";
-
     private static volatile boolean isDefaultLoaded = false;
     private static final Object defaultLock = new Object();
-
-    /**
-     * Builds the diacritic-tolerant pattern used for dictionary rules. The Fasih version keeps
-     * the original behaviour and adds the matching rules described in FasihPrepHelper.
-     */
-    public static Pattern buildFlexibleRegex(String orig) {
-        return FasihPrepHelper.buildFlexibleRegexFasih(orig);
-    }
 
     /** Reads a whole stream as UTF-8 (decoded at the end, so no character is split between reads). */
     static String readUtf8(InputStream in) throws java.io.IOException {
@@ -229,7 +216,7 @@ public final class DictionaryManager {
                             // Fasih adapts some entries to its voices (or drops them: null).
                             String adapted = FasihPrepHelper.adaptDefaultDictEntry(cp, tts);
                             if (adapted == null) break;
-                            // 2.2: a Latin word given in Arabic letters (la = لا, boy, earth, manchester) is left to
+                            // A Latin word given in Arabic letters (la = لا, boy, earth, manchester) is left to
                             // the English or French voice; in Arabic letters it broke French "la" and English text
                             if (cp.length() > 1 && LATIN_WORD.matcher(cp).matches()
                                     && ARABIC_LETTER.matcher(adapted).find()) break;
@@ -356,33 +343,12 @@ public final class DictionaryManager {
         return NumberRoutingHelper.applyDefaultRulesProtected(text, defaultCompiledRules, isDefaultLoaded);
     }
 
-    public static String applyDefaultRules(String text) {
-        if (text == null || text.isEmpty() || !isDefaultLoaded || defaultCompiledRules.isEmpty()) {
-            return text;
-        }
-        String result = text;
-        for (CompiledRule rule : defaultCompiledRules) {
-            if (rule.pattern != null) {
-                if (rule.filterChar != 0 && result.indexOf(rule.filterChar) == -1) {
-                    continue;
-                }
-                try {
-                    result = rule.pattern.matcher(result).replaceAll(rule.quotedReplacement);
-                } catch (Exception ignored) {}
-            }
-        }
-        return result;
-    }
-
     public static Map<String, String> getCharNames() { return charNames; }
     public static Map<String, String> getDiacriticNames() { return diacriticNames; }
     public static Map<String, String> getSymbols() { return symbols; }
     public static Map<String, String> getCurrencies() { return currencies; }
-    public static Map<String, String> getAbbreviations() { return abbreviations; }
-    public static Map<String, String> getPhraseRules() { return phraseRules; }
-    public static boolean isDefaultLoaded() { return isDefaultLoaded; }
 
-    // 2. EMOJI DICTIONARY SUBSYSTEM (TRIE)
+    // The names of emojis
     // Shared with EmojiPipelineHelper, which does the variation-selector aware matching.
     static class TrieNode {
         Map<Character, TrieNode> children;
@@ -474,9 +440,7 @@ public final class DictionaryManager {
         return EmojiPipelineHelper.getEmojiOrSymbolName(text);
     }
 
-    public static boolean isEmojiLoaded() { return isEmojiLoaded; }
-
-    // 3. USER CUSTOM DICTIONARY SUBSYSTEM
+    // The user's own dictionary
     public static class UserEntry {
         private final String original;
         private final String replacement;
@@ -529,6 +493,8 @@ public final class DictionaryManager {
         private final File file;
         private final List<UserEntry> entries = new ArrayList<>();
         private long lastLoadedModifiedTime = 0;
+        /** The file could not be read: it is kept beside the new one instead of being replaced. */
+        private boolean damaged;
 
         public UserDict(Context context) {
             File dir = new File(context.getFilesDir(), USER_DIC_DIR);
@@ -554,6 +520,7 @@ public final class DictionaryManager {
 
         public synchronized void load() {
             entries.clear();
+            damaged = false;
             if (file == null || !file.exists()) {
                 lastLoadedModifiedTime = 0;
                 return;
@@ -572,13 +539,15 @@ public final class DictionaryManager {
                     }
                 }
             } catch (Exception e) {
+                damaged = true;
                 Log.e(TAG, "Failed to load user dictionary", e);
             } finally {
                 rebuildCompiledRules();
             }
         }
 
-        private synchronized void save() {
+        /** False when the file could not be written: it is then as it was. */
+        private synchronized boolean save() {
             try {
                 JSONArray arr = new JSONArray();
                 for (UserEntry entry : entries) {
@@ -599,6 +568,10 @@ public final class DictionaryManager {
                     fos.write(arr.toString(2).getBytes(StandardCharsets.UTF_8));
                     fos.getFD().sync();
                 }
+                if (damaged) {
+                    file.renameTo(new File(file.getPath() + ".damaged"));
+                    damaged = false;
+                }
                 if (!tmp.renameTo(file)) {
                     file.delete();
                     if (!tmp.renameTo(file)) {
@@ -606,8 +579,10 @@ public final class DictionaryManager {
                     }
                 }
                 lastLoadedModifiedTime = file.lastModified();
+                return true;
             } catch (Exception e) {
                 Log.e(TAG, "Failed to save user dictionary", e);
+                return false;
             } finally {
                 rebuildCompiledRules();
             }
@@ -618,14 +593,6 @@ public final class DictionaryManager {
             return new ArrayList<>(entries);
         }
 
-        public synchronized void add(String original, String replacement) {
-            add(original, replacement, false);
-        }
-
-        public synchronized void add(String original, String replacement, boolean regex) {
-            add(original, replacement, regex, false);
-        }
-
         public synchronized void add(String original, String replacement, boolean regex, boolean ignore) {
             UserEntry entry = new UserEntry(original, replacement, regex, ignore);
             if (!entry.isComplete()) {
@@ -634,14 +601,6 @@ public final class DictionaryManager {
             checkAndReload();
             entries.add(entry);
             save();
-        }
-
-        public synchronized void update(int index, String original, String replacement) {
-            update(index, original, replacement, false);
-        }
-
-        public synchronized void update(int index, String original, String replacement, boolean regex) {
-            update(index, original, replacement, regex, false);
         }
 
         public synchronized void update(int index, String original, String replacement, boolean regex, boolean ignore) {
@@ -669,6 +628,42 @@ public final class DictionaryManager {
             save();
         }
 
+        /**
+         * The entries become those of {@code list} (null or empty: none). False, with nothing changed, when it holds
+         * entries and none of them is usable, or when the file could not be written.
+         */
+        synchronized boolean replaceAll(JSONArray list) {
+            List<UserEntry> read = new ArrayList<>();
+            java.util.Set<String> known = new java.util.HashSet<>();
+            int count = list == null ? 0 : list.length();
+            for (int i = 0; i < count; i++) {
+                JSONObject obj = list.optJSONObject(i);
+                if (obj == null) {
+                    continue;
+                }
+                UserEntry entry = new UserEntry(obj.optString("original", ""), obj.optString("replacement", ""),
+                        obj.optBoolean("regex", false), obj.optBoolean("ignore", false));
+                if (entry.isComplete() && (!entry.isRegex() || RegexRuleHelper.compile(entry.getOriginal()) != null)
+                        && known.add(identity(entry))) {
+                    read.add(entry);
+                }
+            }
+            if (count > 0 && read.isEmpty()) {
+                return false;
+            }
+            checkAndReload();
+            List<UserEntry> before = new ArrayList<>(entries);
+            entries.clear();
+            entries.addAll(read);
+            if (save()) {
+                return true;
+            }
+            entries.clear();
+            entries.addAll(before);
+            rebuildCompiledRules();
+            return false;
+        }
+
         public File getFile() {
             return file;
         }
@@ -687,6 +682,10 @@ public final class DictionaryManager {
 
                 checkAndReload();
                 JSONArray arr = new JSONArray(json);
+                java.util.Set<String> known = new java.util.HashSet<>();
+                for (UserEntry e : entries) {
+                    known.add(identity(e));
+                }
                 int imported = 0;
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject obj = arr.getJSONObject(i);
@@ -694,16 +693,7 @@ public final class DictionaryManager {
                             obj.optString("replacement", obj.optString("tts", "")), obj.optBoolean("regex", false),
                             obj.optBoolean("ignore", false));
                     if (entry.isComplete()) {
-                        boolean exists = false;
-                        for (UserEntry e : entries) {
-                            if (e.isRegex() == entry.isRegex() && e.isIgnore() == entry.isIgnore()
-                                    && e.getOriginal().equals(entry.getOriginal())
-                                    && e.getReplacement().equals(entry.getReplacement())) {
-                                exists = true;
-                                break;
-                            }
-                        }
-                        if (!exists) {
+                        if (known.add(identity(entry))) {
                             entries.add(entry);
                             imported++;
                         }
@@ -753,7 +743,7 @@ public final class DictionaryManager {
         }
 
         /** Compiled form of the entries, rebuilt whenever they change (see UserDictEngine). */
-        private List<UserDictEngine.CompiledUserRule> engineRules = Collections.emptyList();
+        private UserDictEngine.RuleSet engineRules = UserDictEngine.RuleSet.EMPTY;
 
         public synchronized List<IndexedUserEntry> search(String query) {
             checkAndReload();
@@ -764,14 +754,19 @@ public final class DictionaryManager {
                 }
                 return result;
             }
-            String q = query.trim().toLowerCase();
+            String q = query.trim().toLowerCase(Locale.ROOT);
+            String folded = VoiceSearch.fold(q);
             for (int i = 0; i < entries.size(); i++) {
                 UserEntry e = entries.get(i);
-                if (e.getOriginal().toLowerCase().contains(q) || e.getReplacement().toLowerCase().contains(q)) {
+                if (VoiceSearch.has(e.getOriginal(), q, folded) || VoiceSearch.has(e.getReplacement(), q, folded)) {
                     result.add(new IndexedUserEntry(i, e));
                 }
             }
             return result;
+        }
+
+        private static String identity(UserEntry e) {
+            return (e.isRegex() ? "r" : e.isIgnore() ? "i" : "p") + e.getOriginal() + '\u0000' + e.getReplacement();
         }
 
         private void rebuildCompiledRules() {

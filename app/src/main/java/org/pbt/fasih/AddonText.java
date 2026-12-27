@@ -53,12 +53,27 @@ final class AddonText {
     private static final Pattern ORPHAN_MARKS = Pattern.compile("(^|(?<=[^" + LET + "\u0671\u064B-\u0652\u0670]))[\u064B-\u0652\u0670]+");
     private static final Pattern FINAL_YA = Pattern.compile("([\u0628-\u063A\u0641-\u0648])(?=\u064A(?![" + LET + "\u064B-\u0652\u0670]))");
 
+    private static final Pattern MAQSURA_TANWEEN = Pattern.compile("\u064E?\u0649\u064E?\u064B(?![\u0621-\u064A\u0671\u064B-\u0652\u0670])");
+    private static final Pattern SILENT_ALIF_MIA = Pattern.compile("(?<=\u0645\u0650)\u0627(?=\u0626)");
+    private static final Pattern SILENT_ALIF_WAW = Pattern.compile("(?<=[\u064E\u0651]\u0648\u064F)\u0627(?![\u0621-\u064A\u064B-\u0652])|(?<=\u0624\u064F)\u0627(?![\u0621-\u064A\u064B-\u0652])");
+    private static final Pattern OWN_LAM = Pattern.compile("(?<![\u0621-\u064A])((?:[\u0648\u0641\u0628][\u064E\u0650])?[\u0627\u0671]\u0644)\u0652(?!\u062A\u064E[\u0621-\u064A]\u064E(?:\u0627[\u0621-\u064A]|[\u0621-\u064A](?:\u064F\u0651|\u0651\u064F)))(?=\u062A(?:"
+            + "\u064E(?:\u0642\u064E(?:\u0649|\u0627|\u0637|\u064A\u0652|\u0648\u0652|\u062A|\u0645\u064E)|\u0641\u064E?(?:\u0651|\u062A)|\u0632\u064E|\u0645[\u064E\u0650]?\u0633|\u0647\u064E?\u0645|\u062D\u064E?[\u0642\u0645]|\u0628\u064E?\u0633|\u0635\u064E?\u0642|\u062C\u064E?\u0623|\u0642\u0650)"
+            + "|\u0650(?:\u0642\u064E\u0627|\u0632\u064E\u0627|\u0641\u064E\u0627|\u0645\u064E\u0627\u0633|\u0647\u064E\u0627|\u062D\u064E\u0627|\u0628\u064E\u0627|\u0635\u064E\u0627|\u062C\u064E\u0627\u0621)))");
+
     static String normalizePrep(String text) {
         for (int i = 0; i < COMPOSE.length; i++) {
             text = COMPOSE[i].matcher(text).replaceAll(COMPOSED[i] + "$1");
         }
         text = UNREADABLE_MARKS.matcher(text).replaceAll("");
         text = text.replace("\u0640", "");
+        // Fasih 3.1: tanween fath on an alif maqsura (معنىً، هُدىً) goes on the letter before it; written on it, it was
+        // read as a ya ("ma'nyan")
+        text = MAQSURA_TANWEEN.matcher(text).replaceAll("\u064B\u0649");
+        // the silent alif of مِائَة, and the silent alif after a waw with a damma of its own (آتَوُا ٱلزَّكَاةَ، يَبْدَؤُا)
+        text = SILENT_ALIF_MIA.matcher(text).replaceAll("");
+        text = SILENT_ALIF_WAW.matcher(text).replaceAll("");
+        // in اِلْتَقَى، اِلْتِزَام، اِلْتَفَتَ the lam is the word's own, not the article
+        text = OWN_LAM.matcher(text).replaceAll("$1\u0001");
         Matcher m = SUN_LAM_SUKUN.matcher(text);
         if (m.find()) {
             StringBuffer sb = new StringBuffer();
@@ -72,21 +87,23 @@ final class AddonText {
             m.appendTail(sb);
             text = sb.toString();
         }
+        text = text.replace('\u0001', '\u0652');
         text = ORPHAN_MARKS.matcher(text).replaceAll("");
         return FINAL_YA.matcher(text).replaceAll("$1\u0650");
     }
 
     // pausal form (waqf)
 
-    private static final Pattern END = Pattern.compile("([" + LET + "\u0671][" + LET + "\u0671\u064B-\u0652\u0670]*)(?=\\s*(?:[.!?\u061F\u06D4\n]|$))",
+    // A chunk that ends in a comma, a colon or a closing quote ends its last word too, as in Fasih 1.0
+    private static final Pattern END = Pattern.compile("([" + LET + "\u0671][" + LET + "\u0671\u064B-\u0652\u0670]*)(?=\\s*[)\\]}\"\u00BB\u201D']*\\s*(?:[.!?\u061F\u06D4\n]|[,\u060C\u061B;:!\\-_\u2026]*\\s*$))",
             UnicodeRegex.FLAG);
     /** The same, without the end of the text (a segment that more text follows). */
     private static final Pattern END_INSIDE = Pattern.compile("([" + LET + "\u0671][" + LET + "\u0671\u064B-\u0652\u0670]*)(?=\\s*[.!?\u061F\u06D4\n])",
             UnicodeRegex.FLAG);
     private static final Pattern PHRASE_END = Pattern.compile("([" + LET + "\u0671][" + LET + "\u0671\u064B-\u0652\u0670]*)(?=\\s*[,:\u060C\u061B;])",
             UnicodeRegex.FLAG);
-    private static final Pattern TAN_FATH_ALIF_END = Pattern.compile("(\u064B\u0627|\u0627\u064B)$");
-    private static final Pattern TAN_FATH_YA_END = Pattern.compile("(\u064B\u0649|\u0649\u064B)$");
+    private static final Pattern TAN_FATH_ALIF_END = Pattern.compile("(\u064B(\u0651?)\u0627|\u0627\u064B)$");
+    private static final Pattern TAN_FATH_YA_END = Pattern.compile("(\u064B(\u0651?)\u0649|\u0649\u064B)$");
     private static final Pattern TA_MARBUTA_END = Pattern.compile("\u0629[\u064B-\u0652]*$");
     private static final Pattern FINAL_MARKS = Pattern.compile("[\u064B-\u0652]+$");
     private static final Pattern VOWEL_OR_TANWEEN = Pattern.compile("[\u064B-\u0650]");
@@ -94,15 +111,15 @@ final class AddonText {
     /** ar_prep._waqf_word. */
     static String waqfWord(String w) {
         if ("\u0627\u0644\u0644\u0647\u0645".equals(MARKS_ONLY.matcher(w).replaceAll(""))) {
-            return w; // 2.23: the final fatha of اللَّهُمَّ is part of the word, not a case ending
+            return w; // The final fatha of اللَّهُمَّ is part of the word, not a case ending
         }
         Matcher m = TAN_FATH_ALIF_END.matcher(w);
         if (m.find()) {
-            return w.substring(0, m.start()) + "\u064E\u0627";
+            return w.substring(0, m.start()) + (m.group(2) != null ? m.group(2) : "") + "\u064E\u0627";
         }
         m = TAN_FATH_YA_END.matcher(w);
         if (m.find()) {
-            return w.substring(0, m.start()) + "\u064E\u0649";
+            return w.substring(0, m.start()) + (m.group(2) != null ? m.group(2) : "") + "\u064E\u0649";
         }
         m = TA_MARBUTA_END.matcher(w);
         if (m.find()) {
@@ -133,12 +150,15 @@ final class AddonText {
         return text == null || text.isEmpty() ? text : waqfAll(atEnd ? END : END_INSIDE, text);
     }
 
-    /** ar_prep.light_case: everyday reading, no case endings in the middle of a phrase. */
-    static String lightCase(String text) {
+    /**
+     * ar_prep.light_case: everyday reading, no case endings in the middle of a phrase. {@code pausal}: the word before a
+     * comma or a colon ends in sukoon; false when the person switched that off, or keeps the vowel at that mark.
+     */
+    static String lightCase(String text, boolean pausal) {
         if (text == null || text.isEmpty()) {
             return text;
         }
-        text = waqfAll(PHRASE_END, text);
+        text = pausal ? waqfAll(PHRASE_END, text) : text;
         List<int[]> spans = new ArrayList<>();
         Matcher m = WORD.matcher(text);
         while (m.find()) {
@@ -153,7 +173,8 @@ final class AddonText {
             boolean joined = nxt != null && !PHRASE_BREAK.matcher(text.substring(s[1], nxt[0])).find();
             boolean beforeWasl = joined && (text.charAt(nxt[0]) == ALEF || text.charAt(nxt[0]) == WASLA);
             String bare = MARKS_ONLY.matcher(w).replaceAll("");
-            if (joined && !beforeWasl && bare.length() > 2 && !bare.endsWith("\u0629") && !endsWithKafTaVowel(w)) {
+            if (joined && !beforeWasl && bare.length() > 2 && !bare.endsWith("\u0629") && !endsWithKafTaVowel(w)
+                    && !NumberGrammar.isSpokenNumber(w)) {
                 char last = w.charAt(w.length() - 1);
                 if (last == '\u064C' || last == '\u064D') {
                     w = w.substring(0, w.length() - 1);                       // tanween damm / kasr
@@ -172,6 +193,50 @@ final class AddonText {
         }
         out.append(text, pos, text.length());
         return out.toString();
+    }
+
+    /**
+     * Fasih 1.2, "Sukoon on every word": the words inside a phrase also end as at a pause («ذهب الطالبْ إلى المدرسهْ»),
+     * except a word before a hamzat al-wasl, which keeps the vowel that joins it to the next word, and short words.
+     *
+     * @param last the last word too: the text is cut where speech goes on (before an emoji, a bracket or another voice)
+     * @param keepTa a ta marbuta before another word keeps its vowel (سَيَّارَةُ جَدِيدَة), for a Phonon voice: it knows the
+     *               word by it, and says it as people do, with the t or without
+     */
+    static String sukoonAll(String text, boolean last, boolean keepTa) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        List<int[]> spans = new ArrayList<>();
+        Matcher m = WORD.matcher(text);
+        while (m.find()) {
+            spans.add(new int[]{m.start(), m.end()});
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        int pos = 0;
+        for (int i = 0; i < spans.size(); i++) {
+            int[] s = spans.get(i);
+            String w = text.substring(s[0], s[1]);
+            int[] nxt = i + 1 < spans.size() ? spans.get(i + 1) : null;
+            boolean joined = nxt != null && !PHRASE_BREAK.matcher(text.substring(s[1], nxt[0])).find();
+            boolean beforeWasl = joined && (text.charAt(nxt[0]) == ALEF || text.charAt(nxt[0]) == WASLA);
+            String bare = MARKS_ONLY.matcher(w).replaceAll("");
+            if ((joined || nxt == null && last) && !beforeWasl && bare.length() > 2 && !endsWithKafTaVowel(w) && !NumberGrammar.isSpokenNumber(w)) {
+                w = keepTa && joined && TA_WITH_VOWEL.matcher(w).find() ? oneVowel(w) : waqfWord(w);
+            }
+            out.append(text, pos, s[0]).append(w);
+            pos = s[1];
+        }
+        out.append(text, pos, text.length());
+        return out.toString();
+    }
+
+    private static final Pattern TA_WITH_VOWEL = Pattern.compile("\u0629[\u064B-\u0650]$");
+
+    /** The last vowel without its n: ٌ is ُ. */
+    private static String oneVowel(String w) {
+        char v = w.charAt(w.length() - 1);
+        return v <= '\u064D' ? w.substring(0, w.length() - 1) + (char) (v + 3) : w;
     }
 
     private static boolean endsWithKafTaVowel(String w) {
@@ -220,6 +285,177 @@ final class AddonText {
     }
 
     /** ar_prep.mark_wasl: a word-initial bare alif after another word of the same phrase becomes ٱ. */
+    /*
+     * Fasih 3.0 (ar_prep._hamza_alif): a word-initial alif written without its hamza is not always hamzat al-wasl.
+     * Most chat and web Arabic leaves the hamza out (انا، الى، احمد), and every such alif after another word became a
+     * wasla («اريد ان اذهب الى البيت» was read «ارِيدُ ٱنِ ٱذْهَبِ ٱلَ ٱلْبَيْت»). These common words get their hamza
+     * back; the article and the closed wasl list stay wasl; a vowel the diacritizer put on the alif means a hamza
+     * (fatha or damma: أ, kasra: إ); with none, the alif stays wasl as before (imperatives such as اكتب, maṣdars such as
+     * اجتماع).
+     */
+    private static final java.util.Map<String, String> QAT = new java.util.HashMap<>();
+    private static final java.util.Set<String> WASL_WORDS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "ابن", "ابنة", "ابنا", "ابنان", "ابنين", "اسم", "اسمه", "اسمها", "اسمي", "اسمك", "امرأة", "امرؤ",
+            "امرئ", "امرأ", "اثنان", "اثنين", "اثنتان", "اثنتين", "ايم", "ايمن", "است"));
+    static {
+        String[] kv = {"انا", "أنا", "الى", "إلى", "ان", "أن", "او", "أو", "اي", "أي", "اذا", "إذا", "اذ", "إذ", "الا", "إلا",
+                "اما", "أما", "انت", "أنت", "انتم", "أنتم", "انتما", "أنتما", "انتن", "أنتن", "اين", "أين", "امس", "أمس",
+                "اول", "أول", "اولى", "أولى", "اخ", "أخ", "اخي", "أخي", "اخت", "أخت", "اختي", "أختي", "اب", "أب", "ابي", "أبي",
+                "ام", "أم", "امي", "أمي", "احمد", "أحمد", "ارض", "أرض", "اكثر", "أكثر", "اقل", "أقل", "احد", "أحد",
+                "احدى", "إحدى", "اخرى", "أخرى", "اخر", "آخر", "اهل", "أهل", "امام", "أمام", "اثناء", "أثناء", "انه", "أنه",
+                "انها", "أنها", "اننا", "أننا", "اني", "أني", "انني", "أنني", "ايضا", "أيضا", "اعرف", "أعرف", "اريد", "أريد",
+                "احب", "أحب", "اكون", "أكون", "امر", "أمر", "اسرة", "أسرة", "اسبوع", "أسبوع", "اسماء", "أسماء", "اطفال", "أطفال",
+                "اكبر", "أكبر", "اصغر", "أصغر", "افضل", "أفضل", "احسن", "أحسن", "اسئلة", "أسئلة", "اجل", "أجل", "امين", "أمين",
+                "ايام", "أيام", "ايها", "أيها", "اية", "أية", "انسان", "إنسان", "اسلام", "إسلام", "اذن", "إذن", "ابراهيم", "إبراهيم",
+                "اسماعيل", "إسماعيل", "اسحاق", "إسحاق", "ادريس", "إدريس", "الياس", "إلياس"};
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            QAT.put(kv[i], kv[i + 1]);
+        }
+    }
+    private static final java.util.Set<String> QAT_DAMMA = new java.util.HashSet<>(java.util.Arrays.asList(
+            "اريد", "احب", "اخت", "اختي", "اخرى", "اسرة", "اسبوع", "ام", "امي", "اولى"));
+    private static final Pattern ALIF_VOWEL = Pattern.compile("^\u0627\u0651?([\u064E\u064F\u0650])");
+
+    /** The word with its hamza back, or null when its alif is (or may be) hamzat al-wasl. */
+    static String hamzaAlif(String w) {
+        if (w == null || w.isEmpty() || w.charAt(0) != ALEF) {
+            return null;
+        }
+        String bare = MARKS_ONLY.matcher(w).replaceAll("").replace("\u0640", "");
+        String q = QAT.get(bare);
+        if (q != null) {
+            char h = q.charAt(0);
+            String rest = w.substring(1);
+            if (h == '\u0622') {                   // آ: the long vowel is in the letter, no mark on it
+                rest = LEADING_MARKS.matcher(rest).replaceAll("");
+                return rest.startsWith(String.valueOf(ALEF)) ? h + rest.substring(1) : h + rest;
+            }
+            // the diacritizer, taking the alif for a wasla, often left it bare: the hamza gets its vowel (أُرِيدُ, not أَرِيدُ)
+            if (rest.isEmpty() || !LEADING_MARKS.matcher(rest).lookingAt()) {
+                rest = (h == '\u0625' ? "\u0650" : QAT_DAMMA.contains(bare) ? "\u064F" : "\u064E") + rest;
+            }
+            return h + rest;
+        }
+        if (bare.startsWith("\u0627\u0644") || WASL_WORDS.contains(bare)) {
+            return null;
+        }
+        Matcher m = ALIF_VOWEL.matcher(w);
+        if (m.find()) {
+            return (m.group(1).equals("\u0650") ? "\u0625" : "\u0623") + w.substring(1);
+        }
+        return null;
+    }
+
+    /**
+     * Whether the next word can join {@code word}: after tanween or a bare consonant («جَارٍ التحميل», «زِرّ
+     * الصوت») joining left a run of consonants with no vowel, so the next word begins on its own, as in Fasih 1.0.
+     */
+    private static boolean joinsWasl(String word) {
+        int n = word.length();
+        if (n < 2 || AddonNumbers.isSpelledDigit(word)) {
+            return false;
+        }
+        char c = word.charAt(n - 1);
+        if (c == '\u0651') {
+            c = word.charAt(n - 2);
+        }
+        if (c >= '\u064E' && c <= '\u0650' || c == '\u0652') {
+            return true;
+        }
+        return (c == '\u0627' || c == '\u0649' || c == '\u0648' || c == '\u064A') && word.indexOf('\u064B') < 0;
+    }
+
+    /** و، ف، ب، ك، ل with its vowel, then an alif. */
+    private static final Pattern PREFIXED_ALIF = Pattern.compile("^((?:[\u0648\u0641]\u064E)?(?:[\u0628\u0644]\u0650|\u0643\u064E)?)\u0627(?=([\u0628-\u064A])([\u064E-\u0650]?\u0651|\u0652))");
+    private static final Pattern OBJECT_SUFFIX = Pattern.compile("^\u0627...(?:\u0647\u0627|\u0647|\u0647\u0645|\u0646\u064A|\u0646\u0627|\u0648\u0627)$");      // واحفظها، واجعله
+    private static final Pattern WASL_FORMS = Pattern.compile("^\u0627(?:\u0633\u062A..+|\u0646[^\u0627\u0648\u064A]..+|[^\u0627\u0648\u064A\u062A][\u062A\u0637].+|\u062B\u0646.+|\u0633\u0645.?.?|\u0628\u0646.?.?|\u0645\u0631[\u0623\u0624\u0626].?)$");
+
+    /**
+     * A hamzat al-wasl after a letter joined to the word («واختيار»، «باستخدام»، «واستمع») is not a long aa:
+     * the engine read «وَاخْتِيَار» as "waakhtiyar". Written ٱ, it is silent. Words whose alif is long (واتساب) stay.
+     */
+    static String prefixWasl(String w) {
+        String own = ownPrefixWasl(w);
+        if (!own.equals(w)) {
+            return own;
+        }
+        // Fasih 3.1: known by what follows the alif: a letter with a sukun, or the doubled ت د ط ض ز of اِفْتَعَلَ; a
+        // foreign name can have a long vowel there (واتساب، فاكس), an Arabic word cannot
+        if (w.indexOf(ALEF) < 1) {
+            return w;
+        }
+        String bare = MARKS_ONLY.matcher(w).replaceAll("");
+        if (FOREIGN.contains(bare) || FOREIGN.contains(FOREIGN_ENDING.matcher(bare).replaceAll(""))) {
+            return w;
+        }
+        w = PREFIX_ARTICLE.matcher(w).replaceAll("$1" + WASLA);                 // أَفَبِالْبَاطِلِ، لَبِالْمِرْصَادِ
+        return PREFIX_WASL.matcher(w).replaceAll("$1" + WASLA);
+    }
+
+    private static final Pattern FOREIGN_ENDING = Pattern.compile("(?:ات|يون|يين|ية|ي|ا)$");
+    private static final Set<String> FOREIGN = new HashSet<>(java.util.Arrays.asList(("فاغنر واطسون فازلين فاسكو فاستيان فارنهايت فاندربيلت واشنطون واندا فاكس واتس واتساب واتسآب وارسو وارنر وانغ والت والتر فانكوفر فالنتاين فارما فاست واتر فانتازيا فانتوم فاندام فانز فانتا "
+            + "واشنطن وارن والمارت فالكون فالكونز فاستر فانسي والدورف وارويك فارجاس فابيوس فاندوم").split(" ")));
+    private static final Pattern PREFIX_ARTICLE = Pattern.compile("^((?:\u0623\u064E(?:\u0641\u064E)?|\u0644\u064E)\u0628\u0650)\u0627(?=\u0644)");
+    private static final Pattern PREFIX_WASL = Pattern.compile("^((?:(?:\u0648\u064e)?\u062a\u064e(?=\u0627\u0644\u0644)|(?:[\u0623\u0644]\u064e)?(?:[\u0648\u0641]\u064e(?:\u0628\u0650)?|\u0628\u0650)))\u0627"
+            + "(?=[\u0621-\u0643\u0645-\u0647]\u0652[\u0621-\u064a]|\u062a(?:\u0651[\u064e-\u0650]|[\u064e-\u0650]\u0651)[\u0621-\u064a]|[\u062f\u0637\u0636\u0632](?:\u0651[\u064e-\u0650]|[\u064e-\u0650]\u0651)[\u0621-\u064a][\u064b-\u0652]*[\u0621-\u064a]|(?<=\u062a\u064e\u0627)\u0644\u0644|\u0644\u0652\u062a[\u064e\u0650][\u0641-\u0642\u0632\u0645\u0647\u062d\u0628\u0635\u062c]\u064e?[\u0649\u0637\u062a\u0645\u0633\u0642\u0635\u0627])");
+    /**
+     * Fasih 3.1: where speech starts on hamzat al-wasl, a verb whose third letter has a damma starts with u (اُنْظُرْ،
+     * اُكْتُبْ، اُسْتُخْدِمَ), not i; the damma of اِمْشُوا belongs to its ending, and the nouns (اِسْمُهُ، اِبْنُ) keep their i.
+     */
+    private static final Pattern START_U = Pattern.compile("^\u0627(?=[\u0621-\u064a](?:(?:\u0652[\u0621-\u064a]\u0651?|\u0651)\u064f|\u064f\u0651))");
+    private static final Set<String> U_DEFECTIVE = new HashSet<>(java.util.Arrays.asList(
+            "ادعوا اغزوا اتلوا ارجوا ابلوا اعفوا امحوا اشكوا ادنوا اخلوا اغدوا اسموا".split(" ")));
+    private static final Pattern START_WEAK = Pattern.compile("(\u0627[\u0621-\u064A]{2}\u0648)(?:\u0627|\u0647|\u0647\u0627|\u0647\u0645|\u0647\u0645\u0627|\u0647\u0646|\u0646\u064A|\u0646\u0627)");
+    private static final Pattern START_NOUN = Pattern.compile("^\u0627(?:\u0628\u0646|\u0633\u0645|\u0645\u0631\u0624)(?:\u0647|\u0643|\u0646\u0627|$)");
+
+    /**
+     * اِلْتِقَاط، اِلْتَزَمَ، اِلْتَقَى: their lam is the root's, not the article's (which would have made the ta a double
+     * one), so where speech starts on it the alif is i; left bare, the voices said "al".
+     */
+    private static final Pattern START_ILT = Pattern.compile("^\u0627(?=\u0644\u0652\u062A(?:"
+            + "\u064E[\u0641\u0642\u0632\u0645\u0647\u062D\u0628\u0635\u062C\u0648]\u064E?[\u0649\u0637\u062A\u0645\u0633\u0642\u0635\u0628\u0623]"
+            + "|\u0650[\u0641\u0642\u0632\u0645\u0647\u062D\u0628\u0635\u062C]\u064E?\u0627))");
+
+    private static String startDamma(String w) {
+        if (START_ILT.matcher(w).find()) {
+            return "\u0627\u0650" + w.substring(1);
+        }
+        Matcher u = START_U.matcher(w);
+        if (!u.find()) {
+            return w;
+        }
+        String bare = MARKS_ONLY.matcher(w).replaceAll("");
+        Matcher weak = START_WEAK.matcher(bare);
+        if (bare.startsWith("\u0627\u0644") || weak.matches() && !U_DEFECTIVE.contains(weak.group(1) + "\u0627") && w.indexOf('\u0651') < 0
+                || START_NOUN.matcher(bare).find()) {
+            return w;
+        }
+        return "\u0627\u064F" + w.substring(1);
+    }
+
+    private static String ownPrefixWasl(String w) {
+        Matcher m = PREFIXED_ALIF.matcher(w);
+        if (!m.find() || m.group(1).isEmpty()) {
+            return w;
+        }
+        String core = MARKS_ONLY.matcher(w.substring(m.end(1))).replaceAll("");
+        char second = core.charAt(1);
+        boolean doubled = !m.group(3).equals("\u0652");
+        boolean yes;
+        if (second == '\u0644') {
+            return w;                                   // the article, which the engine knows
+        } else if (doubled) {
+            yes = "\u062A\u0637\u062F".indexOf(second) >= 0 && m.group(1).charAt(0) != '\u0643' && core.length() > 3;
+        } else if (m.group(1).endsWith("\u0643\u064E")) {
+            yes = core.startsWith("\u0627\u0633\u062A");
+        } else {
+            yes = WASL_FORMS.matcher(core).matches()
+                    || (core.length() == 4 || core.length() > 4 && OBJECT_SUFFIX.matcher(core).matches()) && "\u0648\u0641".indexOf(m.group(1).charAt(0)) >= 0 && m.group(1).length() == 2
+                    && "\u0627\u0648\u064A\u0649".indexOf(core.charAt(2)) < 0 && "\u0627\u0648\u064A\u0649".indexOf(core.charAt(3)) < 0;
+        }
+        return yes ? m.group(1) + WASLA + w.substring(m.end()) : w;
+    }
+
     static String markWasl(String text) {
         if (text == null || text.isEmpty()) {
             return text;
@@ -243,18 +479,29 @@ final class AddonText {
                 pos = m.end();
                 continue;
             }
-            // 2.23: a word already written with the wasla (ٱللَّه) joins too: the sukun before it takes its
+            // A word already written with the wasla (ٱللَّه) joins too: the sukun before it takes its
             // helping vowel (مِنَ ٱللَّه) and a long vowel before it is shortened (عَلَى ٱللَّه)
-            if (wasl && prevWord && (w.charAt(0) == ALEF || w.charAt(0) == WASLA)) {
+            String hamza = w.charAt(0) == ALEF ? hamzaAlif(w) : null;
+            if (hamza != null) {
+                w = hamza;                          // Fasih 3.0: a hamza, not a wasla: the word stands on its own
+            } else if (wasl && prevWord && (w.charAt(0) == ALEF || w.charAt(0) == WASLA) && last >= 0 && joinsWasl(out.get(last))) {
                 if (w.charAt(0) == ALEF) {
                     w = WASLA + LEADING_MARKS.matcher(w.substring(1)).replaceAll("");
                 }
                 if (last >= 0) {
                     out.set(last, shortBeforeWasl(helpingVowel(out.get(last))));
                 }
+            } else if (w.charAt(0) == ALEF) {
+                w = startDamma(w);
+            } else if (w.charAt(0) == WASLA) {
+                String plain = ALEF + w.substring(1);
+                String damma = startDamma(plain);
+                if (!damma.equals(plain)) {
+                    w = damma;
+                }
             }
             out.add(gap);
-            out.add(w);
+            out.add(prefixWasl(w));
             last = out.size() - 1;
             prevWord = true;
             pos = m.end();
@@ -283,6 +530,28 @@ final class AddonText {
         return text == null ? null : TAN_AFTER_ALIF.matcher(text).replaceAll("\u064B\u0627");
     }
 
+    private static final String QUESTION = "((?<![\u0621-\u0652\u0670\u0671])[وف]?\u064E?أ\u064E(?:[وفك]\u064E|[بل]\u0650)*)";
+    private static final String CLITICS = "(?<![\u0621-\u064A\u0671])((?:[وفك]\u064E|[بل]\u0650";
+    /** The pattern, and what is written after its first group. */
+    private static final Object[][] HIDDEN_A = {
+            {Pattern.compile(QUESTION + "ه\u064E(?=ذ|ؤ\u064Fل\u064E|ك\u064Eذ\u064E)"), "$1ه\u064Eا"},
+            {Pattern.compile(QUESTION + "ذ\u064E(?=ل\u0650ك)"), "$1ذ\u064Eا"},
+            {Pattern.compile(CLITICS + ")*)ه\u064E(?=ه\u064Fن\u064Eا)"), "$1ه\u064Eا"},
+            {Pattern.compile(CLITICS + "|أ\u064E)*)ه\u064E(?=أ\u064Eن\u064E?ذ\u064Eا)"), "$1ه\u064Eا"},
+            {Pattern.compile(CLITICS + ")*ر\u064Eح\u0652م\u064E)(?=ن[\u064B-\u0650\u0652]*(?![\u0621-\u0652]))"), "$1ا"}};
+
+    /**
+     * Fasih 3.2 (arabic_pipeline._hidden_a): the long a that is said and not written. The language's own rules know it in
+     * هذا، ذلك، هكذا and after و ف ب ل ك, but not after the hamza of a question (أهذا كتابك؟), nor in ههنا and in رحمن
+     * without its article: there it is written out for the voice.
+     */
+    static String hiddenA(String text) {
+        for (Object[] rule : HIDDEN_A) {
+            text = ((Pattern) rule[0]).matcher(text).replaceAll((String) rule[1]);
+        }
+        return text;
+    }
+
     static String alifFatha(String text) {
         return text == null ? null : ALIF_FATHA.matcher(text).replaceAll("$1\u064E\u0627");
     }
@@ -307,9 +576,6 @@ final class AddonText {
         return DUP.matcher(text).replaceAll("$1");
     }
 
-    private static final Pattern MARK_ONE = Pattern.compile("[\u064B-\u0652]");
-    private static final Pattern LETTER_ONE = Pattern.compile("[\u0621-\u064A]");
-
     /** A fully vowelled text (the Qur'an, poetry, school books) keeps the case endings its author wrote. */
     static boolean isVowelled(String text) {
         if (text == null) {
@@ -328,7 +594,7 @@ final class AddonText {
         return letters > 3 && marks >= 0.6 * letters;
     }
 
-    /** 2.23: also after a joined و، ف، ب or ل (وعبدالرحمن). */
+    /** Also after a joined و، ف، ب or ل (وعبدالرحمن). */
     private static final Pattern ABD = Pattern.compile("(?:(?<![ء-ي])|(?<=(?<![ء-ي])[وفبل]))(عبد)(?=ال[ء-ي]{2})");
 
     /** Names written joined are read as two words: عبدالله → عبد الله. */
@@ -352,7 +618,7 @@ final class AddonText {
             + " \u0623\u064f\u062e\u0652\u0631\u064e\u0649 ";
 
     /**
-     * arabic_pipeline.other_script (Fasih 2.2): letters of scripts no voice reads (Cyrillic, Greek, Hebrew, Chinese,
+     * arabic_pipeline.other_script: letters of scripts no voice reads (Cyrillic, Greek, Hebrew, Chinese,
      * Japanese, Korean, Hindi, Thai...) were dropped by the engine, or silenced the whole sentence. Each run of them is
      * said as «نَصٌّ بِلُغَةٍ أُخْرَى», or, with the rule "Announce text in other languages" off, left out as if it
      * were not there.
@@ -366,6 +632,24 @@ final class AddonText {
             return s;
         }
         return m.replaceAll(PronunciationRules.on(PronunciationRules.OTHER_SCRIPT) ? OTHER_SAID : " ");
+    }
+
+    /** The same in a text that the foreign voice reads, with its own words for it; a Greek letter alone is a sign (Ω). */
+    static String announceOther(String s, String said) {
+        Matcher m = OTHER_SCRIPT.matcher(s);
+        StringBuffer out = null;
+        while (m.find()) {
+            char first = m.group().charAt(0);
+            if (BilingualSegmenter.isOfSecondaryVoice(first) || first < '\u0400' && m.group().length() == 1) {
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuffer(s.length() + 32);
+            }
+            m.appendReplacement(out, Matcher.quoteReplacement(
+                    said != null && PronunciationRules.on(PronunciationRules.OTHER_SCRIPT) ? " " + said + " " : " "));
+        }
+        return out == null ? s : m.appendTail(out).toString();
     }
 
     private static final Pattern WORD_WITH_WASLA = Pattern.compile(
@@ -453,7 +737,8 @@ final class AddonText {
     }
 
     private static final String LONE_PUNCT = "[.!?:;…؟؛۔,،\"'«»“”‘’()\\[\\]{}\\-–—*/\\\\|~]";
-    private static final Pattern LEAD_PUNCT = Pattern.compile("^(\\s*" + LONE_PUNCT + "+)+(?=\\s|$)", UnicodeRegex.FLAG);
+    /** One sign at a time: with a repeat inside the repeat, twenty quotes in a row kept Android busy for minutes. */
+    private static final Pattern LEAD_PUNCT = Pattern.compile("^(?:\\s*" + LONE_PUNCT + ")+(?=\\s|$)", UnicodeRegex.FLAG);
     private static final Pattern ALONE_PUNCT = Pattern.compile("(?<=\\S)\\s+(" + LONE_PUNCT + "+)(?=\\s|$)", UnicodeRegex.FLAG);
     private static final Pattern SEGMENT_START_WASL = Pattern.compile("^(\\s*)ٱ", UnicodeRegex.FLAG);
 
@@ -477,82 +762,123 @@ final class AddonText {
         return SEGMENT_START_WASL.matcher(text).replaceFirst("$1ا");
     }
 
-    /** Fasih 2.1: Khaled holds the l of a lone أَلِف so long that it is heard as «اللف»; only «أَلِفٌ» comes out right. */
+    /** Khaled holds the l of a lone أَلِف so long that it is heard as «اللف»; only «أَلِفٌ» comes out right. */
     static final String KHALED_ALIF = "أَلِفٌ";
 
     // Qur'an (Uthmani script)
 
-    private static final Pattern UTH_CHARS = Pattern.compile("[\u0653\u0654\u0670\u06D6-\u06ED\u08F0-\u08F2\u0656\u0657\u065E]");
-    private static final Map<Character, String> UTH_MAP = new HashMap<>();
+    private static final Pattern TWO_LETTERS = Pattern.compile("[\u0621-\u063A\u0641-\u064A\u0671][^\u0621-\u063A\u0641-\u064A\u0671]*[\u0621-\u063A\u0641-\u064A\u0671]");
+    private static final Pattern MARK_ALONE = Pattern.compile("(?<![\u0621-\u065F\u0670\u0671\u06D6-\u06ED])[\u0640\u25CC][\u064B-\u065F\u0670\u06D6-\u06ED]+(?![\u0621-\u064A\u0671])"
+            + "|^\\s*[\u064B-\u065F\u0670\u06DF-\u06E8\u06EA-\u06ED]+\\s*[,\u060C]");
 
-    static {
-        UTH_MAP.put('\u06E1', "\u0652");
-        UTH_MAP.put('\u0657', "\u064B");
-        UTH_MAP.put('\u065E', "\u064C");
-        UTH_MAP.put('\u0656', "\u064D");
-        UTH_MAP.put('\u08F0', "\u064B");
-        UTH_MAP.put('\u08F1', "\u064C");
-        UTH_MAP.put('\u08F2', "\u064D");
-        for (char c : new char[]{'\u06E2', '\u06ED', '\u06E3', '\u06E8', '\u06EA', '\u06EB', '\u06EC', '\u06DC', '\u06D9', '\u06D6', '\u06DB', '\u06E0', '\u06E4'}) {
-            UTH_MAP.put(c, "");
+    /** The mushaf's pause signs are pauses, and a verse number is read apart. */
+    private static final Pattern PROOF_VERSE_END = Pattern.compile("\u06DD\\s*([0-9\u0660-\u0669\u06F0-\u06F9]+)");
+    private static final Pattern PROOF_PAUSE_SIGNS = Pattern.compile("[\u06D6\u06D9\u06DB\u06DC]");
+
+    static final Pattern MUSHAF_MARKS = Pattern.compile("[\u0653\u0654\u0670\u06D6-\u06ED\u08F0-\u08F2\u0656\u0657\u065E]");
+
+    /** arabic_pipeline._uthmani: the Mushaf's own marks turned into ordinary spelling ({@link QuranPrep}, Fasih 3.1). */
+    static String uthmani(String text) {
+        if (text == null || text.isEmpty() || !TWO_LETTERS.matcher(text).find() || MARK_ALONE.matcher(text).find()) {
+            return text;            // a mark being typed or looked at (ـٰ، «ٓ, تم حذف») keeps its own name
+        }
+        boolean proofing = PronunciationRules.on(PronunciationRules.PROOFREADING);
+        if (proofing) {
+            text = PROOF_VERSE_END.matcher(text).replaceAll("\u060C $1\u060C");
+            text = PROOF_PAUSE_SIGNS.matcher(text).replaceAll("\u060C");
+        }
+        try {
+            return QuranPrep.toPlain(text, !proofing && PronunciationRules.on(PronunciationRules.PAUSE_SUKOON), !proofing);
+        } catch (RuntimeException | StackOverflowError e) {
+            return text;
         }
     }
 
-    private static final Pattern UTH_PAUSE = Pattern.compile("[\u06D7\u06DA\u06D8]");
-    private static final Pattern UTH_TANWEEN = Pattern.compile("([\u064E\u064F\u0650])\u06E2");
-    private static final Pattern UTH_SILENT = Pattern.compile("[\u0621-\u064A]\u06DF");
-    private static final Pattern UTH_DAGGER = Pattern.compile("\u064E?\u0670");
-    private static final Pattern UTH_SMALL_WAW = Pattern.compile("(?<=\u064F)\u06E5|\u06E5");
-    private static final Pattern UTH_SMALL_YA = Pattern.compile("\u06E6|\u06E7");
-    private static final Pattern UTH_HAMZA_TATWEEL = Pattern.compile("\u0640([\u064B-\u0652]*)\u0654");
-    private static final Pattern UTH_HAMZA_SEAT = Pattern.compile("([\u0627\u0648\u064A\u0649])([\u064B-\u0652]*)\u0654");
-    private static final Pattern UTH_MADDA = Pattern.compile("\u0627([\u064B-\u0652]*)\u0653");
-    private static final Pattern UTH_DOUBLE_COMMA = Pattern.compile("\u060C\\s*\u060C", UnicodeRegex.FLAG);
+    /**
+     * The default dictionary's rules, on ordinary spelling (they know no other), as the add-on applies them from Fasih
+     * 3.1. A word its writer vowelled in full stays as written (ثُمَّ and ثَمَّ are not made ثُمّ).
+     */
+    static String defaultRules(String text) {
+        text = SignForms.plain(text);
+        if (text != null && text.trim().length() > 1) {
+            text = AddonNumbers.listLines(uthmani(text));
+        }
+        return keepWritten(text, DictionaryManager.applyDefaultRulesProtected(text));
+    }
 
-    /** arabic_pipeline._uthmani: the Mushaf's own marks turned into ordinary spelling. */
-    static String uthmani(String text) {
-        if (text == null || !UTH_CHARS.matcher(text).find()) {
+    /** {@link QuranPrep#keepWritten}: the words the writer vowelled in full stay as written; never fails. */
+    static String keepWritten(String before, String after) {
+        return keepWritten(before, after, false);
+    }
+
+    static String keepWritten(String before, String after, boolean endings) {
+        if (before == null || after == null || before.equals(after)) {
+            return after;
+        }
+        try {
+            String kept = QuranPrep.keepWritten(before, after, endings);
+            return kept == null || kept.trim().isEmpty() ? after : kept;
+        } catch (RuntimeException e) {
+            return after;
+        }
+    }
+
+    private static final String AR_LETTER = "[\u0621-\u063A\u0641-\u064A\u066E-\u066F\u0671-\u06D3]";
+    private static final String NOT_WORD_EDGE = "[\u0621-\u063A\u0640\u0641-\u064A\u066E-\u06D3\u064B-\u0652\u0670A-Za-z0-9]";
+    private static final Pattern LONE_ABBR = Pattern.compile("(?<!" + NOT_WORD_EDGE + ")" + AR_LETTER + "(?:\\." + AR_LETTER + ")+\\.?(?!" + NOT_WORD_EDGE + ")");
+    /** A letter that ends a sentence («الخيار ب.»); not one after a number (a unit). */
+    private static final Pattern LONE_LAST = Pattern.compile("(?<!" + NOT_WORD_EDGE + ")(?<![0-9]\\s)(" + AR_LETTER + ")(?=[.!?\u061F]+\\s*$)");
+
+    /**
+     * Fasih 3.1 (arabic_pipeline._name_lone_letters): the letters of an abbreviation (ش.ق.ز) and a letter that ends a
+     * sentence reached the engine bare and were heard as their sounds, not their names. The other lone letters are
+     * named earlier ({@link KeyboardDiacriticHelper#nameLoneLetters}).
+     */
+    static String nameLoneLetters(String text) {
+        if (text == null || text.indexOf('.') < 0 && text.indexOf('!') < 0 && text.indexOf('?') < 0 && text.indexOf('\u061F') < 0) {
             return text;
         }
-        String t = UTH_PAUSE.matcher(text).replaceAll("\u060C");
-        Matcher m = UTH_TANWEEN.matcher(t);
-        StringBuffer sb = new StringBuffer();
+        Matcher m = LONE_ABBR.matcher(text);
+        StringBuffer sb = null;
         while (m.find()) {
-            char v = m.group(1).charAt(0);
-            m.appendReplacement(sb, v == '\u064E' ? "\u064B" : v == '\u064F' ? "\u064C" : "\u064D");
-        }
-        m.appendTail(sb);
-        t = sb.toString();
-        t = UTH_SILENT.matcher(t).replaceAll("");
-        t = t.replace("\u06DF", "");
-        t = t.replace("\u0648\u0670", "\u0627");
-        t = t.replace("\u0649\u0670", "\u0649");
-        t = UTH_DAGGER.matcher(t).replaceAll("\u064E\u0627");
-        t = UTH_SMALL_WAW.matcher(t).replaceAll("\u0648");
-        t = UTH_SMALL_YA.matcher(t).replaceAll("\u064A");
-        StringBuilder tr = new StringBuilder(t.length());
-        for (int i = 0; i < t.length(); i++) {
-            String r = UTH_MAP.get(t.charAt(i));
-            if (r == null) {
-                tr.append(t.charAt(i));
-            } else {
-                tr.append(r);
+            StringBuilder names = new StringBuilder();
+            for (int i = 0; i < m.group().length(); i++) {
+                char c = m.group().charAt(i);
+                if (c != '.') {
+                    names.append(names.length() > 0 ? " " : "").append(labelName(c));
+                }
             }
+            sb = sb == null ? new StringBuffer() : sb;
+            m.appendReplacement(sb, Matcher.quoteReplacement(names.toString()));
         }
-        t = tr.toString();
-        t = UTH_HAMZA_TATWEEL.matcher(t).replaceAll("\u0621$1");
-        m = UTH_HAMZA_SEAT.matcher(t);
-        sb = new StringBuffer();
+        if (sb != null) {
+            text = m.appendTail(sb).toString();
+        }
+        m = LONE_LAST.matcher(text);
+        return m.find() && text.trim().length() > 2 ? text.substring(0, m.start()) + labelName(m.group(1).charAt(0)) + text.substring(m.end()) : text;
+    }
+
+    private static final Pattern LOOSE_PREFIX = Pattern.compile("(?<!" + NOT_WORD_EDGE + ")([\u0628\u0643\u0644\u0641\u0648])(?=\\s+[\uE000-\uF8FF]|\\s*$)");
+
+    /** «ب Windows»: a prefix written apart from a Latin word keeps its vowel; bare, it was not heard. */
+    static String loosePrefix(String text, boolean atEnd) {
+        Matcher m = LOOSE_PREFIX.matcher(text);
+        StringBuffer sb = null;
         while (m.find()) {
-            char seat = m.group(1).charAt(0);
-            String pre = seat == '\u0627' ? "\u0623" : seat == '\u0648' ? "\u0624" : "\u0626";
-            m.appendReplacement(sb, Matcher.quoteReplacement(pre + m.group(2)));
+            char c = m.group(1).charAt(0);
+            boolean last = m.end() == text.length() || text.substring(m.end()).trim().isEmpty();
+            sb = sb == null ? new StringBuffer() : sb;
+            m.appendReplacement(sb, last && atEnd ? m.group() : c + (c == '\u0628' || c == '\u0644' ? "\u0650" : "\u064E"));
         }
-        m.appendTail(sb);
-        t = sb.toString();
-        t = UTH_MADDA.matcher(t).replaceAll("\u0622$1");
-        t = t.replace("\u0653", "").replace("\u0654", "\u0621");
-        return UTH_DOUBLE_COMMA.matcher(t).replaceAll("\u060C");
+        return sb == null ? text : m.appendTail(sb).toString();
+    }
+
+    private static String labelName(char letter) {
+        if (letter == '\u0623') {
+            return "أَلِفْ";
+        }
+        String name = ArabicTextNormalizer.getSingleCharName(String.valueOf(letter));
+        return name == null || name.trim().isEmpty() ? String.valueOf(letter) : KeyboardDiacriticHelper.letterName(name);
     }
 
     private static volatile AssetManager assets;
@@ -621,7 +947,7 @@ final class AddonText {
         return MARK_RE.matcher(tok).replaceAll("").replace('\u0671', '\u0627').replace("\u0670", "");
     }
 
-    // Fasih 2.2: a fixed-word entry never replaces vowels the writer typed (عُمَان stays عُمَان, not عَمَّان). Unlike the
+    // A fixed-word entry never replaces vowels the writer typed (عُمَان stays عُمَان, not عَمَّان). Unlike the
     // add-on, which goes by the word wherever it stands, the writer's harakat are taken from the request as it came
     // (so the vowels the pronunciation dictionary wrote, as on «الرَّحْمَنِ», are not taken for the writer's), and only
     // the occurrence the writer vowelled is left alone (a later «الله» without harakat still gets its fixed form).
@@ -629,8 +955,161 @@ final class AddonText {
     private static final Pattern AUTHORED_MARK = Pattern.compile("[\u064B-\u0651]");
     private static volatile Set<String> writerAuthored = Collections.emptySet();
 
+    /**
+     * Fasih 3.0: "fully vowelled" is judged on the text as the writer sent it. A dictionary phrase is fully vowelled
+     * (السلام عليكم ورحمة الله وبركاته): judged after it, a sentence holding a greeting counted as vowelled and lost
+     * the fixed words, the phrase breaks and the light case endings («السلامُ», «يا خالد» left unfixed). Only the
+     * marks of the words the writer vowelled count here.
+     */
+    static boolean isWriterVowelled(String text) {
+        if (!isVowelled(text)) {
+            return false;
+        }
+        if (writerWholeVowelled) {
+            return true;                            // the writer's own text is vowelled (the Qur'an, a poem)
+        }
+        Set<String> authored = writerAuthored;
+        int letters = 0;
+        int marks = 0;
+        Matcher m = FIXED_WORD.matcher(text);
+        while (m.find()) {
+            String tok = m.group();
+            boolean mine = authored.contains(bareWord(tok));
+            for (int i = 0; i < tok.length(); i++) {
+                char c = tok.charAt(i);
+                if (c >= '\u0621' && c <= '\u064A') {
+                    letters++;
+                } else if (mine && c >= '\u064B' && c <= '\u0652') {
+                    marks++;
+                }
+            }
+        }
+        return letters > 3 && marks >= 0.6 * letters;
+    }
+
+    /** The start of the request as sent, letters only: a label is known by standing at it. */
+    private static volatile String writerStart = "";
+
+    /** Words of buttons and labels: alone, or before one word with «ال», they are nouns, and were read as verbs. */
+    private static final Map<String, String> LABELS = new HashMap<>();
+    /** Whole labels, and words the diacritizers misread wherever they stand. */
+    private static final String[][] LABEL_PHRASES = {{"آخَر(ُ?) ظ", "آخِر$1 ظ"}, {"(?<![\u0621-\u0652])وَ([ا\u0671])للَّهُ(?= (?:مَا|مَ|لَا|لَن|لَو|لَأ|إِن|إِنّ|الْعَظِيم|[ا\u0671]لْعَظِيم))", "وَ$1للَّهِ"},
+            {"(?<!فِي|إِلَى|إِلَ|عَلَى|كُلِّ|مِنْ|عَنْ|أَيِّ)( +)وَاحِدٍ(?= مِن[َْ] [\u0621-\u0671]+$)", "$1وَاحِدٌ"},
+            {"^زِر[َّ]+ (?=\\S)", "زِرُّ "}, {"^(زِرُّ [ا\u0671]ل[\u0621-\u0652]*[\u0621-\u0648\u064A]\u0651?)[\u064E\u064F](?= |$)", "$1\u0650"}, {"^جَار[ُِ]? (?=[ا\u0671]ل)", "جَارٍ "},
+            {"(?<=\u0644\u0652|\u0650|\u064E|^| )مَلَف(?=[\u064B-\u0650]?\u0651)", "مِلَف"}, {"مِيجَابَايِتْ", "مِيجَابَايْت"},
+            {"مَيِكْرُوفُون", "مِيكْرُوفُون"}, {"لِلِ(?=[\u0621-\u0626\u0628-\u064A])", "لِلْ"}, {"لْمَلْء(?=[\u064B-\u0650]? [ا\u0671]لتِّلْق)", "لْمِلْء"},
+            {"سِمَاعَ(?=[ةت])", "سَمَّاعَ"}, {"مُقْبِض", "مِقْبَض"}, {"(?<![\u0621-\u064A\u064B-\u0652])بِزْرِ (?=[ا\u0671]ل)", "بِزِرِّ "},
+            {"(?<![\u0644\u0651])لُقَ?\u0652?طَ(?=[ةت])", "لَقْطَ"}, {"لَقْطَةً(?= شَاشَة)", "لَقْطَةَ"},
+            {"لَقْطَةٌ(?= شَاشَة)", "لَقْطَةُ"}, {"لَقْطَةٍ(?= شَاشَة)", "لَقْطَةِ"}, {"^أَخَذَ لَقْطَة[\u064E\u064B]?(?= )", "أَخْذُ لَقْطَةِ"},
+            {"حَاوَلْ(?= |$)|حَاوَلَ(?= مَرَّةً)|حَاوِلَ(?= )", "حَاوِلْ"}, {"(?<=^| )((?:وَ?)?جَارٍ [ا\u0671]?[\u0621-\u064A][\u0621-\u0652]*)\u0650(?= |$)", "$1\u064F"},
+            {"(?<=^| )((?:وَ?)?جَارٍ [\u0621-\u064A][\u0621-\u0652]*)\u064D(?= |$)", "$1\u064C"}};
+    private static final Pattern[] LABEL_PATTERNS = new Pattern[LABEL_PHRASES.length];
+
+    static {
+        String[] kv = {"لصق", "لَصْق", "حفظ", "حِفْظ", "قطع", "قَطْع", "نقل", "نَقْل", "عرض", "عَرْض", "مسح", "مَسْح", "كتم", "كَتْم", "ربط", "رَبْط",
+                "قفل", "قَفْل", "دفع", "دَفْع", "منح", "مَنْح", "رفع", "رَفْع", "حذف", "حَذْف", "سحب", "سَحْب", "حظر", "حَظْر", "نشر", "نَشْر",
+                "ضبط", "ضَبْط", "فتح", "فَتْح", "نسخ", "نَسْخ", "بحث", "بَحْث", "دمج", "دَمْج", "فصل", "فَصْل", "قص", "قَصّ", "رد", "رَدّ", "شحن", "شَحْن", "رفض", "رَفْض", "وضع", "وَضْع", "قيد", "قَيْد",
+                "وقف", "وَقْف", "أخذ", "أَخْذ", "صنع", "صُنْع", "نقش", "نَقْش", "حصر", "حَصْر", "طرح", "طَرْح", "جمع", "جَمْع"};
+        for (int i = 0; i < kv.length; i += 2) {
+            LABELS.put(kv[i], kv[i + 1]);
+        }
+        for (int i = 0; i < LABEL_PHRASES.length; i++) {
+            LABEL_PATTERNS[i] = Pattern.compile(LABEL_PHRASES[i][0]);
+        }
+    }
+
+    /** What follows a label's two words when it is still one: فتح الجهاز ببصمة الوجه, كتم الصوت حتى إعادة التشغيل. */
+    private static final Pattern LABEL_REST = Pattern.compile(
+            "^\\S+ \\S+ (?:من|إلى|على|في|عبر|عن|حتى|أو|عند|قبل|بعد|باستخدام|تلقائي[اة]?|[بل][\u0621-\u064A]{3,})(?: |$)");
+
+    /** The word after a label's noun, whose ending is then the genitive's: كَتْمُ الصَّوْتِ. */
+    private static final Pattern SECOND = Pattern.compile("^( +[ا\u0671][\u0621-\u0652\u0670]*[\u0621-\u0648\u064A]\u0651?)[\u064E\u064F](?![\u0621-\u0652])");
+
+    /** Words read alone in another sense than inside a sentence («أم»: mother, not "or"). */
+    private static final String[][] LONE_WORDS = {{"أم", "أُمّ"}, {"جو", "جَوّ"}, {"ال", "أَل"}, {"مساعدة", "مُسَاعَدَة"}, {"سنة", "سَنَة"}, {"عمل", "عَمَل"},
+            {"أعد المحاولة", "أَعِدِ الْمُحَاوَلَةَ"}, {"أعد التشغيل", "أَعِدِ التَّشْغِيلَ"}, {"ارسم نقشك", "اُرْسُمْ نَقْشَكَ"}};
+    private static final Set<String> START_ACC = new HashSet<>(java.util.Arrays.asList(("عادة خاصة فجأة مباشرة حقيقة بداية نهاية إضافة نتيجة مقارنة رغبة "
+            + "خشية سنة دقيقة ساعة لحظة مرة تارة غالبا عامة كافة صراحة ثانية جملة استجابة مراعاة محاولة وقاية حماية زيادة").split(" ")));
+    /** Nouns whose first letter only looks like a joined ب، ل، ك. */
+    private static final Pattern OWN_FIRST = Pattern.compile("^(?:بطاق|بصم|بداي|بواب|بيان|برمج|كتاب|كلم|كمي|كامير|لوح|لجن|لحظ|لائح|لقط)");
+    /** Said of when something happens, so with a fatha at the start of a sentence too. */
+    private static final Set<String> TIME_ACC = new HashSet<>(java.util.Arrays.asList(
+            "اليوم الليلة الساعة البارحة السنة العام الأسبوع الشهر الصباح المساء الظهر".split(" ")));
+    private static final Pattern VERBAL_NOUN = Pattern.compile("إ[\u0621-\u064A]{2}ا[\u0621-\u064A]|ت[\u0621-\u064A]{2}ي[\u0621-\u064A]");
+    private static final Pattern AGREEING = Pattern.compile("^( +[" + LET + "\u064B-\u0652]+\u0629)[\u064B\u064D]");
+    private static final Pattern FIRST_TOKEN = Pattern.compile("^(\\s*)([" + LET + "\u0671][" + LET + "\u0671\u064B-\u0652\u0670]*)");
+
+    /**
+     * The start of a request. Nothing stands before its first word, so it cannot be genitive («الْبَرِيدِ
+     * الإلكتروني»), and «رِسَالَةً جديدة» is a label, not an object; one-word and two-word buttons are nouns.
+     */
+    static String labels(String text) {
+        for (int i = 0; i < LABEL_PATTERNS.length; i++) {
+            text = LABEL_PATTERNS[i].matcher(text).replaceAll(LABEL_PHRASES[i][1]);
+        }
+        Matcher m = FIRST_TOKEN.matcher(text);
+        if (writerFirstEnding || !m.find()) {
+            return text;
+        }
+        String word = m.group(2);
+        String bare = bareWord(word);
+        String whole = MARKS_ONLY.matcher(text).replaceAll("").replace('\u0671', '\u0627').replaceAll("[^\u0621-\u064A ]", "").trim();
+        String rest = text.substring(m.end());
+        for (String[] w : LONE_WORDS) {
+            if (w[0].equals(whole)) {
+                if (whole.equals(bare)) {
+                    return m.group(1) + w[1] + rest;
+                }
+                int end = text.length();
+                while (end > 0 && !(text.charAt(end - 1) >= '\u0621' && text.charAt(end - 1) <= '\u0652')) {
+                    end--;
+                }
+                return m.group(1) + w[1] + text.substring(end);
+            }
+        }
+        String start = writerStart;
+        if (start.isEmpty() || !(start.equals(bare) || start.startsWith(bare + " "))) {
+            return text;
+        }
+        int words = whole.split(" +").length;
+        String label = LABELS.get(bare);
+        if (label != null && start.equals(whole) && (words == 1 || words <= 6 && whole.startsWith("ال", bare.length() + 1)
+                && (words == 2 || LABEL_REST.matcher(whole).find()))) {
+            return m.group(1) + label + (words == 1 ? "" : "\u064F" + SECOND.matcher(rest).replaceFirst("$1\u0650")) ;
+        }
+        if (bare.length() < 4 || rest.trim().isEmpty()) {
+            return text;
+        }
+        char last = word.charAt(word.length() - 1);
+        boolean al = bare.startsWith("ال") && !START_ILT.matcher(word).find() && !bare.endsWith("ي") && !bare.equals("الآن") && !bare.equals("اللاتي");
+        boolean noun = bare.endsWith("ة") || bare.endsWith("ات") && bare.length() > 4;
+        boolean joined = word.length() > 1 && !OWN_FIRST.matcher(bare).find() && ("بلك".indexOf(word.charAt(0)) >= 0 && (word.charAt(1) == '\u0650' || word.startsWith("كَ")));
+        String end = null;
+        if (last == '\u0650' && (al || noun && !joined) || last == '\u064E' && al && !bare.endsWith("ن") && !TIME_ACC.contains(bare)) {
+            end = "\u064F";
+        } else if (last == '\u064D' && (noun && !joined || VERBAL_NOUN.matcher(bare).matches())) {
+            end = "\u064C";
+        } else if (last == '\u064B' && bare.endsWith("ة") && !START_ACC.contains(bare)) {
+            end = "\u064C";
+        }
+        if (end != null && end.equals("\u064C")) {
+            rest = AGREEING.matcher(rest).replaceFirst("$1\u064C");           // رسالةٌ جديدةٌ من أحمد
+        }
+        return end == null ? text : m.group(1) + word.substring(0, word.length() - 1) + end + rest;
+    }
+
     /** The request as the writer sent it, before any dictionary: the words they vowelled are kept. */
+    private static volatile boolean writerWholeVowelled;
+
+    /** Whether the writer gave the request's first word its ending («محمدٌ»): then no label's ending goes there. */
+    private static volatile boolean writerFirstEnding;
+    private static final Pattern FIRST_ENDING = Pattern.compile("^[^\u0621-\u064A]*[\u0621-\u0652\u0670]*[\u064B-\u0650\u0652](?![\u0621-\u0652])");
+
     static void setWriterText(String text) {
+        text = uthmani(text);           // counted in ordinary spelling: a mushaf has its own sukun and tanween characters
+        writerStart = text == null || text.length() > 200 ? "" : text.replaceAll("[^\u0621-\u064A ]", "").trim();
+        writerWholeVowelled = text != null && isVowelled(text);
+        writerFirstEnding = text != null && FIRST_ENDING.matcher(text).find();
         if (text == null || !AUTHORED_MARK.matcher(text).find()) {
             writerAuthored = Collections.emptySet();
             return;
@@ -669,6 +1148,9 @@ final class AddonText {
         return any ? out.toArray(new String[0]) : null;
     }
 
+    /** Tanween fath with its alif or alif maqsura at the end of a word. */
+    private static final Pattern WRITER_TANWEEN = Pattern.compile("\u064B[\u0627\u0649]$|[\u0627\u0649]\u064B$");
+
     /**
      * True when the writer's word and the fixed form give one of its letters different short vowels (عُمَان and
      * عَمَّان). A writer who only left marks out (الرَّحْمَنِ for ٱلرَّحْمَٰن, اللَّه for ٱللَّه) does not disagree:
@@ -677,6 +1159,9 @@ final class AddonText {
     private static boolean vowelsDisagree(String writer, String fixedForm) {
         if (writer.equals(fixedForm)) {
             return false;
+        }
+        if (WRITER_TANWEEN.matcher(writer).find() && fixedForm.indexOf('\u064B') < 0) {
+            return true;                            // هُدًى, not the name هُدَى
         }
         char[] a = shortVowels(writer);
         char[] b = shortVowels(fixedForm);
@@ -710,11 +1195,6 @@ final class AddonText {
             }
         }
         return out.toString().toCharArray();
-    }
-
-    /** arabic_pipeline._fixed_words: names, places, brands and dialect words the diacritizers misread. */
-    static String fixedWords(String text) {
-        return fixedWords(text, null);
     }
 
     /** As {@link #fixedWords(String)}, leaving the words of {@code authored} ({@link #authoredTokens}) as written. */
@@ -789,8 +1269,11 @@ final class AddonText {
                 return head + vowelled;
             }
             Matcher e = TRAILING_MARKS.matcher(tok);
-            String ending = e.find() ? e.group() : "";
-            return head + TRAILING_MARKS_PLUS.matcher(vowelled).replaceAll("") + ending;
+            String ending = e.find() ? e.group().replace("\u0651", "") : "";
+            // the case ending is the diacritizer's, a shadda on the last letter the word's own: برق read as بَرَقَّ gave بَرْقّ
+            e = TRAILING_MARKS.matcher(vowelled);
+            String own = e.find() && e.group().indexOf('\u0651') >= 0 ? "\u0651" : "";
+            return head + TRAILING_MARKS_PLUS.matcher(vowelled).replaceAll("") + own + ending;
         }
         return tok;
     }
@@ -875,6 +1358,60 @@ final class AddonText {
         return tokens;
     }
 
+    /** How well a pause stands after word {@code i}, the higher the better; {@code since}: words since the last pause. */
+    private static double pauseWeight(Map<String, Double> weights, List<String> words, int i, int since) {
+        String w = words.get(i);
+        String n = words.get(i + 1);
+        String p = i > 0 ? words.get(i - 1) : "<s>";
+        String n2 = i + 2 < words.size() ? words.get(i + 2) : "</s>";
+        String[] feats = {"w=" + w, "n=" + n, "p=" + p, "wn=" + w + "|" + n, "ws=" + tail(w, 2), "np=" + take(n, 2),
+                "np1=" + take(n, 1), "n2p=" + take(n2, 2), "s=" + Math.min(since, 15),
+                "r=" + Math.min(words.size() - 1 - i, 6), "nlen=" + Math.min(n.length(), 8)};
+        double sum = 0.0;
+        for (String f : feats) {
+            Double v = weights.get(f);
+            sum += v != null ? v : 0.0;
+        }
+        return sum;
+    }
+
+    private static final Pattern NOT_SPACE = Pattern.compile("\\S+", UnicodeRegex.FLAG);
+
+    /**
+     * Where a text without marks that has to be cut is best cut: the end of the word, from {@code from} to {@code to},
+     * after which a reader would soonest take a breath; -1 when there is none or the model is missing.
+     */
+    @SuppressWarnings("unchecked")
+    static int bestBreak(String text, int from, int to) {
+        Object[] model = pauseModel();
+        if (model.length < 2) {
+            return -1;
+        }
+        Map<String, Double> weights = (Map<String, Double>) model[1];
+        List<String> words = new ArrayList<>();
+        List<Integer> ends = new ArrayList<>();
+        Matcher m = NOT_SPACE.matcher(text);
+        while (m.find()) {
+            String n = pauseNorm(m.group());
+            words.add(n.isEmpty() ? "_" : n);
+            ends.add(m.end());
+        }
+        int best = -1;
+        double bestZ = 0;
+        for (int i = 0; i < words.size() - 1; i++) {
+            int end = ends.get(i);
+            if (end < from || end > to || NO_BREAK_AROUND.contains(words.get(i)) || NO_BREAK_AROUND.contains(words.get(i + 1))) {
+                continue;
+            }
+            double z = pauseWeight(weights, words, i, 15);
+            if (best < 0 || z > bestZ) {
+                best = end;
+                bestZ = z;
+            }
+        }
+        return best;
+    }
+
     /**
      * arabic_pipeline._phrase_breaks: a short pause (،) where a reader takes one in a long stretch without
      * punctuation, by the learned model; with {@code longRunBreaks} (bilingual voices) also in any stretch still
@@ -924,20 +1461,10 @@ final class AddonText {
                 since++;
                 continue;
             }
-            String p = i > 0 ? words.get(i - 1) : "<s>";
-            String n2 = i + 2 < words.size() ? words.get(i + 2) : "</s>";
-            String[] feats = {"w=" + w, "n=" + n, "p=" + p, "wn=" + w + "|" + n, "ws=" + tail(w, 2), "np=" + take(n, 2),
-                    "np1=" + take(n, 1), "n2p=" + take(n2, 2), "s=" + Math.min(since, 15),
-                    "r=" + Math.min(words.size() - 1 - i, 6), "nlen=" + Math.min(n.length(), 8)};
-            double sum = 0.0;
-            for (String f : feats) {
-                Double v = weights.get(f);
-                sum += v != null ? v : 0.0;
-            }
-            double z = bias + sum;
+            double z = bias + pauseWeight(weights, words, i, since);
             zs.put(i, z);
             if (z > threshold && since >= PAUSE_MIN_WORDS && words.size() - 1 - i >= 2) {
-                tokens.set(idx.get(i), tok + "\u060C");
+                tokens.set(idx.get(i), pausedAt(tok));
                 since = 0;
             } else {
                 since++;
@@ -960,7 +1487,7 @@ final class AddonText {
                             }
                         }
                         if (best >= 0) {
-                            tokens.set(idx.get(best), tokens.get(idx.get(best)) + "\u060C");
+                            tokens.set(idx.get(best), pausedAt(tokens.get(idx.get(best))));
                             changed = true;
                             break;
                         }
@@ -974,6 +1501,20 @@ final class AddonText {
             sb.append(t);
         }
         return sb.toString();
+    }
+
+    /**
+     * The word before an automatic pause: it ends as at a comma the writer put, in sukoon unless the person chose to
+     * keep the vowel there. (The light reading always did this; with full case endings the voice stopped on the vowel:
+     * «رقمِ الهاتفِ» | «وكلمة».)
+     */
+    private static String pausedAt(String token) {
+        return (sukoonAtAutomaticPause() ? pausalEnding(token, true) : token) + "\u060C";
+    }
+
+    static boolean sukoonAtAutomaticPause() {
+        return PronunciationRules.on(PronunciationRules.PAUSE_SUKOON) && !PronunciationRules.on(PronunciationRules.PROOFREADING)
+                && !PronunciationRules.MODE_KEEP.equals(PronunciationRules.pauseMode(PronunciationRules.COMMA));
     }
 
     private static boolean isAllWhitespace(String s) {

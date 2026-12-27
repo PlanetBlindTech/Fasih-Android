@@ -32,10 +32,6 @@ public final class VoiceInfo {
         this.id = id;
     }
 
-    public String getId() {
-        return id;
-    }
-
     void setLanguage(LanguageInfo lang) {
         language = lang;
     }

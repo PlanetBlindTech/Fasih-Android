@@ -70,23 +70,10 @@
             </com.google.android.material.card.MaterialCardView>
 
             <TextView
-                android:id="@+id/vp_voices_heading"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:textAppearance="?attr/textAppearanceTitleMedium"
-                android:textColor="@color/on_surface" />
-            <LinearLayout
-                android:id="@+id/vp_voices"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical" />
-
-            <TextView
                 android:id="@+id/vp_progress_text"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="24dp"
+                android:layout_marginTop="16dp"
                 android:gravity="center"
                 android:textAppearance="?attr/textAppearanceBodyLarge"
                 android:textColor="@color/on_surface"
@@ -102,30 +89,46 @@
                 android:visibility="gone"
                 style="?android:progressBarStyleHorizontal" />
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/vp_action"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="24dp"
-                app:cornerRadius="14dp"
-                style="@style/Widget.Material3.Button" />
-            <com.google.android.material.button.MaterialButton
                 android:id="@+id/vp_export"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="12dp"
+                android:layout_height="wrap_content"
+                android:minHeight="52dp"
+                android:layout_marginTop="16dp"
                 android:text="@string/cadence_export"
                 android:visibility="gone"
                 app:cornerRadius="14dp"
                 style="@style/Widget.Material3.Button.TonalButton" />
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/vp_action"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="52dp"
+                android:layout_marginTop="12dp"
+                app:cornerRadius="14dp"
+                style="@style/Widget.Material3.Button" />
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/vp_cancel"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="wrap_content"
+                android:minHeight="52dp"
                 android:layout_marginTop="12dp"
                 android:text="@string/cancel_download_btn"
                 android:visibility="gone"
                 app:cornerRadius="14dp"
                 style="@style/Widget.Material3.Button.TonalButton" />
+
+            <TextView
+                android:id="@+id/vp_voices_heading"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:textAppearance="?attr/textAppearanceTitleMedium"
+                android:textColor="@color/on_surface" />
+            <LinearLayout
+                android:id="@+id/vp_voices"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

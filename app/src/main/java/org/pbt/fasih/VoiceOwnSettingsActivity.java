@@ -106,7 +106,19 @@ public class VoiceOwnSettingsActivity extends AppCompatActivity {
         if (card == null) {
             return;
         }
+        final NeuralVoices.Spec neural = NeuralVoices.find(engineName != null ? engineName : folderId);
+        if (neural != null) {
+            card.setVisibility(View.VISIBLE);
+            card.setOnClickListener(v -> startActivity(NeuralSettingsActivity.intentFor(this, neural)));
+            return;
+        }
         File folder = voiceFolder();
+        if (PremiumSettingsActivity.isPremiumFolder(folder)) {
+            // A Premium voice's own advanced settings
+            card.setVisibility(View.VISIBLE);
+            card.setOnClickListener(v -> startActivity(PremiumSettingsActivity.intentFor(this, folder)));
+            return;
+        }
         boolean compatible = folder != null && FasihQualityHelper.isCompatibleVoiceDir(folder);
         card.setVisibility(compatible ? View.VISIBLE : View.GONE);
         if (!compatible) {
@@ -148,8 +160,21 @@ public class VoiceOwnSettingsActivity extends AppCompatActivity {
             setSampleButton(true);
             tts = new TextToSpeech(this, status -> mainHandler.post(() -> {
                 if (status != TextToSpeech.SUCCESS) {
+                    // Let go of it, so the next press tries again, and say why nothing is heard.
+                    boolean wanted = pendingSample;
                     pendingSample = false;
                     setSampleButton(false);
+                    if (tts != null) {
+                        try {
+                            tts.shutdown();
+                        } catch (Throwable ignored) {
+                        }
+                        tts = null;
+                    }
+                    if (wanted) {
+                        android.widget.Toast.makeText(getApplicationContext(), R.string.voice_sample_failed,
+                                android.widget.Toast.LENGTH_LONG).show();
+                    }
                     return;
                 }
                 ttsReady = true;
@@ -177,6 +202,10 @@ public class VoiceOwnSettingsActivity extends AppCompatActivity {
         }
         if (ttsReady) {
             speakSample();
+        } else {
+            // The speech engine is still starting: pressed again, the button takes the request back (or makes it again).
+            pendingSample = !pendingSample;
+            setSampleButton(pendingSample);
         }
     }
 

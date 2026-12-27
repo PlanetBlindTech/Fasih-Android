@@ -1,0 +1,15 @@
+[package]
+name = "text_rules"
+version = "1.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "How Phonon writes out numbers, dates, prices, addresses and signs, in the fifteen languages it speaks"
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

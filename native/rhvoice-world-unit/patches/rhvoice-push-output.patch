@@ -1,0 +1,47 @@
+--- a/src/include/core/speech_processor.hpp	2026-12-23 18:33:53.084419766 +0300
++++ b/src/include/core/speech_processor.hpp	2026-12-23 18:33:53.140852276 +0300
+@@ -119,6 +119,8 @@
+     void process(sample_ptr samples,std::size_t count);
+     void insert(sample_ptr samples,std::size_t count);
+     void finish();
++    // Fasih Android: the last stage hands over what it has gathered so far, without waiting for a full block
++    void push();
+   };
+ }
+ #endif
+--- a/src/core/speech_processor.cpp	2026-12-23 18:33:53.093239197 +0300
++++ b/src/core/speech_processor.cpp	2026-12-23 18:33:53.141018485 +0300
+@@ -74,6 +74,17 @@
+       }
+   }
+ 
++  void speech_processor::push()
++  {
++    if(next)
++      next->push();
++    else if(!input.empty()&&!is_stopped())
++      {
++        on_input();
++        input.clear();
++      }
++  }
++
+   void speech_processor::finish()
+   {
+     if(!input.empty())
+--- a/src/include/core/speech_processing_chain.hpp	2026-12-23 18:35:36.715046884 +0300
++++ b/src/include/core/speech_processing_chain.hpp	2026-12-23 18:35:36.729081245 +0300
+@@ -80,6 +80,13 @@
+         first->process(samples,count);
+     }
+       
++    // Fasih Android: what the last stage has gathered so far goes to the player now
++    void push()
++    {
++      if(!is_stopped()&&first)
++        first->push();
++    }
++
+     void finish()
+     {
+       if(is_stopped())

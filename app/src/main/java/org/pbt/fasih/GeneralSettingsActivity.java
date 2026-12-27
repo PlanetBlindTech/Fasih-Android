@@ -26,6 +26,11 @@ public class GeneralSettingsActivity extends AppCompatActivity {
     @Override
     public void onResume() {
         super.onResume();
+        AssetExtractor.whenReady(this, () -> {
+            GeneralSettingsHelper.updateToolbar(this);
+            SettingsActivityHelper.updateSecondaryVisibility(this);
+            GeneralSettingsHelper.updatePerVoiceVisibility(this);
+        });
         GeneralSettingsHelper.updateToolbar(this);
     }
 }

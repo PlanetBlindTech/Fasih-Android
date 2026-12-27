@@ -1,27 +1,12 @@
-/*
- * BARQ — High-Speed Hybrid Arabic Diacritization Engine
- * Copyright (C) 2026 Planet BlindTech
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
-
 #include "tashkeel/diacritizer.hpp"
+#include "tashkeel/tash_prefilter.hpp"
 #include "tashkeel/tiny_inflate.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <limits>
 #include <thread>
@@ -193,6 +178,47 @@ inline bool is_short_prep_pron(const uint8_t* s, size_t n) {
            (s[0] == S_AIN && s[1] == S_LAM && s[2] == S_YEH);
 }
 
+inline bool match_inna_pron_word(const uint8_t* s, size_t n, size_t* stem_end_pos = nullptr) {
+    size_t st = 0;
+    if (n >= 4 && (s[0] == S_WAW || s[0] == S_FEH)) st = 1;
+    const size_t len = n - st;
+    const uint8_t* w = s + st;
+    auto check_suf = [&](size_t suf_off) -> bool {
+        if (suf_off >= len) return false;
+        const size_t slen = len - suf_off;
+        const uint8_t* u = w + suf_off;
+        bool ok = false;
+        if (slen == 1) {
+            ok = (u[0] == S_HEH || u[0] == S_KAF);
+        } else if (slen == 2) {
+            ok = (u[0] == S_HEH && (u[1] == S_ALEF || u[1] == S_MEEM || u[1] == S_NOON)) ||
+                 (u[0] == S_NOON && u[1] == S_ALEF) ||
+                 (u[0] == S_KAF && (u[1] == S_MEEM || u[1] == S_NOON));
+        } else if (slen == 3) {
+            ok = (u[0] == S_HEH || u[0] == S_KAF) && u[1] == S_MEEM && u[2] == S_ALEF;
+        }
+        if (ok && stem_end_pos) *stem_end_pos = st + suf_off - 1;
+        return ok;
+    };
+    if (len >= 3 && (w[0] == S_ALEF_HAMZA_A || w[0] == S_ALEF_HAMZA_B) && w[1] == S_NOON && check_suf(2)) {
+        return true; // أنه/إنه/أنها/أنهم/أننا/أنك/أنكم/أنهما...
+    }
+    if (len >= 4 && (w[0] == S_LAM || w[0] == S_BEH || w[0] == S_KAF) &&
+        (w[1] == S_ALEF_HAMZA_A || w[1] == S_ALEF_HAMZA_B) && w[2] == S_NOON && check_suf(3)) {
+        return true; // لأنه/لأنها/بأنه/بأنها/كأنه/كأنها...
+    }
+    if (len >= 4 && w[0] == S_KAF && w[1] == S_ALEF_HAMZA_A && w[2] == S_NOON && check_suf(3)) {
+        return true; // كأنه/كأنها/كأنهم/كأننا/كأنك...
+    }
+    if (len >= 4 && w[0] == S_LAM && w[1] == S_KAF && w[2] == S_NOON && check_suf(3)) {
+        return true; // لكنه/لكنها/لكنهم/لكننا/لكنك...
+    }
+    if (len >= 4 && w[0] == S_LAM && w[1] == S_AIN && w[2] == S_LAM && check_suf(3)) {
+        return true; // لعله/لعلها/لعلهم/لعلنا/لعلك...
+    }
+    return false;
+}
+
 inline bool is_inna_pron_word(const uint8_t* s, size_t n) {
     size_t st = 0;
     if (n >= 4 && (s[0] == S_WAW || s[0] == S_FEH)) st = 1;
@@ -275,8 +301,53 @@ inline bool is_themma_word(const uint8_t* s, size_t n) {
 }
 
 inline bool is_sound_fem_plural_stem(const uint8_t* s, size_t n, size_t al_len) {
-    return n >= al_len + 5 && s[n - 1] == S_TEH && s[n - 2] == S_ALEF &&
-           s[al_len] != S_ALEF_HAMZA_A && s[al_len] != S_ALEF_HAMZA_B && s[al_len] != S_ALEF;
+    if (n < al_len + 5 || s[n - 1] != S_TEH || s[n - 2] != S_ALEF) return false;
+    const size_t sn = n - al_len;
+    const uint8_t* w = s + al_len;
+    // Exclude 5-letter broken plurals أَفْعَال (أصوات، أوقات، أبيات، أموات، أقوات) and إِفْعَال (إثبات، إفلات، إنبات)
+    // while keeping 5-letter sound feminine plurals أَخَوَات / أَدَوَات / أُمَّهَات and ALL 6+ letter stems
+    if (sn == 5 && (w[0] == S_ALEF_HAMZA_A || w[0] == S_ALEF_HAMZA_B || w[0] == S_ALEF)) {
+        const bool is_allowed5 = (w[0] == S_ALEF_HAMZA_A &&
+            ((w[2] == S_WAW && (w[1] == S_KHAH || w[1] == S_DAL)) ||
+             (w[1] == S_MEEM && w[2] == S_HEH)));
+        if (!is_allowed5) return false;
+    }
+    // Exclude 5-letter singulars/interjections ending in ـات (ميقات، هيهات)
+    if (sn == 5 && w[0] == S_MEEM && w[1] == S_YEH && w[2] == S_QAF) return false;
+    if (sn == 5 && w[0] == S_HEH && w[1] == S_YEH && w[2] == S_HEH) return false;
+    return true;
+}
+
+inline bool is_short_sound_fem_plural_stem(const uint8_t* s, size_t n, size_t al_len) {
+    if (n != al_len + 4 || s[n - 1] != S_TEH || s[n - 2] != S_ALEF) return false;
+    const uint8_t a = s[al_len], b = s[al_len + 1];
+    // Explicit allowlist of unambiguous 4-letter sound feminine plurals (never matches ذات/مات/فات/بات/هات/لات)
+    return (a == S_QAF && b == S_WAW) ||          // قوات
+           (a == S_LAM && b == S_GHAIN) ||        // لغات
+           (a == S_JEEM && b == S_HEH) ||         // جهات
+           (a == S_FEH && b == S_YEH_HAMZA) ||    // فئات
+           (a == S_SAD && b == S_FEH) ||          // صفات
+           (a == S_SAD && b == S_LAM) ||          // صلات
+           (a == S_SEEN && b == S_MEEM) ||        // سمات
+           (a == S_BEH && b == S_NOON) ||         // بنات
+           (a == S_HEH && b == S_BEH) ||          // هبات
+           (a == S_AIN && b == S_ZAH) ||          // عظات
+           (a == S_DAL && b == S_YEH) ||          // ديات
+           (a == S_THEH && b == S_QAF) ||         // ثقات
+           (a == S_MEEM && b == S_YEH_HAMZA) ||   // مئات
+           (a == S_KAF && b == S_REH) ||          // كرات
+           (a == S_ALEF_MADDA && b == S_YEH) ||   // آيات
+           (a == S_JEEM && b == S_NOON) ||        // جنات
+           (a == S_THAL && b == S_REH) ||         // ذرات
+           (a == S_HAH && b == S_BEH) ||          // حبات
+           (a == S_SEEN && b == S_NOON) ||        // سنات
+           (a == S_MEEM && b == S_DAL) ||         // مدات
+           (a == S_SHEEN && b == S_QAF) ||        // شقات
+           (a == S_HAH && b == S_SAD) ||          // حصات
+           (a == S_KHAH && b == S_TAH) ||         // خطات
+           (a == S_MEEM && b == S_REH) ||         // مرات
+           (a == S_THAL && b == S_WAW) ||         // ذوات
+           (a == S_DAL && b == S_REH);            // درات
 }
 
 inline bool is_defective_yeh_noun(const uint8_t* s, size_t n, size_t cp, const uint8_t* d, uint8_t verb_pat) {
@@ -296,7 +367,23 @@ inline bool is_adj_surface(const uint8_t* s, size_t n, size_t al_len) {
          w[sn - 2] == S_WAW || (sn >= 6 && w[sn - 1] == S_TEH_MARBUTA && w[sn - 3] == S_WAW))) {
         return true;
     }
+    // مُفْعِلَة / مُفَعِّلَة (مضيئة، مفيدة، مهمة، مثيرة، مريحة)
+    if (sn == 5 && w[0] == S_MEEM && w[4] == S_TEH_MARBUTA &&
+        (w[2] == S_YEH || w[2] == S_WAW || w[1] == S_HEH || w[1] == S_THEH || w[1] == S_FEH || w[1] == S_DAD)) {
+        return true;
+    }
     if (sn == 4 && w[0] == S_ALEF_HAMZA_A && w[3] != S_ALEF && w[3] != S_ALEF_MAKSURA) return true;
+    // فَاعِلَة (واسعة، عالية، قادمة، ناجحة، فاضلة، نافعة، باهرة، شاسعة) excluding common head nouns & numeral واحدة
+    if (sn == 5 && w[1] == S_ALEF && w[4] == S_TEH_MARBUTA &&
+        w[0] != S_JEEM && w[0] != S_AIN && w[0] != S_QAF && w[0] != S_DAL &&
+        !(w[0] == S_WAW && w[2] == S_HAH && w[3] == S_DAL)) {
+        return true;
+    }
+    // فَعْلَاء (خضراء، بيضاء، سوداء، حمراء، زرقاء، صفراء)
+    if (sn == 5 && w[3] == S_ALEF && w[4] == S_HAMZA &&
+        w[0] != S_ALEF && w[0] != S_ALEF_HAMZA_A && w[0] != S_ALEF_HAMZA_B) {
+        return true;
+    }
     if ((sn == 4 && w[2] == S_YEH && w[0] != S_YEH && w[0] != S_TEH && w[0] != S_MEEM) ||
         (sn == 5 && w[2] == S_YEH && w[4] == S_TEH_MARBUTA && w[0] != S_MEEM)) {
         return true; // فَعِيل / فَعِيلَة (قَصِيرَة، جَدِيد، كَبِير)
@@ -333,18 +420,23 @@ inline uint8_t classify_diptote_surface(const uint8_t* s, size_t n, size_t st) {
         if (sn == 4 && w[0] == S_SHEEN && w[1] == S_YEH && w[2] == S_BEH) return 2; // شيبة
         if (sn == 4 && w[0] == S_HAH && w[1] == S_FEH && w[2] == S_SAD) return 2; // حفصة
         if (sn == 4 && w[0] == S_SEEN && w[1] == S_WAW && w[2] == S_DAL) return 2; // سودة
-        if (sn == 6 && w[0] == S_HEH && w[1] == S_REH && w[2] == S_YEH && w[3] == S_REH && w[4] == S_TEH_MARBUTA) return 2; // هريرة
-        if (sn == 6 && w[0] == S_HAH && w[1] == S_NOON && w[2] == S_YEH && w[3] == S_FEH && w[4] == S_TEH_MARBUTA) return 2; // حنيفة
-        if (sn == 6 && w[0] == S_QAF && w[1] == S_TEH && w[2] == S_YEH && w[3] == S_BEH && w[4] == S_TEH_MARBUTA) return 2; // قتيبة
-        if (sn == 6 && w[0] == S_AIN && w[1] == S_YEH && w[2] == S_YEH && w[3] == S_NOON && w[4] == S_TEH_MARBUTA) return 2; // عيينة
-        if (sn == 6 && w[0] == S_MEEM && w[1] == S_LAM && w[2] == S_YEH && w[3] == S_KAF && w[4] == S_TEH_MARBUTA) return 2; // مليكة
-        if (sn == 6 && w[0] == S_AIN && w[1] == S_BEH && w[2] == S_YEH && w[3] == S_DAL && w[4] == S_TEH_MARBUTA) return 2; // عبيدة
-        if (sn == 5 && w[0] == S_ALEF_HAMZA_A && w[1] == S_MEEM && w[2] == S_YEH && w[3] == S_TEH_MARBUTA) return 2; // أمية
-        if (sn == 6 && w[0] == S_AIN && w[1] == S_NOON && w[2] == S_BEH && w[3] == S_SEEN && w[4] == S_TEH_MARBUTA) return 2; // عنبسة
-        if (sn == 5 && w[0] == S_REH && w[1] == S_QAF && w[2] == S_YEH && w[3] == S_TEH_MARBUTA) return 2; // رقية
-        if (sn == 5 && w[0] == S_SEEN && w[1] == S_MEEM && w[2] == S_YEH && w[3] == S_TEH_MARBUTA) return 2; // سمية
-        if (sn == 5 && w[0] == S_KHAH && w[1] == S_WAW && w[2] == S_LAM && w[3] == S_TEH_MARBUTA) return 2; // خولة
-        if (sn == 5 && w[0] == S_SAD && w[1] == S_FEH && w[2] == S_YEH && w[3] == S_TEH_MARBUTA) return 2; // صفية
+        if (sn == 5 && w[0] == S_HEH && w[1] == S_REH && w[2] == S_YEH && w[3] == S_REH) return 2; // هريرة
+        if (sn == 5 && w[0] == S_HAH && w[1] == S_NOON && w[2] == S_YEH && w[3] == S_FEH) return 2; // حنيفة
+        if (sn == 5 && w[0] == S_QAF && w[1] == S_TEH && w[2] == S_YEH && w[3] == S_BEH) return 2; // قتيبة
+        if (sn == 5 && w[0] == S_AIN && w[1] == S_YEH && w[2] == S_YEH && w[3] == S_NOON) return 2; // عيينة
+        if (sn == 5 && w[0] == S_MEEM && w[1] == S_LAM && w[2] == S_YEH && w[3] == S_KAF) return 2; // مليكة
+        if (sn == 5 && w[0] == S_AIN && w[1] == S_BEH && w[2] == S_YEH && w[3] == S_DAL) return 2; // عبيدة
+        if (sn == 4 && w[0] == S_ALEF_HAMZA_A && w[1] == S_MEEM && w[2] == S_YEH) return 2; // أمية
+        if (sn == 5 && w[0] == S_AIN && w[1] == S_NOON && w[2] == S_BEH && w[3] == S_SEEN) return 2; // عنبسة
+        if (sn == 4 && w[0] == S_KHAH && w[1] == S_WAW && w[2] == S_LAM) return 2; // خولة
+        if (sn == 4 && w[0] == S_SAD && w[1] == S_FEH && w[2] == S_YEH) return 2; // صفية
+        if (sn == 5 && w[0] == S_SHEEN && w[1] == S_BEH && w[2] == S_REH && w[3] == S_MEEM) return 2; // شبرمة
+        if (sn == 4 && w[0] == S_SEEN && w[1] == S_MEEM && w[2] == S_REH) return 2; // سمرة
+        if (sn == 4 && w[0] == S_AIN && w[1] == S_QAF && w[2] == S_BEH) return 2; // عقبة
+        if (sn == 5 && w[0] == S_AIN && w[1] == S_LAM && w[2] == S_QAF && w[3] == S_MEEM) return 2; // علقمة
+        if (sn == 5 && w[0] == S_QAF && w[1] == S_BEH && w[2] == S_YEH && w[3] == S_SAD) return 2; // قبيصة
+        if (sn == 5 && w[0] == S_KHAH && w[1] == S_ZAIN && w[2] == S_ALEF && w[3] == S_AIN) return 2; // خزاعة
+        if (sn == 5 && w[0] == S_KAF && w[1] == S_NOON && w[2] == S_ALEF && w[3] == S_NOON) return 2; // كنانة
         return 0;
     }
     if (sn == 5 && w[2] == S_ALEF && w[4] != S_ALEF && w[4] != S_ALEF_MAKSURA &&
@@ -363,6 +455,9 @@ inline uint8_t classify_diptote_surface(const uint8_t* s, size_t n, size_t st) {
     if (sn == 5 && w[0] == S_REH && w[1] == S_MEEM && w[2] == S_DAD && w[3] == S_ALEF && w[4] == S_NOON) return 2; // رمضان
     if (sn == 5 && w[0] == S_SHEEN && w[1] == S_AIN && w[2] == S_BEH && w[3] == S_ALEF && w[4] == S_NOON) return 2; // شعبان
     if (sn == 5 && w[0] == S_SEEN && w[1] == S_FEH && w[2] == S_YEH && w[3] == S_ALEF && w[4] == S_NOON) return 2; // سفيان
+    if (sn == 5 && w[0] == S_ALEF_HAMZA_B && w[1] == S_DAL && w[2] == S_REH && w[3] == S_YEH && w[4] == S_SEEN) return 2; // إدريس
+    if (sn == 5 && w[0] == S_ALEF_HAMZA_B && w[1] == S_SEEN && w[2] == S_HAH && w[3] == S_ALEF && w[4] == S_QAF) return 2; // إسحاق
+    if (sn == 7 && w[0] == S_ALEF_HAMZA_B && w[1] == S_SEEN && w[2] == S_MEEM && w[3] == S_ALEF && w[4] == S_AIN && w[5] == S_YEH && w[6] == S_LAM) return 2; // إسماعيل
     if (sn == 4 && w[0] == S_MEEM && w[1] == S_ALEF && w[2] == S_REH && w[3] == S_SEEN) return 2; // مارس
     if (sn == 5 && w[0] == S_ALEF_HAMZA_A && w[1] == S_GHAIN && w[2] == S_SEEN && w[3] == S_TAH && w[4] == S_SEEN) return 2; // أغسطس
     if (sn == 5 && w[0] == S_ALEF_HAMZA_B && w[1] == S_YEH && w[2] == S_REH && w[3] == S_ALEF && w[4] == S_NOON) return 2; // إيران
@@ -378,6 +473,8 @@ inline uint8_t classify_diptote_surface(const uint8_t* s, size_t n, size_t st) {
     if (sn == 4 && w[0] == S_ZAIN && w[1] == S_YEH && w[2] == S_NOON && w[3] == S_BEH) return 2; // زينب
     if (sn == 4 && w[0] == S_LAM && w[1] == S_NOON && w[2] == S_DAL && w[3] == S_NOON) return 2; // لندن
     if (sn == 4 && w[0] == S_DAL && w[1] == S_MEEM && w[2] == S_SHEEN && w[3] == S_QAF) return 2; // دمشق
+    if (sn == 5 && w[0] == S_QAF && w[1] == S_ALEF && w[2] == S_BEH && w[3] == S_WAW && w[4] == S_SEEN) return 2; // قابوس
+    if (sn == 4 && w[0] == S_ALEF_HAMZA_B && w[1] == S_DAL && w[2] == S_LAM && w[3] == S_BEH) return 2; // إدلب
     if (sn == 5 && w[0] == S_BEH && w[1] == S_GHAIN && w[2] == S_DAL && w[3] == S_ALEF && w[4] == S_DAL) return 2; // بغداد
     if (sn == 5 && w[0] == S_BEH && w[1] == S_YEH && w[2] == S_REH && w[3] == S_WAW && w[4] == S_TEH) return 2; // بيروت
     if (sn == 5 && w[0] == S_AIN && w[1] == S_THEH && w[2] == S_MEEM && w[3] == S_ALEF && w[4] == S_NOON) return 2; // عثمان
@@ -386,11 +483,9 @@ inline uint8_t classify_diptote_surface(const uint8_t* s, size_t n, size_t st) {
     if (sn == 5 && (w[0] == S_ALEF_HAMZA_B || w[0] == S_ALEF) && w[1] == S_LAM && w[2] == S_YEH && w[3] == S_ALEF && w[4] == S_SEEN) return 2; // إلياس
     if (sn == 4 && w[0] == S_YEH && w[1] == S_WAW && w[2] == S_NOON && w[3] == S_SEEN) return 2; // يونس
     if (sn == 5 && w[0] == S_HEH && w[1] == S_ALEF && w[2] == S_REH && w[3] == S_WAW && w[4] == S_NOON) return 2; // هارون
-    if (sn == 5 && w[0] == S_ALEF_HAMZA_B && w[1] == S_SEEN && w[2] == S_HAH && w[3] == S_ALEF && w[4] == S_QAF) return 2; // إسحاق
     if (sn == 6 && w[0] == S_SEEN && w[1] == S_LAM && w[2] == S_YEH && w[3] == S_MEEM && w[4] == S_ALEF && w[5] == S_NOON) return 2; // سليمان
     if (sn == 7 && (w[0] == S_ALEF_HAMZA_B || w[0] == S_ALEF) && w[1] == S_SEEN && w[2] == S_REH && w[3] == S_ALEF && w[4] == S_YEH_HAMZA && w[5] == S_YEH && w[6] == S_LAM) return 2;
     if (sn == 7 && w[0] == S_ALEF_HAMZA_B && w[1] == S_BEH && w[2] == S_REH && w[3] == S_ALEF && w[4] == S_HEH && w[5] == S_YEH && w[6] == S_MEEM) return 2;
-    if (sn == 7 && w[0] == S_ALEF_HAMZA_B && w[1] == S_SEEN && w[2] == S_MEEM && w[3] == S_ALEF && w[4] == S_AIN && w[5] == S_YEH && w[6] == S_LAM) return 2;
     if (sn == 6 && w[0] == S_DAL && w[1] == S_ALEF && w[2] == S_REH && w[3] == S_FEH && w[4] == S_WAW && w[5] == S_REH) return 2;
     if (sn == 5 && w[0] == S_QAF && w[1] == S_REH && w[2] == S_TAH && w[3] == S_ALEF && w[4] == S_JEEM) return 2;
     if (sn == 7 && w[0] == S_NOON && w[1] == S_YEH && w[2] == S_WAW && w[3] == S_YEH && w[4] == S_WAW && w[5] == S_REH && w[6] == S_KAF) return 2;
@@ -405,6 +500,54 @@ inline uint8_t classify_diptote_surface(const uint8_t* s, size_t n, size_t st) {
     if (sn == 5 && w[0] == S_ALEF_HAMZA_A && w[1] == S_REH && w[2] == S_YEH && w[3] == S_HAH && w[4] == S_ALEF) return 2;
     if (sn == 5 && w[0] == S_NOON && w[1] == S_ALEF && w[2] == S_BEH && w[3] == S_LAM && w[4] == S_SEEN) return 2;
     return 0;
+}
+
+inline bool is_extra_proper_diptote_stem(const uint8_t* w, size_t sn) {
+    // Verified zero-homograph proper diptotes (excluding قطر/حسان/عمران/عمان) — used ONLY in Post-Rule 0K
+    if (sn == 7 && w[0] == S_BEH && w[1] == S_ALEF && w[2] == S_KAF && w[3] == S_SEEN && w[4] == S_TEH && w[5] == S_ALEF && w[6] == S_NOON) return true; // باكستان
+    if (sn == 9 && (w[0] == S_ALEF_HAMZA_A || w[0] == S_ALEF) && w[1] == S_FEH && w[2] == S_GHAIN && w[3] == S_ALEF && w[4] == S_NOON && w[5] == S_SEEN && w[6] == S_TEH && w[7] == S_ALEF && w[8] == S_NOON) return true; // أفغانستان
+    if (sn == 7 && w[0] == S_KAF && w[1] == S_REH && w[2] == S_DAL && w[3] == S_SEEN && w[4] == S_TEH && w[5] == S_ALEF && w[6] == S_NOON) return true; // كردستان
+    if (sn == 7 && w[0] == S_TEH && w[1] == S_REH && w[2] == S_KAF && w[3] == S_SEEN && w[4] == S_TEH && w[5] == S_ALEF && w[6] == S_NOON) return true; // تركستان
+    if (sn == 9 && w[0] == S_KAF && w[1] == S_ALEF && w[2] == S_ZAIN && w[3] == S_ALEF && w[4] == S_KHAH && w[5] == S_SEEN && w[6] == S_TEH && w[7] == S_ALEF && w[8] == S_NOON) return true; // كازاخستان
+    if (sn == 9 && (w[0] == S_ALEF_HAMZA_A || w[0] == S_ALEF) && w[1] == S_WAW && w[2] == S_ZAIN && w[3] == S_BEH && w[4] == S_KAF && w[5] == S_SEEN && w[6] == S_TEH && w[7] == S_ALEF && w[8] == S_NOON) return true; // أوزبكستان
+    if (sn == 5 && w[0] == S_LAM && w[1] == S_BEH && w[2] == S_NOON && w[3] == S_ALEF && w[4] == S_NOON) return true; // لبنان
+    if (sn == 6 && w[0] == S_FEH && w[1] == S_LAM && w[2] == S_SEEN && w[3] == S_TAH && w[4] == S_YEH && w[5] == S_NOON) return true; // فلسطين
+    if (sn == 4 && w[0] == S_QAF && w[1] == S_BEH && w[2] == S_REH && w[3] == S_SAD) return true; // قبرص
+    if (sn == 4 && w[0] == S_TEH && w[1] == S_BEH && w[2] == S_WAW && w[3] == S_KAF) return true; // تبوك
+    if (sn == 6 && w[0] == S_HAH && w[1] == S_DAD && w[2] == S_REH && w[3] == S_MEEM && w[4] == S_WAW && w[5] == S_TEH) return true; // حضرموت
+    if (sn == 5 && w[0] == S_BEH && w[1] == S_AIN && w[2] == S_LAM && w[3] == S_BEH && w[4] == S_KAF) return true; // بعلبك
+    if (sn == 5 && w[0] == S_JEEM && w[1] == S_REH && w[2] == S_JEEM && w[3] == S_ALEF && w[4] == S_NOON) return true; // جرجان
+    if (sn == 6 && w[0] == S_KHAH && w[1] == S_REH && w[2] == S_ALEF && w[3] == S_SEEN && w[4] == S_ALEF && w[5] == S_NOON) return true; // خراسان
+    if (sn == 6 && (w[0] == S_ALEF_HAMZA_A || w[0] == S_ALEF) && w[1] == S_SAD && w[2] == S_BEH && w[3] == S_HEH && w[4] == S_ALEF && w[5] == S_NOON) return true; // أصبهان
+    if (sn == 7 && w[0] == S_NOON && w[1] == S_YEH && w[2] == S_SEEN && w[3] == S_ALEF && w[4] == S_BEH && w[5] == S_WAW && w[6] == S_REH) return true; // نيسابور
+    if (sn == 6 && w[0] == S_SEEN && w[1] == S_MEEM && w[2] == S_REH && w[3] == S_QAF && w[4] == S_NOON && w[5] == S_DAL) return true; // سمرقند
+    if (sn == 5 && w[0] == S_HAH && w[1] == S_MEEM && w[2] == S_DAL && w[3] == S_ALEF && w[4] == S_NOON) return true; // حمدان
+    if (sn == 5 && w[0] == S_AIN && w[1] == S_DAL && w[2] == S_NOON && w[3] == S_ALEF && w[4] == S_NOON) return true; // عدنان
+    if (sn == 5 && w[0] == S_QAF && w[1] == S_HAH && w[2] == S_TAH && w[3] == S_ALEF && w[4] == S_NOON) return true; // قحطان
+    if (sn == 5 && w[0] == S_MEEM && w[1] == S_REH && w[2] == S_WAW && w[3] == S_ALEF && w[4] == S_NOON) return true; // مروان
+    if (sn == 4 && w[0] == S_AIN && w[1] == S_FEH && w[2] == S_ALEF && w[3] == S_NOON) return true; // عفان
+    if (sn == 5 && w[0] == S_LAM && w[1] == S_QAF && w[2] == S_MEEM && w[3] == S_ALEF && w[4] == S_NOON) return true; // لقمان
+    if (sn == 5 && w[0] == S_JEEM && w[1] == S_BEH && w[2] == S_REH && w[3] == S_YEH && w[4] == S_LAM) return true; // جبريل
+    if (sn == 7 && w[0] == S_MEEM && w[1] == S_YEH && w[2] == S_KAF && w[3] == S_ALEF && w[4] == S_YEH_HAMZA && w[5] == S_YEH && w[6] == S_LAM) return true; // ميكائيل
+    if (sn == 5 && w[0] == S_FEH && w[1] == S_REH && w[2] == S_AIN && w[3] == S_WAW && w[4] == S_NOON) return true; // فرعون
+    if (sn == 5 && w[0] == S_HEH && w[1] == S_ALEF && w[2] == S_MEEM && w[3] == S_ALEF && w[4] == S_NOON) return true; // هامان
+    if (sn == 5 && w[0] == S_QAF && w[1] == S_ALEF && w[2] == S_REH && w[3] == S_WAW && w[4] == S_NOON) return true; // قارون
+    if (sn == 5 && w[0] == S_TAH && w[1] == S_ALEF && w[2] == S_LAM && w[3] == S_WAW && w[4] == S_TEH) return true; // طالوت
+    if (sn == 5 && w[0] == S_JEEM && w[1] == S_ALEF && w[2] == S_LAM && w[3] == S_WAW && w[4] == S_TEH) return true; // جالوت
+    if (sn == 4 && w[0] == S_JEEM && w[1] == S_HEH && w[2] == S_NOON && w[3] == S_MEEM) return true; // جهنم
+    return false;
+}
+
+inline bool is_extra_proper_diptote(const uint8_t* s, size_t n) {
+    if (is_extra_proper_diptote_stem(s, n)) return true;
+    if (n >= 5 && (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_BEH || s[0] == S_KAF || s[0] == S_LAM)) {
+        if (is_extra_proper_diptote_stem(s + 1, n - 1)) return true;
+        if (n >= 6 && (s[0] == S_WAW || s[0] == S_FEH) &&
+            (s[1] == S_BEH || s[1] == S_KAF || s[1] == S_LAM)) {
+            if (is_extra_proper_diptote_stem(s + 2, n - 2)) return true;
+        }
+    }
+    return false;
 }
 
 inline uint32_t fnv1a_32_syms(const uint8_t* s, size_t n) {
@@ -492,8 +635,22 @@ inline bool is_declinable_prep_noun(const uint8_t* s, size_t n) {
     return false;
 }
 
+inline uint8_t classify_diptote_surface_with_pre(const uint8_t* s, size_t n, size_t st) {
+    uint8_t r = classify_diptote_surface(s, n, st);
+    if (r != 0 || st != 0 || n < 4) return r;
+    if (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_BEH || s[0] == S_KAF || s[0] == S_LAM) {
+        r = classify_diptote_surface(s, n, 1);
+        if (r != 0) return r;
+        if (n >= 5 && (s[0] == S_WAW || s[0] == S_FEH) &&
+            (s[1] == S_BEH || s[1] == S_KAF || s[1] == S_LAM)) {
+            return classify_diptote_surface(s, n, 2);
+        }
+    }
+    return 0;
+}
+
 inline bool is_diptote_surface(const uint8_t* s, size_t n, size_t st) {
-    return classify_diptote_surface(s, n, st) != 0;
+    return classify_diptote_surface_with_pre(s, n, st) != 0;
 }
 
 inline uint8_t classify_diptote_stem(const uint8_t* s, size_t n, size_t st, const uint8_t* d) {
@@ -502,8 +659,25 @@ inline uint8_t classify_diptote_stem(const uint8_t* s, size_t n, size_t st, cons
     const uint8_t* w = s + st;
     const uint8_t* wd = d + st;
     uint8_t surf = classify_diptote_surface(s, n, st);
-    if (surf != 0) return surf;
-    if (w[sn - 1] == S_TEH_MARBUTA) return 0;
+    if (surf == 2) return 2;
+    if (st == 0 && n >= 4 && (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_BEH || s[0] == S_KAF || s[0] == S_LAM)) {
+        uint8_t ps = classify_diptote_surface_with_pre(s, n, 0);
+        if (ps == 2) return 2;
+        if ((s[0] == S_WAW || s[0] == S_FEH) && d[0] == DIAC_FATHA) {
+            uint8_t pr = classify_diptote_stem(s, n, 1, d);
+            if (pr != 0) return pr;
+        } else if ((s[0] == S_BEH || s[0] == S_LAM) && d[0] == DIAC_KASRA) {
+            uint8_t pr = classify_diptote_stem(s, n, 1, d);
+            if (pr != 0) return pr;
+        }
+    }
+    if (w[sn - 1] == S_TEH_MARBUTA) {
+        if (sn == 4 && wd[0] == DIAC_DAMMA && wd[1] == DIAC_FATHA && diac_has_shadda(wd[2])) {
+            if (w[0] == S_REH && w[1] == S_QAF && w[2] == S_YEH) return 2;   // رُقَيَّة
+            if (w[0] == S_SEEN && w[1] == S_MEEM && w[2] == S_YEH) return 2; // سُمَيَّة
+        }
+        return 0;
+    }
     if (sn == 5 && w[2] == S_ALEF && w[4] != S_ALEF && w[4] != S_ALEF_MAKSURA) {
         if (w[3] == S_YEH_HAMZA && wd[0] == DIAC_FATHA) return 1;
         if (w[0] == S_MEEM && wd[0] == DIAC_FATHA && wd[1] == DIAC_FATHA) return 1;
@@ -518,7 +692,7 @@ inline uint8_t classify_diptote_stem(const uint8_t* s, size_t n, size_t st, cons
         wd[2] == DIAC_FATHA && w[3] != S_ALEF && w[3] != S_ALEF_MAKSURA) {
         return 1;
     }
-    if (sn == 3 && w[0] == S_ALEF_MADDA && w[1] == S_KHAH && w[2] == S_REH && wd[0] == DIAC_FATHA) {
+    if (sn == 3 && w[0] == S_ALEF_MADDA && w[1] == S_KHAH && w[2] == S_REH && wd[1] == DIAC_FATHA) {
         return 1;
     }
     if (sn >= 5 && w[sn - 2] == S_ALEF && w[sn - 1] == S_HAMZA &&
@@ -536,6 +710,9 @@ inline uint8_t classify_diptote_stem(const uint8_t* s, size_t n, size_t st, cons
         !(w[0] == S_BEH && w[1] == S_REH && w[2] == S_HEH) &&
         !(w[0] == S_QAF && w[1] == S_REH) &&
         !(w[0] == S_MEEM && w[1] == S_KAF) &&
+        !(w[0] == S_AIN && w[1] == S_NOON && w[2] == S_WAW) &&
+        !(w[0] == S_HAH && w[1] == S_REH && w[2] == S_MEEM) &&
+        !(w[0] == S_SEEN && w[1] == S_HEH && w[2] == S_MEEM) &&
         ((wd[1] == DIAC_SUKUN && (wd[0] == DIAC_FATHA || wd[0] == DIAC_DAMMA || wd[0] == DIAC_KASRA)) ||
          (wd[1] == DIAC_SHADDA_FATHA && wd[0] == DIAC_FATHA))) {
         return 1; // عُثْمَان، حَمْدَان، مَرْوَان، سَلْمَان، عَدْنَان، عَفَّان، حَسَّان
@@ -711,6 +888,23 @@ inline bool is_kana_verb_word(const uint8_t* s, size_t n) {
     if (sn == 4 && is_imperf_prefix(w[0]) && w[1] == S_KAF && w[2] == S_WAW && w[3] == S_NOON) {
         return true; // يكون / تكون / نكون / أكون
     }
+    // أخوات كان (أصبح/صار/بات/ظل/ليس/أمسى/أضحى وتصاريفها القياسية)
+    if ((sn == 4 || sn == 5) && w[0] == S_ALEF_HAMZA_A && w[1] == S_SAD && w[2] == S_BEH && w[3] == S_HAH &&
+        (sn == 4 || w[4] == S_TEH)) return true; // أصبح / أصبحت
+    if (sn == 4 && is_imperf_prefix(w[0]) && w[1] == S_SAD && w[2] == S_BEH && w[3] == S_HAH) return true; // يصبح / تصبح
+    if ((sn == 3 || sn == 4) && w[0] == S_SAD && w[1] == S_ALEF && w[2] == S_REH &&
+        (sn == 3 || w[3] == S_TEH)) return true; // صار / صارت
+    if (sn == 4 && is_imperf_prefix(w[0]) && w[1] == S_SAD && w[2] == S_YEH && w[3] == S_REH) return true; // يصير / تصير
+    if ((sn == 3 || sn == 4) && w[0] == S_BEH && w[1] == S_ALEF && w[2] == S_TEH &&
+        (sn == 3 || w[3] == S_TEH)) return true; // بات / باتت
+    if ((sn == 2 || sn == 3) && w[0] == S_ZAH && w[1] == S_LAM && (sn == 2 || w[2] == S_TEH)) return true; // ظل / ظلت
+    if (sn == 3 && is_imperf_prefix(w[0]) && w[1] == S_ZAH && w[2] == S_LAM) return true; // يظل / تظل
+    if (sn == 4 && is_imperf_prefix(w[0]) && w[1] == S_BEH && w[2] == S_YEH && w[3] == S_TEH) return true; // يبيت / تبيت
+    if ((sn == 3 || sn == 4) && w[0] == S_LAM && w[1] == S_YEH && w[2] == S_SEEN &&
+        (sn == 3 || w[3] == S_TEH)) return true; // ليس / ليست
+    if ((sn == 4 || sn == 5) && w[0] == S_ALEF_HAMZA_A &&
+        ((w[1] == S_MEEM && w[2] == S_SEEN) || (w[1] == S_DAD && w[2] == S_HAH)) &&
+        ((sn == 4 && w[3] == S_ALEF_MAKSURA) || (sn == 5 && w[3] == S_TEH && w[4] == S_TEH))) return true; // أمسى/أضحى
     return false;
 }
 
@@ -723,6 +917,16 @@ inline bool is_afal_maksura_elative(const uint8_t* w, size_t len) {
            (w[1] == S_WAW && w[2] == S_LAM) ||  // أولى
            (w[1] == S_REH && w[2] == S_QAF) ||  // أرقى
            (w[1] == S_GHAIN && w[2] == S_LAM) || // أغلى
+           (w[1] == S_GHAIN && w[2] == S_NOON) || // أغنى
+           (w[1] == S_QAF && w[2] == S_WAW) ||  // أقوى
+           (w[1] == S_THAL && w[2] == S_KAF) || // أذكى
+           (w[1] == S_BEH && w[2] == S_QAF) ||  // أبقى
+           (w[1] == S_WAW && w[2] == S_FEH) ||  // أوفى
+           (w[1] == S_HAH && w[2] == S_REH) ||  // أحرى
+           (w[1] == S_JEEM && w[2] == S_DAL) || // أجدى
+           (w[1] == S_DAL && w[2] == S_AIN) ||  // أدعى
+           (w[1] == S_QAF && w[2] == S_SEEN) || // أقسى
+           (w[1] == S_SAD && w[2] == S_FEH) ||  // أصفى
            (w[1] == S_HAH && w[2] == S_LAM);    // أحلى
 }
 
@@ -801,6 +1005,19 @@ inline bool is_yeh_noun_stem(const uint8_t* s, size_t n, size_t st) {
     if (sn == 4 && w[1] == S_QAF && w[2] == S_YEH && w[3] == S_NOON) return true; // يقين
     if (sn == 4 && w[1] == S_TEH && w[2] == S_YEH && w[3] == S_MEEM) return true; // يتيم
     if (sn == 4 && w[1] == S_HEH && w[2] == S_WAW && w[3] == S_DAL) return true; // يهود
+    return false;
+}
+
+inline bool is_yeh_noun_stem_ext(const uint8_t* s, size_t n, size_t st) {
+    if (is_yeh_noun_stem(s, n, st)) return true;
+    if (n <= st + 2 || s[st] != S_YEH) return false;
+    const size_t sn = n - st;
+    const uint8_t* w = s + st;
+    if (sn >= 4 && w[1] == S_WAW && w[2] == S_MEEM &&
+        (w[3] == S_HEH || w[3] == S_YEH || w[3] == S_ALEF ||
+         w[3] == S_KAF || w[3] == S_NOON || w[3] == S_TEH_MARBUTA ||
+         (sn == 5 && w[3] == S_YEH_HAMZA && w[4] == S_THAL))) return true; // يومه/يومي/يومين/يومئذ
+    if (sn >= 4 && w[1] == S_MEEM && w[2] == S_YEH && w[3] == S_NOON) return true; // يمينه/يمينها
     return false;
 }
 
@@ -917,6 +1134,101 @@ struct BeamNode {
 
 } // namespace
 
+struct Diacritizer::WorkerPool {
+    std::mutex busy_mtx;
+    std::mutex mtx;
+    std::condition_variable cv_work;
+    std::condition_variable cv_done;
+    std::vector<std::thread> workers;
+    bool stop = false;
+    uint64_t gen = 0;
+    size_t active_workers = 0;
+    size_t done_workers = 0;
+    const Diacritizer* eng = nullptr;
+    const std::string* in_lines = nullptr;
+    std::string* out_lines = nullptr;
+    size_t count = 0;
+    size_t chunk = 1;
+    RunOptions opts{};
+    std::atomic<size_t> next_idx{0};
+
+    ~WorkerPool() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            stop = true;
+        }
+        cv_work.notify_all();
+        for (auto& w : workers) {
+            if (w.joinable()) w.join();
+        }
+    }
+
+    void spawn_one_locked(size_t tid, uint64_t init_gen) {
+        workers.emplace_back([this, tid, init_gen]() {
+            uint64_t my_gen = init_gen;
+            while (true) {
+                {
+                    std::unique_lock<std::mutex> lk(mtx);
+                    cv_work.wait(lk, [&]() { return stop || (gen != my_gen && tid < active_workers); });
+                    if (stop) return;
+                    my_gen = gen;
+                }
+                while (true) {
+                    const size_t s = next_idx.fetch_add(chunk, std::memory_order_relaxed);
+                    if (s >= count) break;
+                    const size_t e = std::min<size_t>(count, s + chunk);
+                    for (size_t i = s; i < e; ++i) {
+                        out_lines[i] = eng->diacritize(in_lines[i].data(), in_lines[i].size(), opts);
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lk(mtx);
+                    if (++done_workers == active_workers) {
+                        cv_done.notify_one();
+                    }
+                }
+            }
+        });
+    }
+
+    bool run(const Diacritizer* e, const std::string* in_l, std::string* out_l,
+             size_t n, int nt, size_t chunk_sz, const RunOptions& o) {
+        std::unique_lock<std::mutex> blk(busy_mtx, std::try_to_lock);
+        if (!blk.owns_lock()) return false;
+        const size_t needed_bg = static_cast<size_t>(nt - 1);
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            eng = e;
+            in_lines = in_l;
+            out_lines = out_l;
+            count = n;
+            chunk = chunk_sz;
+            opts = o;
+            next_idx.store(0, std::memory_order_relaxed);
+            done_workers = 0;
+            active_workers = needed_bg;
+            while (workers.size() < needed_bg) {
+                spawn_one_locked(workers.size(), gen);
+            }
+            ++gen;
+        }
+        cv_work.notify_all();
+        while (true) {
+            const size_t s = next_idx.fetch_add(chunk_sz, std::memory_order_relaxed);
+            if (s >= n) break;
+            const size_t ed = std::min<size_t>(n, s + chunk_sz);
+            for (size_t i = s; i < ed; ++i) {
+                out_l[i] = e->diacritize(in_l[i].data(), in_l[i].size(), o);
+            }
+        }
+        {
+            std::unique_lock<std::mutex> lk(mtx);
+            cv_done.wait(lk, [&]() { return done_workers == active_workers; });
+        }
+        return true;
+    }
+};
+
 Diacritizer::Diacritizer() {
     for (uint32_t i = 0; i < NUM_WEIGHTS; ++i) weights_[i] = DEFAULT_WEIGHTS[i];
     for (uint32_t i = 0; i < NUM_V7_WEIGHTS; ++i) v7_weights_[i] = DEFAULT_V7_WEIGHTS[i];
@@ -924,9 +1236,19 @@ Diacritizer::Diacritizer() {
     for (uint32_t i = 0; i < NUM_V9_WEIGHTS; ++i) v9_weights_[i] = DEFAULT_V9_WEIGHTS[i];
 }
 
-Diacritizer::~Diacritizer() { unload(); }
+Diacritizer::~Diacritizer() {
+    {
+        std::lock_guard<std::mutex> lk(pool_mu_);
+        pool_.reset();
+    }
+    unload();
+}
 
 void Diacritizer::unload() {
+    {
+        std::lock_guard<std::mutex> lk(pool_mu_);
+        pool_.reset();
+    }
 #ifdef _WIN32
     if (mapped_ptr_) {
         UnmapViewOfFile(mapped_ptr_);
@@ -963,6 +1285,8 @@ void Diacritizer::unload() {
     word_meta_ = nullptr;
     word_meta_v3_ = nullptr;
     word_meta_v8_ = nullptr;
+    word_meta_3b_base_ = nullptr;
+    word_meta_3b_ = nullptr;
     candidates_ = nullptr;
     candidates_v3_ = nullptr;
     candidates_v5_ = nullptr;
@@ -986,20 +1310,25 @@ void Diacritizer::unload() {
     bigrams_ = BigramTable();
     ngrams_ = NgramTableV6();
     core_bg_ = CoreBgTableV7();
-    oov_trees_ = FlatTreeEnsemble();
-    irab_trees_ = FlatTreeEnsemble();
-    irab2_trees_ = FlatTreeEnsemble();
-    core2_trees_ = FlatTreeEnsemble();
-    morph_trees_ = FlatTreeEnsemble();
-    ++cache_epoch_;
+    oov_trees_.clear();
+    irab_trees_.clear();
+    irab2_trees_.clear();
+    core2_trees_.clear();
+    morph_trees_.clear();
+    bump_cache_epoch();
 }
 
 bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
     unload();
 #ifdef _WIN32
     // UTF-8 path -> UTF-16, so folders with non-ASCII names (an Arabic Windows user name) open too.
-    std::wstring wpath(MultiByteToWideChar(CP_UTF8, 0, model_path.c_str(), -1, nullptr, 0), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, model_path.c_str(), -1, &wpath[0], (int)wpath.size());
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, model_path.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) {
+        if (err_msg) *err_msg = "Invalid model path encoding";
+        return false;
+    }
+    std::wstring wpath(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, model_path.c_str(), -1, &wpath[0], wlen);
     HANDLE hFile = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) {
@@ -1007,7 +1336,8 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         return false;
     }
     LARGE_INTEGER li{};
-    if (!GetFileSizeEx(hFile, &li) || li.QuadPart < static_cast<LONGLONG>(sizeof(FileHeader))) {
+    if (!GetFileSizeEx(hFile, &li) || li.QuadPart < static_cast<LONGLONG>(sizeof(FileHeader)) ||
+        li.QuadPart > (512LL << 20)) {
         CloseHandle(hFile);
         if (err_msg) *err_msg = "Invalid or empty model file";
         return false;
@@ -1035,7 +1365,8 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         return false;
     }
     struct stat st {};
-    if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(FileHeader))) {
+    if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(FileHeader)) ||
+        st.st_size > static_cast<off_t>(512u << 20)) {
         close(fd);
         if (err_msg) *err_msg = "Invalid or empty model file";
         return false;
@@ -1051,34 +1382,220 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
     mapped_ptr_ = ptr;
     mapped_size_ = fsize;
     const auto* base = static_cast<const uint8_t*>(ptr);
+    bool verify_crc = false;
+    uint32_t expected_crc = 0;
+    std::atomic<uint32_t> computed_crc{0};
+    std::thread crc_thread;
+    auto join_crc = [&]() {
+        if (crc_thread.joinable()) crc_thread.join();
+    };
+    struct CrcThreadGuard {
+        std::thread& t;
+        ~CrcThreadGuard() { if (t.joinable()) t.join(); }
+    } crc_guard{crc_thread};
+    auto fail_load = [&](const char* msg) -> bool {
+        join_crc();
+        unload();
+        if (err_msg) *err_msg = msg;
+        return false;
+    };
     if (fsize >= sizeof(CompressedFileHeader) &&
         reinterpret_cast<const CompressedFileHeader*>(base)->magic == TASH_COMP_MAGIC) {
         const auto* ch = reinterpret_cast<const CompressedFileHeader*>(base);
-        if (ch->method != TASH_COMP_DEFLATE ||
+        if ((ch->method != TASH_COMP_DEFLATE &&
+             ch->method != TASH_COMP_DEFLATE_PF &&
+             ch->method != TASH_COMP_DEFLATE_PF_MT &&
+             ch->method != TASH_COMP_DEFLATE_PF_PAR) ||
             ch->uncompressed_size < sizeof(FileHeader) ||
             ch->uncompressed_size > (512u << 20)) {
-            unload();
-            if (err_msg) *err_msg = "Invalid compressed model header";
-            return false;
+            return fail_load("Invalid compressed model header");
         }
         const size_t decomp_sz = ch->uncompressed_size;
-        std::unique_ptr<uint8_t[]> decomp(new uint8_t[decomp_sz]);
-        size_t written = 0;
-        bool ok = tiny_inflate_raw(
-            base + sizeof(CompressedFileHeader),
-            fsize - sizeof(CompressedFileHeader),
-            decomp.get(), decomp_sz, &written);
-        if (!ok || written != decomp_sz ||
-            crc32_ieee(decomp.get(), decomp_sz) != ch->crc32) {
+        expected_crc = ch->crc32;
+        std::unique_ptr<uint8_t[]> decomp;
+        if (ch->method == TASH_COMP_DEFLATE) {
+            decomp.reset(new uint8_t[decomp_sz]);
+            size_t written = 0;
+            bool ok = tiny_inflate_raw(
+                base + sizeof(CompressedFileHeader),
+                fsize - sizeof(CompressedFileHeader),
+                decomp.get(), decomp_sz, &written);
+            if (!ok || written != decomp_sz) {
+                return fail_load("Failed to decompress model payload");
+            }
             unload();
-            if (err_msg) *err_msg = "Failed to decompress or verify model checksum";
-            return false;
+        } else if (ch->method == TASH_COMP_DEFLATE_PF) {
+            const size_t pf_cap = decomp_sz + 65536u;
+            std::unique_ptr<uint8_t[]> pf_buf(new uint8_t[pf_cap]);
+            size_t written = 0;
+            bool ok = tiny_inflate_raw(
+                base + sizeof(CompressedFileHeader),
+                fsize - sizeof(CompressedFileHeader),
+                pf_buf.get(), pf_cap, &written);
+            if (!ok || written == 0) {
+                return fail_load("Failed to decompress model payload");
+            }
+            unload();
+            decomp.reset(new uint8_t[decomp_sz]);
+            if (!unfilter_tash_image(pf_buf.get(), written, decomp.get(), decomp_sz)) {
+                return fail_load("Failed to unfilter model payload");
+            }
+            pf_buf.reset();
+        } else if (ch->method == TASH_COMP_DEFLATE_PF_MT) {
+            const uint32_t num_chunks = ch->flags;
+            if (num_chunks == 0 || num_chunks > 16u) {
+                return fail_load("Invalid multi-chunk count in model header");
+            }
+            const size_t hdr_bytes = sizeof(CompressedFileHeader) + static_cast<size_t>(num_chunks) * sizeof(CompressedChunkEntry);
+            if (hdr_bytes > fsize) {
+                return fail_load("Truncated multi-chunk table in model");
+            }
+            CompressedChunkEntry chunks[16]{};
+            std::memcpy(chunks, base + sizeof(CompressedFileHeader), static_cast<size_t>(num_chunks) * sizeof(CompressedChunkEntry));
+            size_t comp_off[16]{};
+            size_t pf_off[16]{};
+            uint64_t total_comp = 0;
+            uint64_t total_pf = 0;
+            const uint64_t max_pf = static_cast<uint64_t>(decomp_sz) + (1u << 20);
+            for (uint32_t c = 0; c < num_chunks; ++c) {
+                if (chunks[c].comp_size == 0 || chunks[c].uncomp_size == 0) {
+                    return fail_load("Empty chunk in multi-chunk model");
+                }
+                comp_off[c] = static_cast<size_t>(hdr_bytes + total_comp);
+                pf_off[c] = static_cast<size_t>(total_pf);
+                total_comp += chunks[c].comp_size;
+                total_pf += chunks[c].uncomp_size;
+                if (total_comp > fsize - hdr_bytes || total_pf > max_pf) {
+                    return fail_load("Multi-chunk sizes out of bounds");
+                }
+            }
+            if (hdr_bytes + total_comp != fsize || total_pf == 0) {
+                return fail_load("Multi-chunk payload size mismatch");
+            }
+            std::unique_ptr<uint8_t[]> pf_buf(new uint8_t[static_cast<size_t>(total_pf)]);
+            std::atomic<bool> all_ok{true};
+            auto inflate_chunk = [&](uint32_t c) {
+                size_t w = 0;
+                const bool ok = tiny_inflate_raw(
+                    base + comp_off[c],
+                    chunks[c].comp_size,
+                    pf_buf.get() + pf_off[c],
+                    chunks[c].uncomp_size,
+                    &w);
+                if (!ok || w != chunks[c].uncomp_size) {
+                    all_ok.store(false, std::memory_order_relaxed);
+                }
+            };
+            if (num_chunks > 1u) {
+                std::vector<std::thread> workers;
+                workers.reserve(num_chunks - 1u);
+                for (uint32_t c = 1u; c < num_chunks; ++c) {
+                    workers.emplace_back(inflate_chunk, c);
+                }
+                inflate_chunk(0u);
+                for (auto& w : workers) w.join();
+            } else {
+                inflate_chunk(0u);
+            }
+            if (!all_ok.load(std::memory_order_relaxed)) {
+                return fail_load("Failed to parallel-decompress model payload");
+            }
+            unload();
+            decomp.reset(new uint8_t[decomp_sz]);
+            if (!unfilter_tash_image(pf_buf.get(), static_cast<size_t>(total_pf), decomp.get(), decomp_sz)) {
+                return fail_load("Failed to unfilter model payload");
+            }
+            pf_buf.reset();
+        } else {
+            const uint32_t num_chunks = ch->flags;
+            if (num_chunks == 0 || num_chunks > 32u) {
+                return fail_load("Invalid parallel-stream chunk count in model header");
+            }
+            const size_t hdr_bytes = sizeof(CompressedFileHeader) + static_cast<size_t>(num_chunks) * sizeof(CompressedChunkEntry);
+            if (hdr_bytes > fsize) {
+                return fail_load("Truncated parallel-stream chunk table in model");
+            }
+            CompressedChunkEntry chunks[32]{};
+            std::memcpy(chunks, base + sizeof(CompressedFileHeader), static_cast<size_t>(num_chunks) * sizeof(CompressedChunkEntry));
+            size_t comp_off[32]{};
+            uint64_t total_comp = 0;
+            uint32_t max_worker_uncomp = 0;
+            const uint64_t max_chunk_uncomp = static_cast<uint64_t>(decomp_sz) + (1u << 20);
+            for (uint32_t c = 0; c < num_chunks; ++c) {
+                if (chunks[c].comp_size == 0 || chunks[c].uncomp_size == 0 || chunks[c].uncomp_size > max_chunk_uncomp) {
+                    return fail_load("Invalid chunk size in parallel-stream model");
+                }
+                comp_off[c] = static_cast<size_t>(hdr_bytes + total_comp);
+                total_comp += chunks[c].comp_size;
+                if (total_comp > fsize - hdr_bytes) {
+                    return fail_load("Parallel-stream chunk offset out of bounds");
+                }
+                if (c >= 1u && chunks[c].uncomp_size > max_worker_uncomp) {
+                    max_worker_uncomp = chunks[c].uncomp_size;
+                }
+            }
+            if (hdr_bytes + total_comp != fsize) {
+                return fail_load("Parallel-stream payload size mismatch");
+            }
+            decomp.reset(new uint8_t[decomp_sz]());
+            {
+                std::unique_ptr<uint8_t[]> c0_buf(new uint8_t[chunks[0].uncomp_size]);
+                size_t w0 = 0;
+                const bool ok0 = tiny_inflate_raw(base + comp_off[0], chunks[0].comp_size,
+                                                  c0_buf.get(), chunks[0].uncomp_size, &w0);
+                if (!ok0 || w0 != chunks[0].uncomp_size ||
+                    !unfilter_tash_chunk(c0_buf.get(), chunks[0].uncomp_size, decomp.get(), decomp_sz)) {
+                    return fail_load("Failed to decode chunk 0 of parallel-stream model");
+                }
+            }
+            if (num_chunks > 1u) {
+                std::atomic<uint32_t> next_chunk{1u};
+                std::atomic<bool> all_ok{true};
+                const uint32_t n_workers = std::min<uint32_t>(4u, num_chunks - 1u);
+                auto worker_fn = [&]() {
+                    std::unique_ptr<uint8_t[]> scratch(new uint8_t[max_worker_uncomp]);
+                    while (all_ok.load(std::memory_order_relaxed)) {
+                        const uint32_t c = next_chunk.fetch_add(1u, std::memory_order_relaxed);
+                        if (c >= num_chunks) break;
+                        size_t w = 0;
+                        const bool ok = tiny_inflate_raw(
+                            base + comp_off[c],
+                            chunks[c].comp_size,
+                            scratch.get(),
+                            chunks[c].uncomp_size,
+                            &w);
+                        if (!ok || w != chunks[c].uncomp_size ||
+                            !unfilter_tash_chunk(scratch.get(), chunks[c].uncomp_size, decomp.get(), decomp_sz)) {
+                            all_ok.store(false, std::memory_order_relaxed);
+                            break;
+                        }
+                    }
+                };
+                if (n_workers > 1u) {
+                    std::vector<std::thread> workers;
+                    workers.reserve(n_workers - 1u);
+                    for (uint32_t wi = 1u; wi < n_workers; ++wi) {
+                        workers.emplace_back(worker_fn);
+                    }
+                    worker_fn();
+                    for (auto& w : workers) w.join();
+                } else {
+                    worker_fn();
+                }
+                if (!all_ok.load(std::memory_order_relaxed)) {
+                    return fail_load("Failed to parallel-decode parallel-stream model");
+                }
+            }
+            unload();
         }
-        unload();
         owned_buf_ = std::move(decomp);
         owned_size_ = decomp_sz;
         base = owned_buf_.get();
         fsize = owned_size_;
+        verify_crc = true;
+        crc_thread = std::thread([base, fsize, &computed_crc]() {
+            computed_crc.store(crc32_ieee(base, fsize), std::memory_order_release);
+        });
     }
     const auto* hdr2 = reinterpret_cast<const FileHeader*>(base);
     if (hdr2->magic != TASH_MAGIC ||
@@ -1087,9 +1604,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
          hdr2->version != TASH_VERSION_6 && hdr2->version != TASH_VERSION_7 &&
          hdr2->version != TASH_VERSION_8 &&
          hdr2->version != TASH_VERSION_9)) {
-        unload();
-        if (err_msg) *err_msg = "Bad magic or unsupported model version";
-        return false;
+        return fail_load("Bad magic or unsupported model version");
     }
     auto in_range = [fsize](uint64_t off, uint64_t bytes) { return off <= fsize && bytes <= fsize - off; };
 
@@ -1101,15 +1616,14 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
                              : ((hdr2->version == TASH_VERSION_7) ? sizeof(FileHeaderV7)
                              : ((hdr2->version == TASH_VERSION_6) ? sizeof(FileHeaderV6) : sizeof(FileHeaderV5))));
         if (fsize < min_v56) {
-            unload();
-            if (err_msg) *err_msg = "Truncated header";
-            return false;
+            return fail_load("Truncated header");
         }
         const auto* hdr5 = reinterpret_cast<const FileHeaderV5*>(base);
         const auto* hdr6 = (hdr2->version >= TASH_VERSION_6) ? reinterpret_cast<const FileHeaderV6*>(base) : nullptr;
         const auto* hdr7 = (hdr2->version >= TASH_VERSION_7) ? reinterpret_cast<const FileHeaderV7*>(base) : nullptr;
         const auto* hdr8 = (hdr2->version >= TASH_VERSION_8) ? reinterpret_cast<const FileHeaderV8*>(base) : nullptr;
         const auto* hdr9 = (hdr2->version >= TASH_VERSION_9) ? reinterpret_cast<const FileHeaderV9*>(base) : nullptr;
+        const bool compact_meta_3b = (hdr9 && (hdr9->v9_flags & V9F_COMPACT_META_3B) != 0);
         const bool compact_meta = (hdr9 && (hdr9->v9_flags & V9F_COMPACT_META) != 0);
         const bool cand5 = (hdr5->flags & 2u) != 0;
         const bool bg_int8 = (hdr5->flags & 4u) != 0;
@@ -1117,12 +1631,20 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         const uint32_t v7f = hdr7 ? hdr7->v7_flags : 0u;
         const bool compact_ng = (v7f & V7F_COMPACT_NGRAM) != 0;
         const bool compact_cb = (v7f & V7F_COMPACT_CORE_BG) != 0;
+        const bool compact_cb32 = (v7f & V7F_COMPACT_CORE_BG_32) != 0;
+        const bool compact_cb32b = (v7f & V7F_COMPACT_CORE_BG_32B) != 0;
+        const bool compact_cb8b = (v7f & V7F_COMPACT_CORE_BG_8B) != 0;
         const bool compact_val = (v7f & V7F_COMPACT_VALENCY) != 0;
+        const bool dict_val = (v7f & V7F_VALENCY_DICT) != 0;
+        const uint64_t wm_3b_base_bytes = (((static_cast<uint64_t>(hdr5->word_meta_count) + 31u) >> 5) * sizeof(uint32_t) + 7u) & ~7ull;
+        const uint64_t wm_bytes = compact_meta_3b
+            ? (wm_3b_base_bytes + uint64_t(hdr5->word_meta_count) * sizeof(WordMetaV9Compact))
+            : (uint64_t(hdr5->word_meta_count) * (compact_meta ? sizeof(WordMetaV8) : sizeof(WordMetaV3)));
         const uint64_t ng_bytes = hdr6 ? (compact_ng ? uint64_t(hdr6->ngram_capacity) : uint64_t(hdr6->ngram_capacity) * sizeof(NgramEntryV6)) : 0;
-        const uint64_t val_bytes = hdr7 ? (compact_val ? uint64_t(hdr7->valency_count) : uint64_t(hdr7->valency_count) * sizeof(uint32_t)) : 0;
-        const uint64_t cb_bytes = hdr7 ? (compact_cb ? uint64_t(hdr7->core_bg_capacity) : uint64_t(hdr7->core_bg_capacity) * sizeof(CoreBgEntryV7)) : 0;
+        const uint64_t val_bytes = hdr7 ? ((compact_val || dict_val) ? uint64_t(hdr7->valency_count) : uint64_t(hdr7->valency_count) * sizeof(uint32_t)) : 0;
+        const uint64_t cb_bytes = hdr7 ? ((compact_cb || compact_cb32 || compact_cb32b || compact_cb8b) ? uint64_t(hdr7->core_bg_capacity) : uint64_t(hdr7->core_bg_capacity) * sizeof(CoreBgEntryV7)) : 0;
         if (!in_range(hdr5->fst_blob_offset, hdr5->fst_blob_size) ||
-            !in_range(hdr5->word_meta_offset, uint64_t(hdr5->word_meta_count) * (compact_meta ? sizeof(WordMetaV8) : sizeof(WordMetaV3))) ||
+            !in_range(hdr5->word_meta_offset, wm_bytes) ||
             !in_range(hdr5->candidates_offset, uint64_t(hdr5->candidates_count) * (cand5 ? sizeof(WordCandidateV5) : sizeof(WordCandidateV3))) ||
             !in_range(hdr5->core_pool_offset, hdr5->core_pool_size) ||
             !in_range(hdr5->bg_row_off_offset, uint64_t(hdr5->bg_row_off_count) * sizeof(uint32_t)) ||
@@ -1144,9 +1666,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             (hdr8 && hdr8->core2_trees_size > 0 && !in_range(hdr8->core2_trees_offset, hdr8->core2_trees_size)) ||
             (hdr8 && hdr8->v8_weights_count > 0 && !in_range(hdr8->v8_weights_offset, uint64_t(hdr8->v8_weights_count) * sizeof(int32_t))) ||
             (hdr9 && hdr9->neural_irab_size > 0 && !in_range(hdr9->neural_irab_offset, hdr9->neural_irab_size))) {
-            unload();
-            if (err_msg) *err_msg = "Model sections exceed file bounds";
-            return false;
+            return fail_load("Model sections exceed file bounds");
         }
         is_v5_ = true;
         is_v7_ = (hdr7 != nullptr);
@@ -1156,42 +1676,44 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         vocab_count_ = hdr5->word_meta_count;
         if (hdr9 && (hdr9->v9_flags & V9F_DUAL_FST) != 0) {
             if (hdr5->fst_blob_size < 8u) {
-                unload();
-                if (err_msg) *err_msg = "Invalid v9 dual FST header";
-                return false;
+                return fail_load("Invalid v9 dual FST header");
             }
             const uint8_t* fp = base + hdr5->fst_blob_offset;
             uint32_t p_sz = 0, bv = 0;
             std::memcpy(&p_sz, fp, 4);
             std::memcpy(&bv, fp + 4, 4);
-            const size_t p_off = 8u;
-            const size_t ext_off = (p_off + p_sz + 7u) & ~size_t(7u);
-            if (p_off + p_sz > hdr5->fst_blob_size || ext_off > hdr5->fst_blob_size ||
-                !fst_.init_v5(fp + p_off, p_sz)) {
-                unload();
-                if (err_msg) *err_msg = "Invalid v9 primary FST blob";
-                return false;
+            const uint64_t p_off = 8u;
+            const uint64_t ext_off = (p_off + static_cast<uint64_t>(p_sz) + 7u) & ~uint64_t(7u);
+            if (p_off + static_cast<uint64_t>(p_sz) > hdr5->fst_blob_size || ext_off > hdr5->fst_blob_size ||
+                !fst_.init_v5(fp + static_cast<size_t>(p_off), p_sz)) {
+                return fail_load("Invalid v9 primary FST blob");
             }
-            if (ext_off < hdr5->fst_blob_size && !fst_ext_.init_v5(fp + ext_off, static_cast<uint32_t>(hdr5->fst_blob_size - ext_off))) {
-                unload();
-                if (err_msg) *err_msg = "Invalid v9 overlay FST blob";
-                return false;
+            if (ext_off < hdr5->fst_blob_size &&
+                !fst_ext_.init_v5(fp + static_cast<size_t>(ext_off), static_cast<uint32_t>(hdr5->fst_blob_size - ext_off))) {
+                return fail_load("Invalid v9 overlay FST blob");
             }
             base_vocab_count_ = bv;
             fst_nodes_count_ = fst_.node_count() + fst_ext_.node_count();
         } else {
             if (!fst_.init_v5(base + hdr5->fst_blob_offset, hdr5->fst_blob_size)) {
-                unload();
-                if (err_msg) *err_msg = "Invalid v5 FST blob";
-                return false;
+                return fail_load("Invalid v5 FST blob");
             }
             base_vocab_count_ = vocab_count_;
             fst_nodes_count_ = fst_.node_count();
         }
-        if (compact_meta) {
+        if (compact_meta_3b) {
+            word_meta_3b_base_ = reinterpret_cast<const uint32_t*>(base + hdr5->word_meta_offset);
+            word_meta_3b_ = reinterpret_cast<const WordMetaV9Compact*>(base + hdr5->word_meta_offset + static_cast<size_t>(wm_3b_base_bytes));
+            word_meta_v8_ = nullptr;
+            word_meta_v3_ = nullptr;
+        } else if (compact_meta) {
+            word_meta_3b_base_ = nullptr;
+            word_meta_3b_ = nullptr;
             word_meta_v8_ = reinterpret_cast<const WordMetaV8*>(base + hdr5->word_meta_offset);
             word_meta_v3_ = nullptr;
         } else {
+            word_meta_3b_base_ = nullptr;
+            word_meta_3b_ = nullptr;
             word_meta_v8_ = nullptr;
             word_meta_v3_ = reinterpret_cast<const WordMetaV3*>(base + hdr5->word_meta_offset);
         }
@@ -1210,9 +1732,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         if (hdr6 && hdr6->ngram_capacity > 0) {
             if (compact_ng) {
                 if (!ngrams_.init_compact(base + hdr6->ngram_entries_offset, hdr6->ngram_capacity)) {
-                    unload();
-                    if (err_msg) *err_msg = "Invalid compact V7 ngram blob";
-                    return false;
+                    return fail_load("Invalid compact V7 ngram blob");
                 }
             } else {
                 ngrams_.init(reinterpret_cast<const NgramEntryV6*>(base + hdr6->ngram_entries_offset), hdr6->ngram_capacity);
@@ -1225,11 +1745,11 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
                               (trans_matrix_size_ >= NUM_TRANS_ROLES_V5 * NUM_DIACRITICS * NUM_TRANS_ROLES_V5 * NUM_DIACRITICS);
         }
         if (hdr5->oov_trees_size > 0)
-            oov_trees_.init(base + hdr5->oov_trees_offset, hdr5->oov_trees_size, tree_mode);
+            oov_trees_.init(base + hdr5->oov_trees_offset, hdr5->oov_trees_size, tree_mode, true);
         if (hdr5->irab_trees_size > 0)
-            irab_trees_.init(base + hdr5->irab_trees_offset, hdr5->irab_trees_size, tree_mode);
+            irab_trees_.init(base + hdr5->irab_trees_offset, hdr5->irab_trees_size, tree_mode, false);
         if (hdr5->morph_trees_size > 0)
-            morph_trees_.init(base + hdr5->morph_trees_offset, hdr5->morph_trees_size, tree_mode);
+            morph_trees_.init(base + hdr5->morph_trees_offset, hdr5->morph_trees_size, tree_mode, true);
         oov_feat_count_ = OOV_NUM_FEATURES;
         irab_feat_count_ = (hdr5->flags & 16u) ? IRAB_NUM_FEATURES : IRAB_V5_BASE_FEATURES;
         for (uint32_t i = 0; i < NUM_WEIGHTS; ++i) weights_[i] = DEFAULT_WEIGHTS[i];
@@ -1238,11 +1758,13 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         for (uint32_t i = 0; i < NUM_V7_WEIGHTS; ++i) v7_weights_[i] = DEFAULT_V7_WEIGHTS[i];
         if (hdr7) {
             if (hdr7->valency_count > 0) {
-                if (compact_val) {
+                if (dict_val) {
+                    if (!valency_.init_compact_dict(base + hdr7->valency_offset, hdr7->valency_count)) {
+                        return fail_load("Invalid dict V7 valency blob");
+                    }
+                } else if (compact_val) {
                     if (!valency_.init_compact(base + hdr7->valency_offset, hdr7->valency_count)) {
-                        unload();
-                        if (err_msg) *err_msg = "Invalid compact V7 valency blob";
-                        return false;
+                        return fail_load("Invalid compact V7 valency blob");
                     }
                 } else {
                     valency_.init_raw(reinterpret_cast<const uint32_t*>(base + hdr7->valency_offset), hdr7->valency_count);
@@ -1254,15 +1776,25 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             }
             if (hdr7->irab2_trees_size > 0) {
                 uint8_t irab2_mode = (hdr7->v7_flags & 1u) ? 2 : ((hdr7->v7_flags & 2u) ? 1 : 0);
-                irab2_trees_.init(base + hdr7->irab2_trees_offset, hdr7->irab2_trees_size, irab2_mode);
+                irab2_trees_.init(base + hdr7->irab2_trees_offset, hdr7->irab2_trees_size, irab2_mode, false);
                 irab2_feat_count_ = static_cast<uint8_t>(hdr7->irab2_feat_count ? hdr7->irab2_feat_count : IRAB2_NUM_FEATURES);
             }
             if (hdr7->core_bg_capacity > 0) {
-                if (compact_cb) {
+                if (compact_cb8b) {
+                    if (!core_bg_.init_compact8b(base + hdr7->core_bg_offset, hdr7->core_bg_capacity)) {
+                        return fail_load("Invalid compact8b V7 core_bg blob");
+                    }
+                } else if (compact_cb32b) {
+                    if (!core_bg_.init_compact32b(base + hdr7->core_bg_offset, hdr7->core_bg_capacity)) {
+                        return fail_load("Invalid compact32b V7 core_bg blob");
+                    }
+                } else if (compact_cb32) {
+                    if (!core_bg_.init_compact32(base + hdr7->core_bg_offset, hdr7->core_bg_capacity)) {
+                        return fail_load("Invalid compact32 V7 core_bg blob");
+                    }
+                } else if (compact_cb) {
                     if (!core_bg_.init_compact(base + hdr7->core_bg_offset, hdr7->core_bg_capacity)) {
-                        unload();
-                        if (err_msg) *err_msg = "Invalid compact V7 core_bg blob";
-                        return false;
+                        return fail_load("Invalid compact V7 core_bg blob");
                     }
                 } else {
                     core_bg_.init(reinterpret_cast<const CoreBgEntryV7*>(base + hdr7->core_bg_offset), hdr7->core_bg_capacity);
@@ -1280,14 +1812,12 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             }
             if (hdr8->extra_core_size > 0) {
                 if (!extra_core_.init(base + hdr8->extra_core_offset, hdr8->extra_core_size)) {
-                    unload();
-                    if (err_msg) *err_msg = "Invalid V8 extra_core blob";
-                    return false;
+                    return fail_load("Invalid V8 extra_core blob");
                 }
             }
             if (hdr8->core2_trees_size > 0) {
                 uint8_t c2_mode = (hdr8->v8_flags & V8F_CORE2_V5_4B) ? 2 : 0;
-                core2_trees_.init(base + hdr8->core2_trees_offset, hdr8->core2_trees_size, c2_mode);
+                core2_trees_.init(base + hdr8->core2_trees_offset, hdr8->core2_trees_size, c2_mode, false);
                 core2_feat_count_ = static_cast<uint8_t>(hdr8->core2_feat_count ? hdr8->core2_feat_count : CORE2_NUM_FEATURES);
             }
             if (hdr8->v8_weights_count > 0) {
@@ -1301,24 +1831,24 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             for (uint32_t i = 0; i < NUM_V9_WEIGHTS; ++i) v9_weights_[i] = hdr9->v9_weights[i];
             if (hdr9->neural_irab_size > 0) {
                 if (!neural_irab_.init(base + hdr9->neural_irab_offset, hdr9->neural_irab_size)) {
-                    unload();
-                    if (err_msg) *err_msg = "Invalid V9 neural_irab blob";
-                    return false;
+                    return fail_load("Invalid V9 neural_irab blob");
                 }
             }
         }
         rebuild_trans_scaled();
         rebuild_trans3_scaled();
         (void)particle_map();
+        join_crc();
+        if (verify_crc && computed_crc.load(std::memory_order_acquire) != expected_crc) {
+            return fail_load("Failed to verify model checksum");
+        }
         return true;
     }
 
     if (hdr2->version == TASH_VERSION_3 || hdr2->version == TASH_VERSION_4) {
         const size_t min_hdr = hdr2->version == TASH_VERSION_4 ? sizeof(FileHeaderV4) : sizeof(FileHeaderV3);
         if (fsize < min_hdr) {
-            unload();
-            if (err_msg) *err_msg = "Truncated v3/v4 header";
-            return false;
+            return fail_load("Truncated v3/v4 header");
         }
         const auto* hdr3 = reinterpret_cast<const FileHeaderV3*>(base);
         const auto* hdr4 = (hdr2->version == TASH_VERSION_4) ? reinterpret_cast<const FileHeaderV4*>(base) : nullptr;
@@ -1334,9 +1864,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             !in_range(hdr3->irab_trees_offset, hdr3->irab_trees_size) ||
             !in_range(hdr3->weights_offset, uint64_t(hdr3->weights_count) * sizeof(int32_t)) ||
             (hdr4 && !in_range(hdr4->morph_trees_offset, hdr4->morph_trees_size))) {
-            unload();
-            if (err_msg) *err_msg = "v3/v4 model sections exceed file bounds";
-            return false;
+            return fail_load("v3/v4 model sections exceed file bounds");
         }
         is_v3_ = true;
         vocab_count_ = hdr3->word_meta_count;
@@ -1376,6 +1904,10 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         rebuild_trans_scaled();
         rebuild_trans3_scaled();
         (void)particle_map();
+        join_crc();
+        if (verify_crc && computed_crc.load(std::memory_order_acquire) != expected_crc) {
+            return fail_load("Failed to verify model checksum");
+        }
         return true;
     }
 
@@ -1388,9 +1920,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         !in_range(hdr2->oov_trees_offset, hdr2->oov_trees_size) ||
         !in_range(hdr2->irab_trees_offset, hdr2->irab_trees_size) ||
         !in_range(hdr2->weights_offset, uint64_t(hdr2->weights_count) * sizeof(int32_t))) {
-        unload();
-        if (err_msg) *err_msg = "Model sections exceed file bounds";
-        return false;
+        return fail_load("Model sections exceed file bounds");
     }
     is_v3_ = false;
     vocab_count_ = hdr2->word_meta_count;
@@ -1415,6 +1945,10 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
     rebuild_trans_scaled();
     rebuild_trans3_scaled();
     (void)particle_map();
+    join_crc();
+    if (verify_crc && computed_crc.load(std::memory_order_acquire) != expected_crc) {
+        return fail_load("Failed to verify model checksum");
+    }
     return true;
 }
 
@@ -1763,25 +2297,31 @@ uint32_t Diacritizer::lookup_relaxed(const uint8_t* syms, size_t n, int& repl_po
 
 bool Diacritizer::has_stem_in_fst(const uint8_t* s, size_t stem_len) const {
     if (stem_len < 2 || stem_len > MAX_WORD_LEN) return false;
-    if (fst_lookup(s, stem_len) != UINT32_MAX) return true;
-    uint8_t buf[MAX_WORD_LEN];
-    std::memcpy(buf, s, stem_len);
-    if (buf[stem_len - 1] == S_TEH) {
-        buf[stem_len - 1] = S_TEH_MARBUTA;
-        if (fst_lookup(buf, stem_len) != UINT32_MAX) return true;
-        buf[stem_len - 1] = S_TEH;
-    } else if (buf[stem_len - 1] == S_ALEF) {
-        buf[stem_len - 1] = S_ALEF_MAKSURA;
-        if (fst_lookup(buf, stem_len) != UINT32_MAX) return true;
-        buf[stem_len - 1] = S_ALEF;
-    }
+    auto check_bare = [&](const uint8_t* p, size_t len) -> bool {
+        if (len < 2 || len > MAX_WORD_LEN) return false;
+        if (fst_lookup(p, len) != UINT32_MAX) return true;
+        uint8_t buf[MAX_WORD_LEN];
+        std::memcpy(buf, p, len);
+        if (buf[len - 1] == S_TEH) {
+            buf[len - 1] = S_TEH_MARBUTA;
+            if (fst_lookup(buf, len) != UINT32_MAX) return true;
+        } else if (buf[len - 1] == S_ALEF) {
+            buf[len - 1] = S_ALEF_MAKSURA;
+            if (fst_lookup(buf, len) != UINT32_MAX) return true;
+        }
+        return false;
+    };
+    if (check_bare(s, stem_len)) return true;
     if (stem_len >= 4 && (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_BEH || s[0] == S_LAM || s[0] == S_KAF)) {
-        if (fst_lookup(s + 1, stem_len - 1) != UINT32_MAX) return true;
+        if (check_bare(s + 1, stem_len - 1)) return true;
+    }
+    if (stem_len >= 5 && (s[0] == S_WAW || s[0] == S_FEH) && (s[1] == S_BEH || s[1] == S_LAM || s[1] == S_KAF)) {
+        if (check_bare(s + 2, stem_len - 2)) return true;
     }
     return false;
 }
 
-void Diacritizer::finalize_cand(Cand& c, const uint8_t* s, size_t n, const SurfaceInfo& si, uint8_t has_noun_lex) const {
+void Diacritizer::finalize_cand(Cand& c, const uint8_t* s, size_t n, const SurfaceInfo& si, uint8_t has_noun_lex, bool forbid_suffix) const {
     const uint8_t* d = c.diac;
     c.ext_flags = 0;
 
@@ -1816,14 +2356,15 @@ void Diacritizer::finalize_cand(Cand& c, const uint8_t* s, size_t n, const Surfa
                       (s[0] == S_ALEF_HAMZA_A && (s[1] == S_BEH || s[1] == S_KHAH)))))) {
             c.flags |= CF_SUFFIX;
             c.case_pos = 1;
-        } else if (si.particle == PART_NONE && si.al_len == 0 && n >= 4 && !diac_is_tanween(d[n - 1]) && !is_allah_any(s, n)) {
+        } else if (!forbid_suffix && si.particle == PART_NONE && si.al_len == 0 && n >= 4 && !diac_is_tanween(d[n - 1]) && !is_allah_any(s, n)) {
             size_t sl = 0;
             if (n >= 6 && (s[n - 3] == S_HEH || s[n - 3] == S_KAF) && s[n - 2] == S_MEEM && s[n - 1] == S_ALEF &&
                 d[n - 1] == DIAC_NONE) {
                 sl = 3;
             } else if (n >= 5 && (
                 (s[n - 2] == S_HEH && ((s[n - 1] == S_ALEF && d[n - 1] == DIAC_NONE) ||
-                                       (s[n - 1] == S_MEEM && (d[n - 1] == DIAC_SUKUN || d[n - 1] == DIAC_DAMMA)) ||
+                                       (s[n - 1] == S_MEEM && (d[n - 1] == DIAC_SUKUN ||
+                                                               (d[n - 1] == DIAC_DAMMA && !(s[n - 3] == S_ALEF && d[n - 2] == DIAC_KASRA)))) ||
                                        (s[n - 1] == S_NOON && d[n - 1] == DIAC_SHADDA_FATHA))) ||
                 (s[n - 2] == S_KAF && ((s[n - 1] == S_MEEM && (d[n - 1] == DIAC_SUKUN || d[n - 1] == DIAC_DAMMA)) ||
                                        (s[n - 1] == S_NOON && d[n - 1] == DIAC_SHADDA_FATHA))) ||
@@ -1847,6 +2388,45 @@ void Diacritizer::finalize_cand(Cand& c, const uint8_t* s, size_t n, const Surfa
                 }
             }
         }
+    }
+
+    if (c.flags & CF_HAS_AL) {
+        c.diac[c.case_pos] = strip_tanween(c.diac[c.case_pos]);
+        if (diac_is_tanween(c.diac[n - 1])) c.diac[n - 1] = strip_tanween(c.diac[n - 1]);
+    }
+    // Phonological & orthographic invariant guard (Arabic Academy standard):
+    // 1) Never leave diacritics on Alef Madda (آ) or bare Alef (ا); shift final-alef fathatan onto penult
+    // 2) Never put kasra on non-final أ (keep final الخطأِ) or fatha/damma on إ
+    // 3) Never leave tanween before case_pos (mid-word) or on suffixed pronouns (keep عَمْرٍو where case_pos is ر)
+    for (size_t k = 0; k < n; ++k) {
+        const uint8_t sk = s[k];
+        uint8_t& dk = c.diac[k];
+        if (sk == S_ALEF_MADDA) {
+            dk = DIAC_NONE;
+        } else if (sk == S_ALEF && dk != DIAC_NONE) {
+            if (k == n - 1 && dk == DIAC_FATHATAN && n >= 2 && s[n - 2] != S_ALEF) {
+                if (!(c.flags & (CF_HAS_AL | CF_SUFFIX))) {
+                    c.diac[n - 2] = diac_has_shadda(c.diac[n - 2]) ? DIAC_SHADDA_FATHATAN : DIAC_FATHATAN;
+                } else {
+                    c.diac[n - 2] = diac_has_shadda(c.diac[n - 2]) ? DIAC_SHADDA_FATHA : DIAC_FATHA;
+                }
+            } else if (k > 0 && s[k - 1] == S_LAM && c.diac[k - 1] == DIAC_NONE &&
+                       (dk == DIAC_FATHA || dk == DIAC_SHADDA_FATHA)) {
+                c.diac[k - 1] = dk; // إِلاَّ -> إِلَّا, لاَ -> لَا
+            }
+            dk = DIAC_NONE;
+        } else if (sk == S_ALEF_HAMZA_A && k + 1 < n && diac_family(dk) == FAM_KASRA) {
+            dk = diac_has_shadda(dk) ? DIAC_SHADDA_FATHA : DIAC_FATHA;
+        } else if (sk == S_ALEF_HAMZA_B && (diac_family(dk) == FAM_FATHA || diac_family(dk) == FAM_DAMMA)) {
+            dk = diac_has_shadda(dk) ? DIAC_SHADDA_KASRA : DIAC_KASRA;
+        }
+        if (k < c.case_pos && diac_is_tanween(dk) &&
+            !(k + 1 == n - 1 && (s[n - 1] == S_ALEF || s[n - 1] == S_ALEF_MAKSURA))) {
+            dk = strip_tanween(dk);
+        }
+    }
+    if ((c.flags & CF_SUFFIX) && diac_is_tanween(c.diac[c.case_pos])) {
+        c.diac[c.case_pos] = strip_tanween(c.diac[c.case_pos]);
     }
 
     c.verb_mood_diac = d[c.case_pos];
@@ -1940,17 +2520,17 @@ void Diacritizer::finalize_cand(Cand& c, const uint8_t* s, size_t n, const Surfa
     };
 
     if ((c.flags & CF_HAS_AL) || si.al_len > 0) {
-        if (is_diptote_stem(s, n, si.al_len, d)) c.ext_flags |= EF_DIPTOTE;
+        if (is_diptote_stem(s, n, si.al_len, d) || classify_diptote_surface_with_pre(s, n, si.al_len) == 2) c.ext_flags |= EF_DIPTOTE;
         set_pos_and_mc(false);
         return;
     }
     if (si.particle != PART_NONE && si.particle != PART_KANA) {
-        if (is_diptote_stem(s, sn, st, d)) c.ext_flags |= EF_DIPTOTE;
+        if (is_diptote_stem(s, sn, st, d) || classify_diptote_surface_with_pre(s, sn, st) == 2) c.ext_flags |= EF_DIPTOTE;
         set_pos_and_mc(false);
         return;
     }
     if (sn < 3 || diac_is_tanween(d[c.case_pos]) || s[sn - 1] == S_TEH_MARBUTA) {
-        if (is_diptote_stem(s, sn, st, d)) c.ext_flags |= EF_DIPTOTE;
+        if (is_diptote_stem(s, sn, st, d) || classify_diptote_surface_with_pre(s, sn, st) == 2) c.ext_flags |= EF_DIPTOTE;
         set_pos_and_mc(false);
         return;
     }
@@ -2067,16 +2647,16 @@ void Diacritizer::finalize_cand(Cand& c, const uint8_t* s, size_t n, const Surfa
         if (d[st] == DIAC_DAMMA && (d[st + 2] == DIAC_KASRA || (s[st + 2] == S_YEH && d[st + 1] == DIAC_KASRA))) {
             c.verb_pattern = 1;
             c.ext_flags |= EF_PASSIVE;
-        } else if (d[st + 2] == DIAC_FATHA || d[st + 2] == DIAC_SHADDA_FATHA || s[st + 2] == S_ALEF || s[st + 1] == S_ALEF) {
+        } else if (d[st] == DIAC_FATHA && (d[st + 2] == DIAC_FATHA || d[st + 2] == DIAC_SHADDA_FATHA || s[st + 2] == S_ALEF || s[st + 1] == S_ALEF)) {
             c.verb_pattern = 1;
         }
     } else if (slen >= 5 && (d[sn - 1] == DIAC_FATHA || d[sn - 1] == DIAC_SHADDA_FATHA ||
                              ((s[sn - 1] == S_ALEF_MAKSURA || ((c.flags & CF_SUFFIX) && s[sn - 1] == S_ALEF)) && d[sn - 2] == DIAC_FATHA)) &&
                (s[st] == S_ALEF || s[st] == S_TEH || s[st] == S_ALEF_HAMZA_A) &&
                (d[sn - 2] == DIAC_FATHA || d[sn - 2] == DIAC_SHADDA_FATHA || s[sn - 2] == S_ALEF ||
-                (d[st] == DIAC_DAMMA && d[sn - 2] == DIAC_KASRA))) {
+                (d[st] == DIAC_DAMMA && (d[sn - 2] == DIAC_KASRA || d[sn - 2] == DIAC_SHADDA_KASRA)))) {
         c.verb_pattern = 1;
-        if (d[st] == DIAC_DAMMA && d[sn - 2] == DIAC_KASRA) c.ext_flags |= EF_PASSIVE;
+        if (d[st] == DIAC_DAMMA && (d[sn - 2] == DIAC_KASRA || d[sn - 2] == DIAC_SHADDA_KASRA)) c.ext_flags |= EF_PASSIVE;
     } else if ((slen >= 4 || (slen == 3 && s[st + 1] != S_WAW && s[st + 1] != S_YEH && s[st] != S_ALEF_HAMZA_A &&
                               (!has_noun_lex || (d[sn - 2] == DIAC_SUKUN && (d[st] == DIAC_DAMMA || d[st] == DIAC_KASRA) &&
                                                  (d[sn - 1] == DIAC_DAMMA || d[sn - 1] == DIAC_FATHA || d[sn - 1] == DIAC_KASRA))))) &&
@@ -2085,7 +2665,7 @@ void Diacritizer::finalize_cand(Cand& c, const uint8_t* s, size_t n, const Surfa
                (d[st] == DIAC_FATHA || d[st] == DIAC_DAMMA ||
                 (slen >= 5 && is_alef_or_wasla(s[st]) && (d[st] == DIAC_NONE || d[st] == DIAC_KASRA)) ||
                 (slen == 3 && d[st] == DIAC_KASRA && d[sn - 2] == DIAC_SUKUN))) {
-        if (slen >= 4 && (d[sn - 1] == DIAC_SUKUN || (d[sn - 1] == DIAC_KASRA && d[sn - 2] == DIAC_FATHA))) {
+        if (slen >= 4 && (d[sn - 1] == DIAC_SUKUN || (!(c.flags & CF_SUFFIX) && d[sn - 1] == DIAC_KASRA && d[sn - 2] == DIAC_FATHA))) {
             c.verb_pattern = 1;
             c.ext_flags |= EF_PAST_TEH_FEM;
             if (d[st] == DIAC_DAMMA && d[sn - 2] == DIAC_FATHA && (slen == 4 ? d[st + 1] == DIAC_KASRA : true)) {
@@ -2123,7 +2703,7 @@ void Diacritizer::finalize_cand(Cand& c, const uint8_t* s, size_t n, const Surfa
 
 void Diacritizer::emit_stem(Ctx& ctx, Token& tok, uint32_t stem_id, size_t pre_len, const uint8_t* pre_diac,
                             bool has_al, size_t suf_idx, int32_t penalty, uint8_t extra_flags,
-                            int repl_pos, uint8_t repl_sym) const {
+                            int repl_pos, uint8_t repl_sym, bool restore_spelling) const {
     const uint8_t* s = &ctx.syms[tok.off];
     const size_t n = tok.n;
     const size_t stem_len = meta_word_len(stem_id);
@@ -2134,6 +2714,20 @@ void Diacritizer::emit_stem(Ctx& ctx, Token& tok, uint32_t stem_id, size_t pre_l
 
     const uint32_t c_start = meta_cand_start(stem_id);
     const uint16_t cnt = std::min<uint16_t>(meta_cand_count(stem_id), MAX_STEM_CANDS);
+    bool forbid_suffix_lex = false;
+    if (!suf && pre_len == 0 && n >= 4 &&
+        (s[n - 1] == S_HEH || (s[n - 2] == S_HEH && s[n - 1] == S_MEEM))) {
+        const size_t v0 = ((s[0] == S_WAW || s[0] == S_FEH) && n >= 5) ? 1 : 0;
+        if (is_imperf_prefix(s[v0])) {
+            bool has_damma_e = false, has_fatha_e = false;
+            for (uint16_t ci = 0; ci < cnt; ++ci) {
+                const uint8_t efam = diac_family(read_cand(c_start + ci).ending_id);
+                if (efam == FAM_DAMMA) has_damma_e = true;
+                else if (efam == FAM_FATHA) has_fatha_e = true;
+            }
+            if (has_damma_e && has_fatha_e) forbid_suffix_lex = true;
+        }
+    }
     uint32_t ec_s = 0, ec_e = 0;
     const bool has_ec = (is_v8_ && extra_core_.valid() && extra_core_.get_range(stem_id, ec_s, ec_e));
     const uint32_t total_iter = static_cast<uint32_t>(cnt) + (has_ec ? (ec_e - ec_s) : 0u);
@@ -2151,7 +2745,7 @@ void Diacritizer::emit_stem(Ctx& ctx, Token& tok, uint32_t stem_id, size_t pre_l
         c.flags = extra_flags;
         c.repl_pos = 255;
         c.repl_sym = 0;
-        if (repl_pos >= 0 && restore_spelling_) {
+        if (repl_pos >= 0 && restore_spelling) {
             uint8_t orig = s[pre_len + repl_pos];
             bool hamza_fix = orig == S_ALEF;
             if (hamza_fix || !suf) {
@@ -2168,13 +2762,49 @@ void Diacritizer::emit_stem(Ctx& ctx, Token& tok, uint32_t stem_id, size_t pre_l
                 if (is_alef_or_wasla(s[j])) c.diac[j] = DIAC_NONE;
             }
         }
-        if (has_al || tok.si.al_len >= 2) {
+        bool apply_al = has_al;
+        if (!apply_al && tok.si.al_len >= 2) {
+            const size_t sun_pos = tok.si.al_len;
+            const size_t lam_pos = tok.si.al_lam_pos;
+            const uint8_t ld = (lam_pos < n) ? c.diac[lam_pos] : static_cast<uint8_t>(DIAC_NONE);
+            const bool is_lil = (lam_pos >= 1 && s[lam_pos - 1] == S_LAM);
+            const bool is_wasl_next = (sun_pos < n && is_alef_or_wasla(s[sun_pos]) && n - sun_pos >= 3);
+            // Morphological disambiguation of true ال التعريف vs:
+            // (a) Form VIII افْتِعَال / افْتَعَلَ with root-initial ل (الْتِزَامًا، الْتِفَاتًا، الْتِقَاءً، الْتِهَابًا)
+            // (b) فَاعِل / فَاعِلَات stems starting with ب/ك/و/ف + ا + ل (بَالِغَاتٍ، وَالِدَتَهُ، بَالُوعَةً، بَالِسْتِيًّا، فَالِحِينَ)
+            // (c) Preposition لِـ + indefinite ل-initial noun (لِلَحَظَاتٍ، لِلِقَاءَاتٍ، لِلُغَةٍ، لِلَعْنٍ)
+            const bool is_form8_ilt = (!is_lil && sun_pos + 3 <= n && s[sun_pos] == S_TEH &&
+                                       !diac_has_shadda(c.diac[sun_pos]) &&
+                                       (ld == DIAC_SUKUN ||
+                                        (ld == DIAC_NONE && (c.diac[sun_pos] == DIAC_FATHA || c.diac[sun_pos] == DIAC_DAMMA) &&
+                                         c.diac[n - 1] == DIAC_FATHA)));
+            const bool lam_is_plain_vowelled = (ld == DIAC_FATHA || ld == DIAC_DAMMA ||
+                                                (ld == DIAC_KASRA && !is_wasl_next));
+            const bool lam_is_vowelled = lam_is_plain_vowelled || diac_has_shadda(ld);
+            const bool is_beh_fatha_faail = (!is_lil && tok.si.al_len == 3 && s[0] == S_BEH && c.diac[0] == DIAC_FATHA);
+            const bool is_faail_false_al = (!is_lil && tok.si.al_len >= 3 &&
+                                            (is_beh_fatha_faail || lam_is_vowelled));
+            // For للـ: shadda on 2nd lam (لِلَّوْحَةِ، لِلُّغَةِ، لِلَّيْلِ) proves assimilation of ال التعريف (definite!),
+            // whereas plain un-shaddaed vowel (لِلَحَظَاتٍ، لِلِقَاءَاتٍ، لِلَوْحَةٍ) is preposition لِـ + indefinite ل-initial noun.
+            const bool is_lil_indef_l_noun = (is_lil && !is_allah_any(s, n) && lam_is_plain_vowelled);
+            const bool is_relaxed_qat = (repl_pos >= 0 && !is_lil &&
+                                         static_cast<size_t>(pre_len + repl_pos) + 1 == lam_pos &&
+                                         !is_alef_or_wasla(repl_sym));
+            if (!is_form8_ilt && !is_faail_false_al && !is_lil_indef_l_noun && !is_relaxed_qat) {
+                apply_al = true;
+            }
+        }
+        if (apply_al) {
             c.flags |= CF_HAS_AL;
             c.diac[cpos] = strip_tanween(c.diac[cpos]);
             if (diac_is_tanween(c.diac[stem_last])) c.diac[stem_last] = strip_tanween(c.diac[stem_last]);
             size_t sun_pos = has_al ? pre_len : tok.si.al_len;
             size_t lam_pos = has_al ? (pre_len - 1) : tok.si.al_lam_pos;
-            if (sun_pos < n && lam_pos < sun_pos) {
+            // For لِـ + ال + ل-initial noun (لِلُّغَةِ، لِلَّوْحَةِ، لِلَّجْنَةِ، لِلَّعِبِ، لِلَّيْلِ):
+            // 2nd lam carries shadda + root vowel; sun_pos is the 2nd root letter, NOT a sun/moon letter!
+            const bool is_lil_double_lam = (!has_al && lam_pos >= 1 && s[lam_pos - 1] == S_LAM &&
+                                            lam_pos < n && diac_has_shadda(c.diac[lam_pos]));
+            if (!is_lil_double_lam && sun_pos < n && lam_pos < sun_pos) {
                 if (lam_pos >= 1 && is_alef_or_wasla(s[lam_pos - 1])) {
                     c.diac[lam_pos - 1] = DIAC_NONE; // Never put fatha/vowel on the alef of الـ (e.g. وَالَّذِي)
                 }
@@ -2237,13 +2867,13 @@ void Diacritizer::emit_stem(Ctx& ctx, Token& tok, uint32_t stem_id, size_t pre_l
 
         c.emis = static_cast<int32_t>((static_cast<int64_t>(wc.log_prob) * weights_[W_LEX]) / 1000) - penalty -
                  (from_ec ? v8_weights_[V8W_EXTRA_CORE_PEN] : 0);
-        finalize_cand(c, s, n, tok.si, tok.has_noun_lex);
+        finalize_cand(c, s, n, tok.si, tok.has_noun_lex, forbid_suffix_lex);
         ctx.cands.push_back(c);
         ++tok.cand_count;
     }
 }
 
-bool Diacritizer::analyze_morph(Ctx& ctx, Token& tok) const {
+bool Diacritizer::analyze_morph(Ctx& ctx, Token& tok, bool restore_spelling) const {
     const uint8_t* s = &ctx.syms[tok.off];
     const size_t n = tok.n;
     static const uint8_t CONJS[3] = {0, S_WAW, S_FEH};
@@ -2342,12 +2972,12 @@ bool Diacritizer::analyze_morph(Ctx& ctx, Token& tok) const {
                             uint8_t pd_la[5];
                             std::memcpy(pd_la, pd, pl);
                             pd_la[pl - 1] = DIAC_FATHA;
-                            emit_stem(ctx, tok, wid, pl, pd_la, false, suf_idx, pen, 0, rp, rs);
+                            emit_stem(ctx, tok, wid, pl, pd_la, false, suf_idx, pen, 0, rp, rs, restore_spelling);
                         } else {
-                            emit_stem(ctx, tok, wid, pl, pd, false, suf_idx, pen, flags, rp, rs);
+                            emit_stem(ctx, tok, wid, pl, pd, false, suf_idx, pen, flags, rp, rs, restore_spelling);
                         }
                     } else {
-                        emit_stem(ctx, tok, wid, pl, pd, al != 0, suf_idx, pen, flags, rp, rs);
+                        emit_stem(ctx, tok, wid, pl, pd, al != 0, suf_idx, pen, flags, rp, rs, restore_spelling);
                     }
                 }
             }
@@ -2562,9 +3192,15 @@ void Diacritizer::build_oov(Ctx& ctx, Token& tok) const {
             } else if (i + 1 < n) {
                 uint8_t nx = s[i + 1];
                 bool al_alef_next = si.al_len >= 2 && i + 1 == static_cast<size_t>(si.al_len - 2);
+                const bool at_prep_pos = (i == 0 || (i == 1 && (s[0] == S_WAW || s[0] == S_FEH)));
+                bool wasl_alef_after_prep = (at_prep_pos && (c == S_BEH || c == S_LAM) && nx == S_ALEF && n >= i + 6 &&
+                    ((s[i + 2] == S_SEEN && s[i + 3] == S_TEH) || s[i + 2] == S_NOON ||
+                     s[i + 3] == S_TEH || s[i + 3] == S_DAL || s[i + 3] == S_TAH));
                 bool plural_waw_alef = (c == S_WAW && nx == S_ALEF && i + 1 == n - 1 && n >= 4);
                 if (plural_waw_alef) {
-                    m = BIT(DIAC_NONE) | BIT(DIAC_FATHA) | BIT(DIAC_FATHATAN);
+                    m = BIT(DIAC_NONE) | BIT(DIAC_FATHA) | (si.al_len == 0 ? BIT(DIAC_FATHATAN) : 0);
+                } else if (wasl_alef_after_prep) {
+                    m = (c == S_BEH) ? BIT(DIAC_KASRA) : (BIT(DIAC_KASRA) | BIT(DIAC_FATHA));
                 } else if ((nx == S_ALEF && !al_alef_next) ||
                     (i + 1 == n - 1 && (nx == S_TEH_MARBUTA || nx == S_ALEF_MAKSURA))) {
                     uint16_t fm = MASK_FATHA_ONLY;
@@ -3038,12 +3674,16 @@ void Diacritizer::expand_cases(Ctx& ctx, Token& tok) const {
         }
         const bool tan = diac_is_tanween(d);
         const bool sh = diac_has_shadda(d);
+        const bool allow_tan = tan && !(src.flags & (CF_HAS_AL | CF_SUFFIX)) && !(src.ext_flags & EF_DIPTOTE);
         auto push_variant = [&](uint8_t nd, int32_t extra) {
             Cand c = src;
             c.diac[cp] = nd;
             if ((src.flags & CF_SUFFIX) && cp + 1 < n && s[cp + 1] == S_HEH &&
                 (c.diac[cp + 1] == DIAC_DAMMA || c.diac[cp + 1] == DIAC_KASRA)) {
-                c.diac[cp + 1] = diac_family(nd) == FAM_KASRA ? DIAC_KASRA : DIAC_DAMMA;
+                const uint8_t nfam = diac_family(nd);
+                const bool want_hi = (nfam == FAM_KASRA) ||
+                                     (s[cp] == S_YEH && (nfam == FAM_NONE || nfam == FAM_SUKUN));
+                c.diac[cp + 1] = want_hi ? DIAC_KASRA : DIAC_DAMMA;
             }
             for (uint32_t j = 0; j < tok.cand_count; ++j) {
                 const Cand& e = ctx.cands[tok.cand_begin + j];
@@ -3052,7 +3692,7 @@ void Diacritizer::expand_cases(Ctx& ctx, Token& tok) const {
             c.verb_mood_diac = nd;
             c.flags |= CF_EXPANDED;
             int32_t exp_pen = weights_[W_EXPAND_PEN];
-            if ((src.ext_flags & EF_DIPTOTE) && !tan && !(src.flags & CF_HAS_AL) &&
+            if ((src.ext_flags & EF_DIPTOTE) && !allow_tan && !(src.flags & CF_HAS_AL) &&
                 (diac_family(nd) == FAM_KASRA || diac_family(nd) == FAM_FATHA)) {
                 exp_pen = exp_pen / 4;
             } else if ((src.flags & CF_SUFFIX) && (src.flags & CF_GEN) &&
@@ -3065,11 +3705,13 @@ void Diacritizer::expand_cases(Ctx& ctx, Token& tok) const {
         };
         for (uint8_t f : {FAM_DAMMA, FAM_FATHA, FAM_KASRA}) {
             if (f == fam) continue;
+            if ((src.ext_flags & EF_FEM_PL_AT) && f == FAM_FATHA) continue;
             if (tok.cand_count >= MAX_CANDS + 4) break;
-            push_variant(make_diac(f, tan, sh), 0);
+            push_variant(make_diac(f, allow_tan, sh), 0);
         }
-        if (tan && tok.cand_count < MAX_CANDS + 4) {
+        if (allow_tan && tok.cand_count < MAX_CANDS + 4) {
             for (uint8_t f : {FAM_DAMMA, FAM_FATHA, FAM_KASRA}) {
+                if ((src.ext_flags & EF_FEM_PL_AT) && f == FAM_FATHA) continue;
                 if (tok.cand_count >= MAX_CANDS + 4) break;
                 push_variant(make_diac(f, false, sh), weights_[W_EXPAND_PEN] / 3);
             }
@@ -3077,7 +3719,7 @@ void Diacritizer::expand_cases(Ctx& ctx, Token& tok) const {
     }
 }
 
-void Diacritizer::build_candidates(Ctx& ctx, Token& tok) const {
+void Diacritizer::build_candidates(Ctx& ctx, Token& tok, bool restore_spelling) const {
     tok.cand_begin = static_cast<uint32_t>(ctx.cands.size());
     tok.cand_count = 0;
     tok.has_noun_lex = 0;
@@ -3086,7 +3728,7 @@ void Diacritizer::build_candidates(Ctx& ctx, Token& tok) const {
     tok.si = analyze_surface(s, n);
     tok.surf_flags = compute_surf_flags(s, n, tok.si);
     tok.is_fem_at = is_sound_fem_plural_stem(s, n, tok.si.al_len) ? 1 : 0;
-    tok.is_diptote_lex = classify_diptote_surface(s, n, tok.si.al_len);
+    tok.is_diptote_lex = classify_diptote_surface_with_pre(s, n, tok.si.al_len);
     tok.is_ibn = (tok.surf_flags & SF_IBN) ? 1 : 0;
     tok.is_adj_like = is_adj_surface(s, n, tok.si.al_len) ? 1 : 0;
 
@@ -3094,6 +3736,15 @@ void Diacritizer::build_candidates(Ctx& ctx, Token& tok) const {
     uint8_t rs = 0;
     uint32_t wid = lookup_relaxed(s, n, rp, rs);
     if (wid != UINT32_MAX && meta_word_len(wid) == n) {
+        // If relaxed hamza replaced bare ا with أ/إ right at the supposed الـ position (الوانا -> ألوانا، الهاما -> إلهاما), it is NOT ال التعريف
+        if (rp >= 0 && tok.si.al_len >= 2 && tok.si.al_lam_pos >= 1 &&
+            static_cast<size_t>(rp) + 1 == tok.si.al_lam_pos && !is_alef_or_wasla(rs)) {
+            tok.si.al_len = 0;
+            tok.si.al_lam_pos = 0;
+            tok.is_fem_at = is_sound_fem_plural_stem(s, n, 0) ? 1 : 0;
+            tok.is_diptote_lex = classify_diptote_surface_with_pre(s, n, 0);
+            tok.is_adj_like = is_adj_surface(s, n, 0) ? 1 : 0;
+        }
         tok.word_id = wid;
         tok.role = morph_to_role(meta_role_flags(wid));
         const uint32_t cs = meta_cand_start(wid);
@@ -3106,10 +3757,32 @@ void Diacritizer::build_candidates(Ctx& ctx, Token& tok) const {
             }
         }
         uint8_t pre_dummy[1] = {0};
-        bool al = tok.si.al_len > 0 && tok.si.al_len == 2;
-        emit_stem(ctx, tok, wid, 0, pre_dummy, false, NO_SUFFIX, rp >= 0 ? weights_[W_RELAXED_PEN] : 0, 0, rp, rs);
-        if (al) {
-            for (uint32_t k = 0; k < tok.cand_count; ++k) ctx.cands[tok.cand_begin + k].flags |= CF_HAS_AL;
+        emit_stem(ctx, tok, wid, 0, pre_dummy, false, NO_SUFFIX, rp >= 0 ? weights_[W_RELAXED_PEN] : 0, 0, rp, rs, restore_spelling);
+        if (tok.si.al_len >= 2 && tok.cand_count > 0) {
+            bool any_al = false;
+            for (uint32_t k = 0; k < tok.cand_count; ++k) {
+                if (ctx.cands[tok.cand_begin + k].flags & CF_HAS_AL) { any_al = true; break; }
+            }
+            if (!any_al) {
+                // Morphologically rejected false ال (افتعال الالتزام / فاعل بالغات-والدته / لِـ + نكرة للحظات)
+                const bool was_lil = (tok.si.al_lam_pos >= 1 && s[tok.si.al_lam_pos - 1] == S_LAM);
+                tok.si.al_len = 0;
+                tok.si.al_lam_pos = 0;
+                if (!was_lil) {
+                    const Cand& tc0 = ctx.cands[tok.cand_begin];
+                    if (s[0] == S_BEH && tc0.diac[0] == DIAC_FATHA) tok.si.has_prep = 0;
+                    if (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_KAF) {
+                        tok.si.has_prep = 0;
+                        tok.si.has_conj = 0;
+                    }
+                }
+                tok.is_fem_at = is_sound_fem_plural_stem(s, n, 0) ? 1 : 0;
+                tok.is_diptote_lex = classify_diptote_surface_with_pre(s, n, 0);
+                tok.is_adj_like = is_adj_surface(s, n, 0) ? 1 : 0;
+                for (uint32_t k = 0; k < tok.cand_count; ++k) {
+                    finalize_cand(ctx.cands[tok.cand_begin + k], s, n, tok.si, tok.has_noun_lex);
+                }
+            }
         }
         if (tok.cand_count > 0) {
             const Cand& tc = ctx.cands[tok.cand_begin];
@@ -3120,17 +3793,25 @@ void Diacritizer::build_candidates(Ctx& ctx, Token& tok) const {
                  (n == 3 && tc.diac[1] == DIAC_SUKUN))) {
                 tok.si.verb_like = 0;
             }
-            // Detect 3+ char attached prepositions (بِـ/لِـ/كَـ) even when the full surface word is in the FST
+            // Detect 3+ char attached prepositions (بِـ/لِـ/كَـ and وَبِـ/فَبِـ/وَلِـ/فَلِـ) even when the full surface word is in the FST
+            const bool has_wf_pre = (n >= 5 && (s[0] == S_WAW || s[0] == S_FEH) && tc.diac[0] == DIAC_FATHA);
+            const size_t p_off = (has_wf_pre &&
+                                  (((s[1] == S_BEH || s[1] == S_LAM) && tc.diac[1] == DIAC_KASRA) ||
+                                   (s[1] == S_KAF && tc.diac[1] == DIAC_FATHA))) ? 1 : 0;
             const bool valid_prep_proclitic =
-                ((s[0] == S_BEH || s[0] == S_LAM) && tc.diac[0] == DIAC_KASRA) ||
-                (s[0] == S_KAF && tc.diac[0] == DIAC_FATHA);
-            if (tok.si.particle == PART_NONE && tok.si.al_len == 0 && n >= 3 && valid_prep_proclitic &&
+                ((s[p_off] == S_BEH || s[p_off] == S_LAM) && tc.diac[p_off] == DIAC_KASRA) ||
+                (s[p_off] == S_KAF && tc.diac[p_off] == DIAC_FATHA);
+            const bool prep_stem_ok =
+                (fst_lookup(s + p_off + 1, n - p_off - 1) != UINT32_MAX) ||
+                (s[p_off] == S_BEH && (tc.flags & CF_SUFFIX) && tc.case_pos >= p_off + 3 &&
+                 has_stem_in_fst(s + p_off + 1, tc.case_pos - p_off));
+            if (tok.si.particle == PART_NONE && tok.si.al_len == 0 && n >= p_off + 3 && valid_prep_proclitic &&
                 !(tok.surf_flags & SF_INNA_PRON) &&
                 !tc.verb_pattern &&
                 (tc.diac[n - 1] != DIAC_NONE || ((tc.flags & CF_SUFFIX) && tc.diac[tc.case_pos] != DIAC_NONE)) &&
-                !(s[0] == S_BEH && n == 4 && is_masdar_prep_adv(s, n)) &&
-                fst_lookup(s + 1, n - 1) != UINT32_MAX) {
-                if (s[0] == S_LAM && n >= 5 && is_imperf_prefix(s[1]) && tc.diac[0] == DIAC_KASRA &&
+                !(p_off == 0 && s[0] == S_BEH && n == 4 && is_masdar_prep_adv(s, n)) &&
+                prep_stem_ok) {
+                if (p_off == 0 && s[0] == S_LAM && n >= 5 && is_imperf_prefix(s[1]) && tc.diac[0] == DIAC_KASRA &&
                     !tok.has_noun_lex && diac_family(tc.diac[n - 1]) != FAM_KASRA && !diac_is_tanween(tc.diac[n - 1])) {
                     for (uint32_t k = 0; k < tok.cand_count; ++k) {
                         Cand& ck = ctx.cands[tok.cand_begin + k];
@@ -3144,7 +3825,7 @@ void Diacritizer::build_candidates(Ctx& ctx, Token& tok) const {
                     tok.si.has_prep = 1;
                     for (uint32_t k = 0; k < tok.cand_count; ++k) {
                         Cand& ck = ctx.cands[tok.cand_begin + k];
-                        bool ok_p0 = (s[0] == S_KAF) ? (ck.diac[0] == DIAC_FATHA) : (ck.diac[0] == DIAC_KASRA);
+                        bool ok_p0 = (s[p_off] == S_KAF) ? (ck.diac[p_off] == DIAC_FATHA) : (ck.diac[p_off] == DIAC_KASRA);
                         if (ok_p0 && !ck.verb_pattern) ck.flags |= CF_GEN;
                     }
                 }
@@ -3179,7 +3860,7 @@ void Diacritizer::build_candidates(Ctx& ctx, Token& tok) const {
         }
     }
 
-    if (analyze_morph(ctx, tok)) {
+    if (analyze_morph(ctx, tok, restore_spelling)) {
         tok.role = morph_to_role((tok.si.al_len ? MORPH_HAS_AL : 0) | (tok.si.verb_like == 2 ? MORPH_VERB_LIKE : 0));
         tok.lex_top_end = ctx.cands[tok.cand_begin].diac[ctx.cands[tok.cand_begin].case_pos];
         expand_cases(ctx, tok);
@@ -3218,7 +3899,10 @@ void Diacritizer::apply_unary_rules(Ctx& ctx, size_t idx) const {
     const size_t st_aba = (n == 4) ? 1 : 0;
     const bool is_umar = (xf & XF_IS_UMAR) != 0;
     const size_t st_um = (n >= 4 && (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_BEH || s[0] == S_LAM)) ? 1 : 0;
-    const bool umar_age_ctx = is_umar && ((nx && is_age_ctx_word(&ctx.syms[nx->off], nx->n)) || (nx && nx->digit_after));
+    const bool umar_age_ctx = is_umar && (tok.digit_after ||
+                                          (nx && is_age_ctx_word(&ctx.syms[nx->off], nx->n)) ||
+                                          (nx && nx->digit_after) ||
+                                          (idx + 1 < ctx.toks.size() && is_age_ctx_word(&ctx.syms[ctx.toks[idx + 1].off], ctx.toks[idx + 1].n)));
     const bool umar_name_ctx = is_umar && !umar_age_ctx && ((nx && (nx->surf_flags & SF_IBN)) || (pt && (pt->xflags & XF_IS_AN_PREP)));
     const bool nx_al = nx && nx->si.al_len > 0 && !nx->si.has_prep && !nx->si.has_conj;
     const bool is_man_w = (sf & SF_MAN) != 0;
@@ -3640,7 +4324,8 @@ int32_t Diacritizer::unary_rules(const Ctx& ctx, size_t idx, const Cand& c) cons
     if (is_umar_word(s, n)) {
         size_t st_um = (n >= 4 && (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_BEH || s[0] == S_LAM)) ? 1 : 0;
         if (c.diac[st_um] == DIAC_DAMMA) {
-            bool age_ctx = (nx && is_age_ctx_word(&ctx.syms[nx->off], nx->n)) ||
+            bool age_ctx = tok.digit_after ||
+                           (nx && is_age_ctx_word(&ctx.syms[nx->off], nx->n)) ||
                            (nx && nx->digit_after);
             bool name_ctx = (nx && (nx->surf_flags & SF_IBN)) ||
                             (pt && is_an_prep_word(&ctx.syms[pt->off], pt->n) && !age_ctx);
@@ -4551,9 +5236,12 @@ int32_t Diacritizer::binary_rules(const Ctx& ctx, const Token* p3, const Token* 
             }
         }
 
-        if (p_noun && p_al && c_al && c_noun && pf != FAM_NONE && pf != FAM_SUKUN) {
+        const bool vso_obj_pair = p2 && (p2->top_verb == 1 || p2->si.particle == PART_KANA ||
+                                         (p2->xflags & XF_IS_KANA_VERB)) &&
+                                  pf == FAM_DAMMA && !ct.is_adj_like;
+        if (p_noun && p_al && c_al && c_noun && pf != FAM_NONE && pf != FAM_SUKUN && !vso_obj_pair) {
             if (cf == pf) r += B + B / 3;
-            else if (!((pc.ext_flags & EF_FEM_PL_AT) && pf == FAM_KASRA && cf == FAM_FATHA)) r -= B / 2;
+            else if (!((pc.ext_flags & (EF_FEM_PL_AT | EF_DUAL_NOON)) && pf == FAM_KASRA && cf == FAM_FATHA)) r -= B / 2;
         }
 
         if (p_noun && !p_al && ptan && !c_al && c_noun && ctan) {
@@ -4653,7 +5341,8 @@ void Diacritizer::fill_pair_bin(const Ctx& ctx, const CandMeta* cmeta, uint32_t 
     const bool p2_not_la_ya = !(p2 && (p2->si.particle == PART_LA || p2->si.particle == PART_YA));
     const bool p2_gen_or_prep = p2 && (p2->si.particle == PART_GEN || p2->si.has_prep);
     const bool p2_gen_idafa_hatta = p2 && (p2->si.particle == PART_GEN || p2->si.particle == PART_IDAFA_NOUN || p2->si.particle == PART_HATTA);
-    const bool p2_inna_an_lian = p2 && (p2->si.particle == PART_INNA || p2->si.particle == PART_AN || p2->si.particle == PART_LI_AN);
+    const bool p2_inna_an_lian = p2 && (p2->si.particle == PART_INNA || p2->si.particle == PART_AN || p2->si.particle == PART_LI_AN || p2->si.particle == PART_IN);
+    const bool p2_vso_verb = p2 && (p2->top_verb == 1 || p2->si.particle == PART_KANA || (p2->xflags & XF_IS_KANA_VERB));
     const bool anta_taliq_pair = (pt.n == 3 && ps[0] == S_ALEF_HAMZA_A && ps[1] == S_NOON && ps[2] == S_TEH &&
                                   ct.n == 4 && ((cs[0] == S_TAH && cs[1] == S_ALEF && cs[2] == S_LAM && cs[3] == S_QAF) ||
                                                 (cs[0] == S_HAH && cs[1] == S_ALEF && cs[2] == S_YEH_HAMZA && cs[3] == S_DAD)));
@@ -5345,9 +6034,10 @@ void Diacritizer::fill_pair_bin(const Ctx& ctx, const CandMeta* cmeta, uint32_t 
                         }
                     }
 
-                    if (bp.p_al && c_al && c_noun && bp.pf != FAM_NONE && bp.pf != FAM_SUKUN) {
+                    if (bp.p_al && c_al && c_noun && bp.pf != FAM_NONE && bp.pf != FAM_SUKUN &&
+                        !(p2_vso_verb && bp.pf == FAM_DAMMA && !ct.is_adj_like)) {
                         if (cf == bp.pf) r += B + B / 3;
-                        else if (!((bp.ext_flags & EF_FEM_PL_AT) && bp.pf == FAM_KASRA && cf == FAM_FATHA)) r -= B / 2;
+                        else if (!((bp.ext_flags & (EF_FEM_PL_AT | EF_DUAL_NOON)) && bp.pf == FAM_KASRA && cf == FAM_FATHA)) r -= B / 2;
                     }
 
                     if (!bp.p_al && bp.ptan && !c_al && c_noun && ctan) {
@@ -5379,47 +6069,62 @@ void Diacritizer::fill_pair_bin(const Ctx& ctx, const CandMeta* cmeta, uint32_t 
 }
 
 std::string Diacritizer::diacritize(const char* text, size_t len) const {
-    return diacritize_internal(text, len, nullptr, nullptr, nullptr, nullptr, nullptr);
+    return diacritize(text, len, default_run_options());
+}
+
+std::string Diacritizer::diacritize(const char* text, size_t len, const RunOptions& opts) const {
+    return diacritize_internal(text, len, opts, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
 void Diacritizer::diacritize_lines(const std::string* in_lines, std::string* out_lines, size_t count, int num_threads) const {
+    diacritize_lines(in_lines, out_lines, count, num_threads, default_run_options());
+}
+
+void Diacritizer::diacritize_lines(const std::string* in_lines, std::string* out_lines, size_t count, int num_threads,
+                                   const RunOptions& opts) const {
     if (!in_lines || !out_lines || count == 0) return;
     int nt = num_threads;
     if (nt <= 0) nt = static_cast<int>(std::thread::hardware_concurrency());
-    if (nt <= 1 || count < 8) {
-        for (size_t i = 0; i < count; ++i) out_lines[i] = diacritize(in_lines[i].data(), in_lines[i].size());
+    size_t total_bytes = 0;
+    for (size_t i = 0; i < count; ++i) total_bytes += in_lines[i].size();
+    if (nt <= 1 || count < 2 || total_bytes < 1024u) {
+        for (size_t i = 0; i < count; ++i) out_lines[i] = diacritize(in_lines[i].data(), in_lines[i].size(), opts);
         return;
     }
-    nt = static_cast<int>(std::min<size_t>(static_cast<size_t>(nt), count));
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<size_t>(nt));
-    for (int t = 0; t < nt; ++t) {
-        const size_t s = (count * static_cast<size_t>(t)) / static_cast<size_t>(nt);
-        const size_t e = (count * static_cast<size_t>(t + 1)) / static_cast<size_t>(nt);
-        workers.emplace_back([this, in_lines, out_lines, s, e]() {
-            for (size_t i = s; i < e; ++i) out_lines[i] = diacritize(in_lines[i].data(), in_lines[i].size());
-        });
+    nt = static_cast<int>(std::min<size_t>(std::min<size_t>(static_cast<size_t>(nt), count), 32u));
+    const size_t chunk = std::max<size_t>(1u, std::min<size_t>(16u, count / (static_cast<size_t>(nt) * 4u)));
+    WorkerPool* wp = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(pool_mu_);
+        if (!pool_) pool_.reset(new WorkerPool());
+        wp = pool_.get();
     }
-    for (auto& w : workers) w.join();
+    if (!wp->run(this, in_lines, out_lines, count, nt, chunk, opts)) {
+        for (size_t i = 0; i < count; ++i) out_lines[i] = diacritize(in_lines[i].data(), in_lines[i].size(), opts);
+    }
 }
 
 std::string Diacritizer::diacritize_internal(
     const char* text, size_t len,
+    const RunOptions& opts,
     std::vector<Irab2DumpSample>* dump_out,
     const std::vector<std::array<uint8_t, MAX_WORD_LEN>>* gold_diacs,
     std::vector<Core2DumpSample>* core2_dump_out,
     uint32_t* core2_group_id,
     std::vector<V9DumpToken>* v9_dump_out) const {
     if (!is_loaded() || !text || len == 0) return text ? std::string(text, len) : std::string();
+    const uint64_t eff_epoch = (cache_epoch_.load(std::memory_order_relaxed) << 1) |
+                               (opts.restore_spelling ? 1ull : 0ull);
 
     struct Span {
         bool is_word;
         uint32_t a;
         uint32_t b;
     };
-    constexpr size_t CAND_CACHE_SETS = 8192u;
+    constexpr size_t CAND_CACHE_SETS = 4096u;
     constexpr size_t CAND_CACHE_WAYS = 2u;
-    constexpr size_t CAND_POOL_CAP = 131072u;
+    constexpr size_t CAND_CACHE_MAX_LEN = 20u;
+    constexpr size_t CAND_POOL_CAP = 65536u;
     struct CandCacheEntry {
         const Diacritizer* owner = nullptr;
         uint64_t epoch = 0;
@@ -5441,7 +6146,7 @@ std::string Diacritizer::diacritize_internal(
         uint8_t is_adj_like = 0;
         uint8_t top_pos = POS_UNK;
         SurfaceInfo si;
-        uint8_t syms[MAX_WORD_LEN];
+        uint8_t syms[CAND_CACHE_MAX_LEN];
     };
     struct CoreBgCacheSlot {
         uint8_t queried_mask = 0; // bit0=L, bit1=R, bit2=C
@@ -5471,13 +6176,14 @@ std::string Diacritizer::diacritize_internal(
         std::vector<int32_t> dp_bg;
         std::vector<int32_t> back;
         std::vector<uint32_t> chosen;
+        std::vector<uint32_t> chosen_pre;
         std::vector<BeamHyp> beam_cur;
         std::vector<BeamHyp> beam_nxt;
         std::vector<BeamNode> beam_bp;
         std::vector<uint32_t> beam_opts;
         std::vector<int32_t> override_idx;
         std::vector<Cand> override_cands;
-        // 2-way 16384-slot pool-backed candidate cache
+        // Compact 2-way 4096-set lazy-grown candidate cache (single bulk memcpy on hit)
         std::vector<CandCacheEntry> cand_cache;
         std::vector<uint8_t> cand_cache_lru;
         std::vector<Cand> cand_pool;
@@ -5555,7 +6261,7 @@ std::string Diacritizer::diacritize_internal(
     if (sc_buf.cand_cache.size() != CAND_CACHE_SETS * CAND_CACHE_WAYS) {
         sc_buf.cand_cache.resize(CAND_CACHE_SETS * CAND_CACHE_WAYS);
         sc_buf.cand_cache_lru.assign(CAND_CACHE_SETS, 0);
-        sc_buf.cand_pool.resize(CAND_POOL_CAP);
+        sc_buf.cand_pool.clear();
         sc_buf.cand_pool_head = 0;
         sc_buf.cand_pool_gen = 1;
     }
@@ -5566,6 +6272,7 @@ std::string Diacritizer::diacritize_internal(
     raw_pool.clear();
     ctx.syms.clear();
     ctx.cps.clear();
+    ctx.user_diac.clear();
     ctx.toks.clear();
     ctx.cands.clear();
 
@@ -5586,6 +6293,30 @@ std::string Diacritizer::diacritize_internal(
         if (c == '(' || c == '[' || c == '{' || c == 0x00ABu) return BK_OPEN;
         if (c == ')' || c == ']' || c == '}' || c == 0x00BBu) return BK_CLOSE;
         return BK_OTHER;
+    };
+    auto combine_user_diac = [](uint8_t cur, uint32_t cp) -> uint8_t {
+        uint8_t nid = DIAC_NONE;
+        switch (cp) {
+            case 0x064Bu: nid = DIAC_FATHATAN; break;
+            case 0x064Cu: nid = DIAC_DAMMATAN; break;
+            case 0x064Du: nid = DIAC_KASRATAN; break;
+            case 0x064Eu: nid = DIAC_FATHA; break;
+            case 0x064Fu: nid = DIAC_DAMMA; break;
+            case 0x0650u: nid = DIAC_KASRA; break;
+            case 0x0651u: nid = DIAC_SHADDA; break;
+            case 0x0652u: nid = DIAC_SUKUN; break;
+            default: return cur;
+        }
+        if (nid == DIAC_SHADDA) {
+            if (cur >= DIAC_FATHA && cur <= DIAC_KASRA) return static_cast<uint8_t>(cur + 8u);
+            if (cur >= DIAC_FATHATAN && cur <= DIAC_KASRATAN) return static_cast<uint8_t>(cur + 7u);
+            return (cur >= DIAC_SHADDA) ? cur : static_cast<uint8_t>(DIAC_SHADDA);
+        }
+        if (cur == DIAC_SHADDA || cur >= DIAC_SHADDA_FATHA) {
+            if (nid >= DIAC_FATHA && nid <= DIAC_KASRA) return static_cast<uint8_t>(nid + 8u);
+            if (nid >= DIAC_FATHATAN && nid <= DIAC_KASRATAN) return static_cast<uint8_t>(nid + 7u);
+        }
+        return nid;
     };
     size_t pos = 0;
     uint8_t pending_boundary = 1;
@@ -5621,14 +6352,26 @@ std::string Diacritizer::diacritize_internal(
             tok.off = static_cast<uint32_t>(ctx.syms.size());
             ctx.syms.push_back(char_to_sym(cp));
             ctx.cps.push_back(cp);
+            if (opts.preserve_input_diac) ctx.user_diac.push_back(DIAC_NONE);
             size_t cnt = 1;
             while (pos < len) {
                 size_t ns = pos;
                 uint32_t ncp = utf8_next(text, len, pos);
-                if (is_arabic_diacritic(ncp) || is_tatweel(ncp)) continue;
+                if (is_arabic_diacritic(ncp)) {
+                    if (opts.preserve_input_diac && cnt <= MAX_WORD_LEN) {
+                        uint8_t nd = combine_user_diac(ctx.user_diac.back(), ncp);
+                        if (nd != ctx.user_diac.back()) {
+                            ctx.user_diac.back() = nd;
+                            tok.has_user_diac = 1;
+                        }
+                    }
+                    continue;
+                }
+                if (is_tatweel(ncp)) continue;
                 if (is_arabic_letter(ncp)) {
                     ctx.syms.push_back(char_to_sym(ncp));
                     ctx.cps.push_back(ncp);
+                    if (opts.preserve_input_diac) ctx.user_diac.push_back(DIAC_NONE);
                     ++cnt;
                 } else {
                     pos = ns;
@@ -5639,11 +6382,10 @@ std::string Diacritizer::diacritize_internal(
             tok.skip = cnt > MAX_WORD_LEN;
             if (tok.skip) {
                 ctx.syms.resize(tok.off);
-                std::string w;
-                for (size_t k = 0; k < cnt; ++k) utf8_append(w, ctx.cps[tok.off + k]);
                 ctx.cps.resize(tok.off);
+                if (opts.preserve_input_diac) ctx.user_diac.resize(tok.off);
                 raw_start = raw_pool.size();
-                raw_pool += w;
+                raw_pool.append(text + save, pos - save);
                 spans.push_back({false, static_cast<uint32_t>(raw_start), static_cast<uint32_t>(raw_pool.size())});
                 raw_start = raw_pool.size();
                 pending_boundary = 1;
@@ -5699,6 +6441,15 @@ std::string Diacritizer::diacritize_internal(
 
     for (auto& t : ctx.toks) {
         const uint8_t* ts = &ctx.syms[t.off];
+        if (t.n > CAND_CACHE_MAX_LEN) {
+            build_candidates(ctx, t, opts.restore_spelling);
+            if (t.cand_count > 0) {
+                t.top_verb = ctx.cands[t.cand_begin].verb_pattern;
+                t.top_pos = ctx.cands[t.cand_begin].pos_tag;
+            }
+            t.xflags = compute_extra_surf_flags(ts, t.n, t.si, t.surf_flags);
+            continue;
+        }
         const uint32_t h = fnv1a_32_syms(ts, t.n);
         const size_t set_idx = static_cast<size_t>(h & (CAND_CACHE_SETS - 1u));
         const size_t base_slot = set_idx * CAND_CACHE_WAYS;
@@ -5706,7 +6457,7 @@ std::string Diacritizer::diacritize_internal(
         uint8_t hit_way = 0;
         for (uint8_t w = 0; w < CAND_CACHE_WAYS; ++w) {
             CandCacheEntry& e = sc_buf.cand_cache[base_slot + w];
-            if (e.owner == this && e.epoch == cache_epoch_ && e.gen == sc_buf.cand_pool_gen &&
+            if (e.owner == this && e.epoch == eff_epoch && e.gen == sc_buf.cand_pool_gen &&
                 e.hash == h && e.n == t.n && std::memcmp(e.syms, ts, t.n) == 0) {
                 hit = &e;
                 hit_way = w;
@@ -5737,25 +6488,29 @@ std::string Diacritizer::diacritize_internal(
                             static_cast<size_t>(hit->cand_count) * sizeof(Cand));
             }
         } else {
-            build_candidates(ctx, t);
+            build_candidates(ctx, t, opts.restore_spelling);
             if (t.cand_count > 0) {
                 t.top_verb = ctx.cands[t.cand_begin].verb_pattern;
                 t.top_pos = ctx.cands[t.cand_begin].pos_tag;
             }
             t.xflags = compute_extra_surf_flags(ts, t.n, t.si, t.surf_flags);
-            if (t.n <= MAX_WORD_LEN && t.cand_count <= 32u) {
+            if (t.cand_count <= 32u) {
                 if (sc_buf.cand_pool_head + t.cand_count > CAND_POOL_CAP) {
                     sc_buf.cand_pool_head = 0;
                     ++sc_buf.cand_pool_gen;
                 }
+                if (sc_buf.cand_pool_head + t.cand_count > sc_buf.cand_pool.size()) {
+                    const size_t need = static_cast<size_t>(sc_buf.cand_pool_head) + t.cand_count;
+                    sc_buf.cand_pool.resize(std::min<size_t>(CAND_POOL_CAP, std::max<size_t>(2048u, need * 2u)));
+                }
                 CandCacheEntry& e0 = sc_buf.cand_cache[base_slot];
                 CandCacheEntry& e1 = sc_buf.cand_cache[base_slot + 1u];
                 uint8_t vic = sc_buf.cand_cache_lru[set_idx];
-                if (e0.owner != this || e0.epoch != cache_epoch_ || e0.gen != sc_buf.cand_pool_gen) vic = 0;
-                else if (e1.owner != this || e1.epoch != cache_epoch_ || e1.gen != sc_buf.cand_pool_gen) vic = 1;
+                if (e0.owner != this || e0.epoch != eff_epoch || e0.gen != sc_buf.cand_pool_gen) vic = 0;
+                else if (e1.owner != this || e1.epoch != eff_epoch || e1.gen != sc_buf.cand_pool_gen) vic = 1;
                 CandCacheEntry& slot = sc_buf.cand_cache[base_slot + vic];
                 slot.owner = this;
-                slot.epoch = cache_epoch_;
+                slot.epoch = eff_epoch;
                 slot.gen = sc_buf.cand_pool_gen;
                 slot.hash = h;
                 slot.pool_off = sc_buf.cand_pool_head;
@@ -5781,6 +6536,66 @@ std::string Diacritizer::diacritize_internal(
                     sc_buf.cand_pool_head += t.cand_count;
                 }
                 sc_buf.cand_cache_lru[set_idx] = static_cast<uint8_t>(1u - vic);
+            }
+        }
+    }
+
+    if (opts.preserve_input_diac) {
+        for (auto& t : ctx.toks) {
+            if (!t.has_user_diac || t.cand_count == 0) continue;
+            const uint8_t* ts = &ctx.syms[t.off];
+            uint8_t* ud = &ctx.user_diac[t.off];
+            // Normalize user hints to comply with BARQ invariants (bare Alef / Alef Madda / final اً)
+            if (t.n >= 2 && (ts[t.n - 1] == S_ALEF || ts[t.n - 1] == S_ALEF_MAKSURA) &&
+                (ud[t.n - 1] == DIAC_FATHATAN || ud[t.n - 1] == DIAC_SHADDA_FATHATAN)) {
+                if (ud[t.n - 2] == DIAC_NONE || ud[t.n - 2] == DIAC_FATHA) ud[t.n - 2] = DIAC_FATHATAN;
+                else if (ud[t.n - 2] == DIAC_SHADDA || ud[t.n - 2] == DIAC_SHADDA_FATHA) ud[t.n - 2] = DIAC_SHADDA_FATHATAN;
+                ud[t.n - 1] = DIAC_NONE;
+            }
+            bool any_valid = false;
+            for (size_t k = 0; k < t.n; ++k) {
+                if (ts[k] == S_ALEF || ts[k] == S_ALEF_MADDA) ud[k] = DIAC_NONE;
+                if (ud[k] != DIAC_NONE) any_valid = true;
+            }
+            if (!any_valid) { t.has_user_diac = 0; continue; }
+
+            bool any_compat = false;
+            for (uint32_t c_i = 0; c_i < t.cand_count; ++c_i) {
+                const Cand& cc = ctx.cands[t.cand_begin + c_i];
+                bool ok = true;
+                for (size_t k = 0; k < t.n; ++k) {
+                    const uint8_t u = ud[k];
+                    if (u == DIAC_NONE) continue;
+                    const uint8_t d = cc.diac[k];
+                    if (d == u) continue;
+                    if (u == DIAC_SHADDA && diac_has_shadda(d)) continue;
+                    if (u >= DIAC_FATHA && u <= DIAC_KASRA && diac_has_shadda(d) && (d - 8u) == u) continue;
+                    if (u >= DIAC_FATHATAN && u <= DIAC_KASRATAN && diac_has_shadda(d) && (d - 7u) == u) continue;
+                    ok = false;
+                    break;
+                }
+                if (ok) {
+                    any_compat = true;
+                    break;
+                }
+            }
+            if (any_compat) {
+                for (uint32_t c_i = 0; c_i < t.cand_count; ++c_i) {
+                    Cand& cc = ctx.cands[t.cand_begin + c_i];
+                    bool ok = true;
+                    for (size_t k = 0; k < t.n; ++k) {
+                        const uint8_t u = ud[k];
+                        if (u == DIAC_NONE) continue;
+                        const uint8_t d = cc.diac[k];
+                        if (d == u) continue;
+                        if (u == DIAC_SHADDA && diac_has_shadda(d)) continue;
+                        if (u >= DIAC_FATHA && u <= DIAC_KASRA && diac_has_shadda(d) && (d - 8u) == u) continue;
+                        if (u >= DIAC_FATHATAN && u <= DIAC_KASRATAN && diac_has_shadda(d) && (d - 7u) == u) continue;
+                        ok = false;
+                        break;
+                    }
+                    if (!ok) cc.emis -= 30000;
+                }
             }
         }
     }
@@ -6119,6 +6934,15 @@ std::string Diacritizer::diacritize_internal(
         }
     }
 
+    // Precompute per-token ValencyInfo once (replaces redundant bitmap rank1 lookups across v9 + Viterbi)
+    auto& tok_val = sc_buf.tok_val;
+    if (is_v7_ && valency_.valid()) {
+        tok_val.resize(W);
+        for (size_t i = 0; i < W; ++i) tok_val[i] = get_valency(ctx.toks[i].word_id);
+    } else {
+        tok_val.assign(W, ValencyInfo{});
+    }
+
     const bool use_v9_neural = is_v9_ && neural_irab_.valid() && (v9_flags_ & V9F_NEURAL_IRAB) != 0 && v9_dump_out == nullptr;
     if (v9_dump_out != nullptr || use_v9_neural) {
         sc_buf.v9_in.resize(W);
@@ -6137,7 +6961,6 @@ std::string Diacritizer::diacritize_internal(
             const bool is_hard_start = (i == 0) || (t.boundary_before && (t.bkind_mask & BK_HARD));
             if (is_hard_start) cur_start = static_cast<int32_t>(i);
             NeuralIrabTokInput& vi = sc_buf.v9_in[i];
-            std::memset(&vi, 0, sizeof(vi));
             vi.word_id = t.word_id;
             vi.part_id = t.si.particle < 32 ? t.si.particle : 0;
             vi.pos_id = t.top_pos < 16 ? t.top_pos : 0;
@@ -6192,6 +7015,8 @@ std::string Diacritizer::diacritize_internal(
                     sm += ev;
                 }
                 if (sm > 0.0f) for (int c = 0; c < 8; ++c) vi.dense[c] /= sm;
+            } else {
+                for (int c = 0; c < 8; ++c) vi.dense[c] = 0.0f;
             }
             for (int c = 0; c < 5; ++c) vi.dense[8 + c] = (amask & (1u << c)) ? 1.0f : 0.0f;
             vi.dense[13] = has_sh_end ? 1.0f : 0.0f;
@@ -6245,7 +7070,7 @@ std::string Diacritizer::diacritize_internal(
             vi.dense[41] = (pt_id == PART_CONJ) ? 1.0f : 0.0f;
             vi.dense[42] = (pt_id == PART_REL || pt_id == PART_DEM) ? 1.0f : 0.0f;
 
-            ValencyInfo val = is_v7_ ? get_valency(t.word_id) : ValencyInfo{};
+            const ValencyInfo& val = tok_val[i];
             vi.dense[43] = static_cast<float>(val.v_trans) / 2.0f;
             vi.dense[44] = static_cast<float>(val.verb_prob) / 15.0f;
             vi.dense[45] = static_cast<float>(val.tan_ratio) / 15.0f;
@@ -6672,16 +7497,7 @@ std::string Diacritizer::diacritize_internal(
     auto& dp_bg = sc_buf.dp_bg;
     back.assign(dp_off[W], 0);
 
-    // Precompute per-token ValencyInfo once (replaces ~70x redundant bitmap rank1 lookups/token)
-    auto& tok_val = sc_buf.tok_val;
-    if (is_v7_ && valency_.valid()) {
-        tok_val.resize(W);
-        for (size_t i = 0; i < W; ++i) tok_val[i] = get_valency(ctx.toks[i].word_id);
-    } else {
-        tok_val.assign(W, ValencyInfo{});
-    }
-
-    // Precompute per-candidate CandMeta (8 bytes/cand) + pair_off/pair_bin layout
+    // Precompute per-candidate CandMeta (8 bytes/cand) + pair_off/pair_bin layout (reuses hoisted tok_val)
     auto& cmeta = sc_buf.cmeta;
     cmeta.resize(dp_off[W]);
     const bool need_st3 = is_v7_ && trans3_ && trans3_size_ == TRANS3_TABLE_SIZE;
@@ -7062,6 +7878,7 @@ std::string Diacritizer::diacritize_internal(
     }
 
     auto& chosen = sc_buf.chosen;
+    auto& chosen_pre = sc_buf.chosen_pre;
     chosen.assign(W, 0);
     {
         int32_t best = NEG_INF;
@@ -7112,6 +7929,7 @@ std::string Diacritizer::diacritize_internal(
             bool idafa_has_arg = false;
             bool nx_mudaf_base = false;
             bool end_khabar_only_base = false;
+            bool kana_elative_tamyiz = false;
             bool afal_pass_blk = false;
             bool is_afal_maksura_nx = false;
             bool nx_has_al = false;
@@ -7177,10 +7995,10 @@ std::string Diacritizer::diacritize_internal(
                 if (st.idafa_state == 1 && !c_part_non_noun && !is_verb_cand && !c_gen) {
                     stay_pp = true;
                 } else if (cur_is_coord && !c_gen && (st.head_np_pp || st.prev_np_pp) &&
-                           (c_al == st.head_np_al || c_al == st.prev_np_al)) {
+                           (c_al == (st.head_np_al != 0) || c_al == (st.prev_np_al != 0))) {
                     stay_pp = true;
                 } else if (!c_part_non_noun && !is_verb_cand && !c_gen && !st.conj_pending && !op.has_attached_conj) {
-                    if (c_al && st.prev_np_al) stay_pp = true;
+                    if (c_al && (st.prev_np_al || st.prev_np_suf)) stay_pp = true;
                     else if (!c_al && st.prev_np_tan && (t.is_adj_like || t.is_ibn || (t.surf_flags & SF_NAME_HEAD))) stay_pp = true;
                     else if (!c_al && !st.prev_np_al && (t.is_ibn || c.morph_class == MC_NOUN_SHADDA_CORE)) stay_pp = true;
                 }
@@ -7198,17 +8016,28 @@ std::string Diacritizer::diacritize_internal(
                     if (cf == FAM_SUKUN || cf == FAM_FATHA) syn += 700;
                     else if (cf == FAM_DAMMA) syn -= 1200;
                 }
+            } else if (st.mood_expect == FAM_SUKUN && pt && !t.boundary_before && pt->si.particle == PART_JAZM &&
+                       (t.xflags & XF_STARTS_IMPERF) && !c_al && !c_gen &&
+                       ((t.n >= 4 && ctx.syms[t.off] == S_TEH &&
+                         (c.diac[t.n - 2] == DIAC_DAMMA || c.diac[t.n - 2] == DIAC_SHADDA_DAMMA)) ||
+                        c.pos_tag == POS_VERB_PAST_3SG || c.pos_tag == POS_VERB_PAST_SUBJ || c.pos_tag == POS_VERB_PAST_FEM)) {
+                // لم / لمّا ONLY enter imperfect verbs (reject Form V/VI masdars like تَقَرُّرِ/تَجَمُّعِ/تَزَامُنِ and past verbs, while preserving defective jussives يبالِ/يسمِّ/يرضَ)
+                syn -= 1400;
             }
 
             // 3. Score Declinable Nouns with Chunking, ClauseStack & Hard Negative Invariants
             const bool is_pp_after_prep = (st.pp_state == 1);
+            const bool clause_needs_obj_or_khabar =
+                (st.pp_state == 0 && st.stage[st.depth] == 1 &&
+                 (st.kind[st.depth] == FRM_VERB_ACT || st.kind[st.depth] == FRM_KANA || st.kind[st.depth] == FRM_INNA));
             const bool is_adj_agree = !st.conj_pending && !op.has_attached_conj && !is_pp_after_prep &&
                                       st.prev_np_fam != FAM_NONE && st.prev_np_fam != FAM_SUKUN &&
-                                      ((c_al && st.prev_np_al) ||
+                                      ((c_al && (st.prev_np_al || st.prev_np_suf) &&
+                                        (!clause_needs_obj_or_khabar || t.is_adj_like)) ||
                                        (!c_al && !(c.flags & CF_SUFFIX) && st.prev_np_tan && t.is_adj_like));
             const bool is_coord_agree = (st.conj_pending || op.has_attached_conj) &&
                                         st.head_np_fam != FAM_NONE && st.head_np_fam != FAM_SUKUN &&
-                                        (c_al == st.head_np_al || op.coord_al_fallback);
+                                        (c_al == (st.head_np_al != 0) || op.coord_al_fallback);
 
             const bool is_elative_dip = (c.verb_pattern == 2 && op.is_dip &&
                                          (st.pp_state > 0 || st.idafa_state == 1 || c_gen));
@@ -7311,7 +8140,10 @@ std::string Diacritizer::diacritize_internal(
                         }
                     } else if (fk == FRM_KANA) {
                         if (fs == 0) {
-                            if (!c_al && tc.end_khabar_only_base) {
+                            if (c_al && tc.kana_elative_tamyiz) {
+                                if (op.is_acc_ok) syn += 1050;
+                                else if (op.is_nom_ok) syn -= 500;
+                            } else if (!c_al && (tc.end_khabar_only_base || t.is_adj_like)) {
                                 if (op.is_acc_ok) syn += 950;
                                 else if (op.is_nom_ok) syn += 150;
                             } else {
@@ -7342,9 +8174,11 @@ std::string Diacritizer::diacritize_internal(
                 }
 
                 // Prevent spurious Construct (tanween drop) unless a real Mudaf Ilayh can follow
-                if (!c_al && !(c.flags & CF_SUFFIX) && !op.is_dip && !op.is_fem_at && !op.is_dual_pl &&
+                // Applies equally to sound fem plurals (-ات) and indefinite Mudaf Ilayh nouns (بَيْنَ مِئَةٍ وَمِئَتَي، غَيْرُ مَقْبُولٍ لِأَنَّهَا)
+                if (!c_al && !(c.flags & CF_SUFFIX) && !op.is_dip && !op.is_dual_pl &&
+                    !op.oov_sukun && !op.foreign_sukun_noun &&
                     !op.tan && !(t.surf_flags & SF_NAME_HEAD) && !t.digit_after &&
-                    st.idafa_state == 0 && t.si.particle == PART_NONE && !tc.can_have_mudaf_ilayh) {
+                    t.si.particle == PART_NONE && !tc.can_have_mudaf_ilayh) {
                     syn -= 650;
                 }
             }
@@ -7712,7 +8546,8 @@ std::string Diacritizer::diacritize_internal(
                                                          nx->si.particle == PART_DEM ||
                                                          (nx->surf_flags & SF_ALI)) &&
                                                   !(nx->surf_flags & SF_INNA_PRON) &&
-                                                  !nx->si.has_prep && nx->top_verb != 1 && nx->si.verb_like < 2;
+                                                  !nx->si.has_prep && !nx->si.has_conj &&
+                                                  nx->top_verb != 1 && nx->si.verb_like < 2;
                         tc.nx_noun_hatta = nx && nx->si.particle == PART_NONE && nx->top_verb != 1 && nx->si.verb_like < 2;
                         tc.is_comp_11_19 = (t.si.particle == PART_NUM_IDAFA && (t.surf_flags & SF_ASHAR) &&
                                             pt && (pt->surf_flags & SF_COMP_NUM));
@@ -7732,6 +8567,9 @@ std::string Diacritizer::diacritize_internal(
                         tc.end_khabar_only_base = (!nx || (nx->si.particle != PART_NONE &&
                                                            nx->si.particle != PART_IDAFA_NOUN &&
                                                            !nx->digit_after));
+                        tc.kana_elative_tamyiz = (t.si.al_len == 2 && t.n >= 6 && ts_i[2] == S_ALEF_HAMZA_A &&
+                                                  nx && !nx->si.al_len && nx->si.particle == PART_NONE &&
+                                                  (nx->lex_top_end == DIAC_FATHATAN || nx->lex_top_end == DIAC_SHADDA_FATHATAN));
                         tc.afal_pass_blk = (t.n == 4 && ts_i[0] == S_ALEF_HAMZA_A);
                         tc.is_afal_maksura_nx = (t.n == 4 && ts_i[0] == S_ALEF_HAMZA_A && ts_i[3] == S_ALEF_MAKSURA &&
                                                  nx && nx->si.particle == PART_NONE && !nx->si.has_prep);
@@ -8040,9 +8878,9 @@ std::string Diacritizer::diacritize_internal(
                 const bool has_p = (pt && pt->cand_count > 0);
                 const bool has_n = (nx && nx->cand_count > 0);
                 const uint8_t pr = has_p ? c2_role[static_cast<size_t>(im1)] : 0u;
-                const uint8_t pe = has_p ? ctx.cands[pt->cand_begin + p_ch].diac[ctx.cands[pt->cand_begin + p_ch].case_pos] : DIAC_NONE;
+                const uint8_t pe = has_p ? ctx.cands[pt->cand_begin + p_ch].diac[ctx.cands[pt->cand_begin + p_ch].case_pos] : static_cast<uint8_t>(DIAC_NONE);
                 const uint8_t nr = has_n ? c2_role[static_cast<size_t>(ip1)] : 0u;
-                const uint8_t ne = has_n ? ctx.cands[nx->cand_begin + n_ch].diac[ctx.cands[nx->cand_begin + n_ch].case_pos] : DIAC_NONE;
+                const uint8_t ne = has_n ? ctx.cands[nx->cand_begin + n_ch].diac[ctx.cands[nx->cand_begin + n_ch].case_pos] : static_cast<uint8_t>(DIAC_NONE);
                 const int32_t* pbin_l = has_p ? &pair_bin[pair_off[tok_i] + p_ch * tk.cand_count] : nullptr;
                 const int32_t* pbin_r = has_n ? &pair_bin[pair_off[tok_i + 1]] : nullptr;
                 const uint32_t nx_ccnt = has_n ? nx->cand_count : 0u;
@@ -8095,9 +8933,15 @@ std::string Diacritizer::diacritize_internal(
             for (size_t i = 0; i < W; ++i) {
                 const Token& t = ctx.toks[i];
                 if (t.cand_count < 2) continue;
+                const uint32_t dbase = dp_off[i];
+                const uint16_t h0_chk = cmeta[dbase].core_h;
+                bool has_mc_chk = false;
+                for (uint32_t k = 1; k < t.cand_count; ++k) {
+                    if (cmeta[dbase + k].core_h != h0_chk) { has_mc_chk = true; break; }
+                }
+                if (!has_mc_chk) continue;
                 const uint8_t* ts = &ctx.syms[t.off];
                 const uint8_t lam_skip = (t.si.al_len >= 2) ? t.si.al_lam_pos : 255;
-                const uint32_t dbase = dp_off[i];
                 const float* el_i = c2_end_lp_base ? (c2_end_lp_base + i * NUM_DIACRITICS) : nullptr;
                 const float* fl_i = c2_fam_lp_base ? (c2_fam_lp_base + i * 5) : nullptr;
                 const float* tl_i = c2_tan_lp_base ? (c2_tan_lp_base + i * 2) : nullptr;
@@ -9328,10 +10172,222 @@ std::string Diacritizer::diacritize_internal(
     auto& override_cands = sc_buf.override_cands;
     override_idx.assign(W, -1);
     override_cands.clear();
-    {
-        auto get_cand = [&](size_t idx) -> const Cand& {
-            return (override_idx[idx] >= 0) ? override_cands[override_idx[idx]] : ctx.cands[ctx.toks[idx].cand_begin + chosen[idx]];
-        };
+    chosen_pre = chosen;   // the decoder's own choice, before the pass-2 laws
+    apply_pass2_grammar(ctx, tok_val, chosen, override_idx, override_cands);
+    apply_post_rules(ctx, tok_val, chosen, override_idx, override_cands);
+
+    std::string out;
+    out.reserve(len * 2 + 16);
+    for (const auto& sp : spans) {
+        if (!sp.is_word) {
+            out.append(raw_pool, sp.a, sp.b - sp.a);
+            continue;
+        }
+        const Token& t = ctx.toks[sp.a];
+        if (t.cand_count == 0) {
+            for (size_t k = 0; k < t.n; ++k) utf8_append(out, ctx.cps[t.off + k]);
+            continue;
+        }
+        const Cand& cur = (override_idx[sp.a] >= 0) ? override_cands[override_idx[sp.a]]
+                                                    : ctx.cands[t.cand_begin + chosen[sp.a]];
+        const Cand* pick = &cur;
+        if (core_only_overrides_) {
+            const Cand& pre = ctx.cands[t.cand_begin + chosen_pre[sp.a]];
+            bool same_but_last = (pre.case_pos == cur.case_pos);
+            for (size_t k = 0; same_but_last && k + 1 < t.n; ++k) {
+                if (pre.diac[k] != cur.diac[k]) same_but_last = false;
+            }
+            if (same_but_last && pre.diac[t.n - 1] != cur.diac[t.n - 1]) pick = &pre;
+        }
+        Cand c = *pick;
+        {
+            const uint8_t* ts_em = &ctx.syms[t.off];
+            auto strip_shadda = [](uint8_t d) -> uint8_t {
+                if (d == DIAC_SHADDA) return DIAC_NONE;
+                if (d >= DIAC_SHADDA_FATHA && d <= DIAC_SHADDA_KASRA) return static_cast<uint8_t>(d - 8u);
+                if (d >= DIAC_SHADDA_FATHATAN && d <= DIAC_SHADDA_KASRATAN) return static_cast<uint8_t>(d - 7u);
+                return d;
+            };
+            if (t.n > 0 && diac_has_shadda(c.diac[0])) {
+                c.diac[0] = strip_shadda(c.diac[0]);
+            }
+            for (size_t k = 0; k < t.n; ++k) {
+                if (ts_em[k] == S_ALEF_MADDA && c.diac[k] != DIAC_NONE) {
+                    c.diac[k] = DIAC_NONE;
+                } else if (ts_em[k] == S_TEH_MARBUTA && diac_has_shadda(c.diac[k])) {
+                    c.diac[k] = strip_shadda(c.diac[k]);
+                } else if (ts_em[k] == S_ALEF_HAMZA_B && c.diac[k] != DIAC_NONE && c.diac[k] != DIAC_KASRA &&
+                           !(k + 1 == t.n && c.diac[k] == DIAC_KASRATAN)) {
+                    c.diac[k] = DIAC_KASRA;
+                }
+                if (k >= 1 && c.diac[k] == DIAC_SUKUN) {
+                    if (ts_em[k] == S_WAW && diac_family(c.diac[k - 1]) == FAM_DAMMA) c.diac[k] = DIAC_NONE;
+                    else if (ts_em[k] == S_YEH && diac_family(c.diac[k - 1]) == FAM_KASRA) c.diac[k] = DIAC_NONE;
+                }
+            }
+            if (t.n >= 3 && (c.flags & CF_SUFFIX) && ts_em[t.n - 1] == S_HEH && c.diac[t.n - 1] == DIAC_SUKUN) {
+                c.diac[t.n - 1] = (diac_family(c.diac[t.n - 2]) == FAM_KASRA ||
+                                   (ts_em[t.n - 2] == S_YEH && c.diac[t.n - 2] == DIAC_NONE))
+                                  ? DIAC_KASRA
+                                  : DIAC_DAMMA;
+            }
+            if (t.n >= 4 && ts_em[t.n - 1] == S_YEH && c.diac[t.n - 1] == DIAC_NONE && c.diac[t.n - 2] == DIAC_DAMMA) {
+                c.diac[t.n - 2] = DIAC_KASRA;
+            }
+        }
+        if (opts.preserve_input_diac && t.has_user_diac && ctx.user_diac.size() >= t.off + t.n) {
+            const uint8_t* ts = &ctx.syms[t.off];
+            const uint8_t* ud = &ctx.user_diac[t.off];
+            for (size_t k = 0; k < t.n; ++k) {
+                const uint8_t u = ud[k];
+                if (u == DIAC_NONE) continue;
+                if (ts[k] == S_ALEF || ts[k] == S_ALEF_MADDA) continue;
+                if (ts[k] == S_ALEF_HAMZA_A && k + 1 < t.n && (u == DIAC_KASRA || u == DIAC_SHADDA_KASRA || u == DIAC_KASRATAN || u == DIAC_SHADDA_KASRATAN)) continue;
+                if (ts[k] == S_ALEF_HAMZA_B && (diac_family(u) == FAM_FATHA || diac_family(u) == FAM_DAMMA)) continue;
+                if (diac_is_tanween(u)) {
+                    if ((c.flags & (CF_HAS_AL | CF_SUFFIX)) || t.si.al_len >= 2) continue;
+                    if (k + 1 < t.n && !(k + 2 == t.n && (ts[t.n - 1] == S_ALEF || ts[t.n - 1] == S_ALEF_MAKSURA))) continue;
+                }
+                if (u == DIAC_SHADDA && diac_has_shadda(c.diac[k])) continue;
+                if (u >= DIAC_FATHA && u <= DIAC_KASRA && diac_has_shadda(c.diac[k]) && (c.diac[k] - 8u) == u) continue;
+                if (u >= DIAC_FATHATAN && u <= DIAC_KASRATAN && diac_has_shadda(c.diac[k]) && (c.diac[k] - 7u) == u) continue;
+                c.diac[k] = u;
+            }
+        }
+        if ((c.flags & CF_HAS_AL) && t.si.al_len >= 2 && t.si.al_lam_pos < t.n && t.si.al_len < t.n &&
+            !is_sun_letter(ctx.syms[t.off + t.si.al_len])) {
+            if ((opts.style_flags & 2u) != 0u) {
+                if (c.diac[t.si.al_lam_pos] == DIAC_SUKUN) c.diac[t.si.al_lam_pos] = DIAC_NONE;
+            } else if (c.diac[t.si.al_lam_pos] == DIAC_NONE) {
+                c.diac[t.si.al_lam_pos] = DIAC_SUKUN;
+            }
+        }
+        if (opts.style_flags != 0u) {
+            const uint8_t* ts = &ctx.syms[t.off];
+            if ((opts.style_flags & 4u) != 0u) {
+                for (size_t k = 0; k < t.n; ++k) {
+                    if (ts[k] == S_ALEF_HAMZA_B && c.diac[k] == DIAC_NONE) {
+                        c.diac[k] = DIAC_KASRA;
+                    }
+                }
+            }
+            if ((opts.style_flags & (8u | 16u)) != 0u && sp.a + 1 < ctx.toks.size()) {
+                const Token& nxt = ctx.toks[sp.a + 1];
+                if (!nxt.boundary_before && (nxt.surf_flags & SF_WASL) && t.n >= 2) {
+                    const bool msa_vow = (opts.style_flags & 8u) != 0u;
+                    if ((t.surf_flags & SF_MAN) && c.diac[t.n - 2] == DIAC_KASRA &&
+                        (c.diac[t.n - 1] == DIAC_SUKUN || c.diac[t.n - 1] == DIAC_FATHA)) {
+                        c.diac[t.n - 1] = msa_vow ? DIAC_FATHA : DIAC_SUKUN;
+                    } else if ((t.xflags & XF_IS_AN_PREP) && c.diac[t.n - 2] == DIAC_FATHA &&
+                               (c.diac[t.n - 1] == DIAC_SUKUN || c.diac[t.n - 1] == DIAC_KASRA)) {
+                        c.diac[t.n - 1] = msa_vow ? DIAC_KASRA : DIAC_SUKUN;
+                    }
+                }
+            }
+        }
+        for (size_t k = 0; k < t.n; ++k) {
+            uint32_t cp = ctx.cps[t.off + k];
+            if (c.repl_pos == k) cp = sym_to_cp(c.repl_sym);
+            utf8_append(out, cp);
+            append_diacritic(out, c.diac[k]);
+        }
+    }
+    return out;
+}
+
+#if defined(_MSC_VER)
+#define BARQ_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define BARQ_NOINLINE __attribute__((noinline))
+#else
+#define BARQ_NOINLINE
+#endif
+
+bool Diacritizer::enforce_case_fam_impl(const Ctx& ctx, std::vector<uint32_t>& chosen,
+                                        std::vector<int32_t>& override_idx, std::vector<Cand>& override_cands,
+                                        size_t i, uint8_t target_fam, int8_t tan_mode,
+                                        int32_t max_emis_gap, bool force_synth) const {
+    auto get_cand = [&](size_t idx) -> const Cand& {
+        return (override_idx[idx] >= 0) ? override_cands[override_idx[idx]] : ctx.cands[ctx.toks[idx].cand_begin + chosen[idx]];
+    };
+            const Token& t = ctx.toks[i];
+            const Cand cur = get_cand(i);
+            if (cur.flags & CF_OOV) return false;
+            const uint8_t* s = &ctx.syms[t.off];
+            const uint8_t cur_d = cur.diac[cur.case_pos];
+            const uint8_t cur_fam = diac_family(cur_d);
+            const bool cur_tan = diac_is_tanween(cur_d);
+            const bool c_has_al_ef = ((cur.flags & CF_HAS_AL) != 0 || t.si.al_len > 0);
+            const bool forbid_tan_ef = c_has_al_ef || ((cur.flags & CF_SUFFIX) != 0) || ((cur.ext_flags & EF_DIPTOTE) != 0);
+            const bool want_tan = forbid_tan_ef ? false : ((tan_mode < 0) ? cur_tan : (tan_mode != 0));
+            if (cur_fam == target_fam && cur_tan == want_tan) return false;
+            if (cur_tan && cur_fam == FAM_FATHA && max_emis_gap < 1100 && tan_mode < 0) return false;
+
+            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                const Cand& alt = ctx.cands[t.cand_begin + k];
+                const uint8_t ad = alt.diac[alt.case_pos];
+                if (diac_family(ad) != target_fam) continue;
+                if (forbid_tan_ef && diac_is_tanween(ad)) continue;
+                if (tan_mode >= 0 && diac_is_tanween(ad) != want_tan) continue;
+                if (tan_mode < 0 && !forbid_tan_ef && diac_is_tanween(ad) != cur_tan) continue;
+                int32_t eff_alt = alt.emis + (((alt.flags & CF_EXPANDED) && !(cur.flags & CF_EXPANDED)) ? weights_[W_EXPAND_PEN] : 0);
+                if (!force_synth && eff_alt + max_emis_gap < cur.emis) continue;
+                bool same_core = (alt.case_pos == cur.case_pos);
+                const size_t lam_skip = (t.si.al_len >= 2) ? static_cast<size_t>(t.si.al_lam_pos) : static_cast<size_t>(-1);
+                for (size_t p = 0; same_core && p < cur.case_pos; ++p) {
+                    if (p != lam_skip && alt.diac[p] != cur.diac[p]) same_core = false;
+                }
+                if (same_core) {
+                    override_idx[i] = -1;
+                    chosen[i] = k;
+                    return true;
+                }
+            }
+
+            if (!force_synth) return false;
+            const bool sound_imperf_mood_synth =
+                (cur.verb_pattern == 1 && (target_fam == FAM_SUKUN || target_fam == FAM_FATHA) &&
+                 ((!(cur.flags & CF_SUFFIX) && cur.case_pos == t.n - 1) ||
+                  ((cur.flags & CF_SUFFIX) && target_fam == FAM_SUKUN && cur.case_pos >= 2)) &&
+                 s[cur.case_pos] != S_ALEF && s[cur.case_pos] != S_WAW &&
+                 s[cur.case_pos] != S_YEH && s[cur.case_pos] != S_ALEF_MAKSURA);
+            if ((cur.verb_pattern == 1 && !sound_imperf_mood_synth) ||
+                (cur.verb_pattern == 2 && !(cur.ext_flags & EF_DIPTOTE)) ||
+                (cur.ext_flags & (EF_DUAL_NOON | EF_MASC_PL_NOON))) return false;
+            if ((cur.ext_flags & EF_FEM_PL_AT) && target_fam == FAM_FATHA) return false;
+            if (t.surf_flags & (SF_BAAD_QABL | SF_AMS | SF_INNA_PRON)) return false;
+            if ((t.xflags & XF_IS_HAYTHU) && target_fam != FAM_DAMMA) return false;
+            if (cur_d == DIAC_NONE || (cur_d == DIAC_SUKUN && !sound_imperf_mood_synth)) return false;
+            if (is_invar_long_vowel_end(s, t.n, cur.case_pos, cur) ||
+                (cur.case_pos + 1 < t.n && !(cur.flags & CF_SUFFIX) && s[cur.case_pos + 1] == S_ALEF)) return false;
+            if (is_defective_yeh_noun(s, t.n, cur.case_pos, cur.diac, cur.verb_pattern)) return false;
+
+            Cand synth = cur;
+            uint8_t nd = make_diac(target_fam, want_tan, diac_has_shadda(cur_d));
+            synth.diac[cur.case_pos] = nd;
+            synth.verb_mood_diac = nd;
+            if ((synth.flags & CF_SUFFIX) && cur.case_pos + 1 < t.n && s[cur.case_pos + 1] == S_HEH &&
+                (synth.diac[cur.case_pos + 1] == DIAC_DAMMA || synth.diac[cur.case_pos + 1] == DIAC_KASRA)) {
+                const bool want_hi = (target_fam == FAM_KASRA) ||
+                                     (s[cur.case_pos] == S_YEH && (target_fam == FAM_NONE || target_fam == FAM_SUKUN));
+                synth.diac[cur.case_pos + 1] = want_hi ? DIAC_KASRA : DIAC_DAMMA;
+            }
+            override_idx[i] = static_cast<int32_t>(override_cands.size());
+            override_cands.push_back(synth);
+            return true;
+}
+
+BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::vector<ValencyInfo>& tok_val,
+                                                    std::vector<uint32_t>& chosen,
+                                                    std::vector<int32_t>& override_idx,
+                                                    std::vector<Cand>& override_cands) const {
+    const size_t W = ctx.toks.size();
+    auto get_cand = [&](size_t idx) -> const Cand& {
+        return (override_idx[idx] >= 0) ? override_cands[override_idx[idx]] : ctx.cands[ctx.toks[idx].cand_begin + chosen[idx]];
+    };
+    auto enforce_case_fam = [&](size_t i, uint8_t target_fam, int8_t tan_mode, int32_t max_emis_gap, bool force_synth) -> bool {
+        return enforce_case_fam_impl(ctx, chosen, override_idx, override_cands, i, target_fam, tan_mode, max_emis_gap, force_synth);
+    };
         int al_sukun_vote = 0;
         for (size_t i = 0; i < W; ++i) {
             const Token& t = ctx.toks[i];
@@ -9363,62 +10419,6 @@ std::string Diacritizer::diacritize_internal(
             }
         }
 
-        // tan_mode: -1=preserve cur tanween, 0=force non-tanween, 1=force tanween
-        auto enforce_case_fam = [&](size_t i, uint8_t target_fam, int8_t tan_mode, int32_t max_emis_gap, bool force_synth) -> bool {
-            const Token& t = ctx.toks[i];
-            const Cand cur = get_cand(i);
-            if (cur.flags & CF_OOV) return false;
-            const uint8_t* s = &ctx.syms[t.off];
-            const uint8_t cur_d = cur.diac[cur.case_pos];
-            const uint8_t cur_fam = diac_family(cur_d);
-            const bool cur_tan = diac_is_tanween(cur_d);
-            const bool want_tan = (tan_mode < 0) ? cur_tan : (tan_mode != 0);
-            if (cur_fam == target_fam && cur_tan == want_tan) return false;
-            if (cur_tan && cur_fam == FAM_FATHA && max_emis_gap < 1100 && tan_mode < 0) return false;
-
-            for (uint32_t k = 0; k < t.cand_count; ++k) {
-                const Cand& alt = ctx.cands[t.cand_begin + k];
-                const uint8_t ad = alt.diac[alt.case_pos];
-                if (diac_family(ad) != target_fam) continue;
-                if (tan_mode >= 0 && diac_is_tanween(ad) != want_tan) continue;
-                if (tan_mode < 0 && diac_is_tanween(ad) != cur_tan) continue;
-                int32_t eff_alt = alt.emis + (((alt.flags & CF_EXPANDED) && !(cur.flags & CF_EXPANDED)) ? weights_[W_EXPAND_PEN] : 0);
-                if (!force_synth && eff_alt + max_emis_gap < cur.emis) continue;
-                bool same_core = (alt.case_pos == cur.case_pos);
-                const size_t lam_skip = (t.si.al_len >= 2) ? static_cast<size_t>(t.si.al_lam_pos) : static_cast<size_t>(-1);
-                for (size_t p = 0; same_core && p < cur.case_pos; ++p) {
-                    if (p != lam_skip && alt.diac[p] != cur.diac[p]) same_core = false;
-                }
-                if (same_core) {
-                    override_idx[i] = -1;
-                    chosen[i] = k;
-                    return true;
-                }
-            }
-
-            if (!force_synth) return false;
-            if (cur.verb_pattern == 1 || (cur.verb_pattern == 2 && !(cur.ext_flags & EF_DIPTOTE)) ||
-                (cur.ext_flags & (EF_DUAL_NOON | EF_MASC_PL_NOON))) return false;
-            if ((cur.ext_flags & EF_FEM_PL_AT) && target_fam == FAM_FATHA) return false;
-            if (t.surf_flags & (SF_BAAD_QABL | SF_AMS | SF_INNA_PRON)) return false;
-            if ((t.xflags & XF_IS_HAYTHU) && target_fam != FAM_DAMMA) return false;
-            if (cur_d == DIAC_NONE || cur_d == DIAC_SUKUN) return false;
-            if (is_invar_long_vowel_end(s, t.n, cur.case_pos, cur) ||
-                (cur.case_pos + 1 < t.n && !(cur.flags & CF_SUFFIX) && s[cur.case_pos + 1] == S_ALEF)) return false;
-            if (is_defective_yeh_noun(s, t.n, cur.case_pos, cur.diac, cur.verb_pattern)) return false;
-
-            Cand synth = cur;
-            uint8_t nd = make_diac(target_fam, want_tan, diac_has_shadda(cur_d));
-            synth.diac[cur.case_pos] = nd;
-            synth.verb_mood_diac = nd;
-            if ((synth.flags & CF_SUFFIX) && cur.case_pos + 1 < t.n && s[cur.case_pos + 1] == S_HEH &&
-                (synth.diac[cur.case_pos + 1] == DIAC_DAMMA || synth.diac[cur.case_pos + 1] == DIAC_KASRA)) {
-                synth.diac[cur.case_pos + 1] = (target_fam == FAM_KASRA) ? DIAC_KASRA : DIAC_DAMMA;
-            }
-            override_idx[i] = static_cast<int32_t>(override_cands.size());
-            override_cands.push_back(synth);
-            return true;
-        };
 
         enum GovMode : uint8_t {
             GOV_NONE = 0,
@@ -9432,6 +10432,7 @@ std::string Diacritizer::diacritize_internal(
         };
         struct ClauseFrame {
             uint8_t gov = GOV_NONE;
+            uint8_t gov_vtrans = 0;
             uint8_t clause_verb_mood = FAM_NONE;
             uint8_t pp_depth = 0;
             bool fronted_pp = false;
@@ -9441,6 +10442,8 @@ std::string Diacritizer::diacritize_internal(
             uint8_t head_np_fam = FAM_NONE;
             bool head_np_al = false;
             bool head_np_fem = false;
+            bool head_np_tan = false;
+            bool head_np_acc_fem = false;
             uint8_t mudaf_head_fam = FAM_NONE;
             bool mudaf_head_fem = false;
             uint8_t prev_np_fam = FAM_NONE;
@@ -9448,6 +10451,7 @@ std::string Diacritizer::diacritize_internal(
             bool prev_np_fem = false;
             bool prev_np_suffix = false;
             bool prev_np_tan = false;
+            bool prev_np_acc_fem = false;
             void reset_np() {
                 mudaf_head_fam = FAM_NONE;
                 mudaf_head_fem = false;
@@ -9456,10 +10460,55 @@ std::string Diacritizer::diacritize_internal(
                 prev_np_fem = false;
                 prev_np_suffix = false;
                 prev_np_tan = false;
+                prev_np_acc_fem = false;
                 head_np_fam = FAM_NONE;
                 head_np_al = false;
                 head_np_fem = false;
+                head_np_tan = false;
+                head_np_acc_fem = false;
             }
+        };
+        // فَعَلَ triliteral past carrying a nominal homograph (كَتَبَ/دَخَلَ/نَصَرَ) is tagged verb_pattern==2 lexically.
+        auto is_v2_fa3ala = [](const Token& tk, const Cand& c) -> bool {
+            if (c.verb_pattern != 2 || tk.si.has_prep || tk.si.al_len || (c.flags & (CF_SUFFIX | CF_HAS_AL))) return false;
+            const size_t st = (tk.n == 4 && tk.si.has_conj) ? 1 : 0;
+            if (tk.n != st + 3) return false;
+            return c.diac[st] == DIAC_FATHA && c.diac[st + 1] == DIAC_FATHA && c.diac[st + 2] == DIAC_FATHA;
+        };
+        auto is_hal_mudaf_tok = [](const Token& tk, const uint8_t* syms, const Token* nx_tk) -> bool {
+            if (tk.n != 3 || syms[tk.off] != S_HAH || syms[tk.off + 1] != S_ALEF || syms[tk.off + 2] != S_LAM) return false;
+            if (!nx_tk) return true;
+            if (nx_tk->n == 3 &&
+                ((syms[nx_tk->off] == S_DAL && syms[nx_tk->off + 1] == S_WAW && syms[nx_tk->off + 2] == S_NOON) ||
+                 (syms[nx_tk->off] == S_BEH && syms[nx_tk->off + 1] == S_YEH && syms[nx_tk->off + 2] == S_NOON))) {
+                return false;
+            }
+            return true;
+        };
+        auto is_locative_mudaf_word = [](const uint8_t* s, size_t n) -> bool {
+            size_t st = 0;
+            if (n >= 4 && (s[0] == S_WAW || s[0] == S_FEH)) st = 1;
+            const size_t ln = n - st;
+            const uint8_t* w = s + st;
+            if (ln == 3) {
+                return (w[0] == S_QAF && w[1] == S_REH && w[2] == S_BEH) ||        // قرب
+                       (w[0] == S_HAH && w[1] == S_SEEN && w[2] == S_BEH) ||       // حسب
+                       (w[0] == S_WAW && w[1] == S_FEH && w[2] == S_QAF) ||        // وفق
+                       (w[0] == S_BEH && w[1] == S_DAL && w[2] == S_LAM) ||        // بدل
+                       (w[0] == S_AIN && w[1] == S_WAW && w[2] == S_DAD);          // عوض
+            }
+            if (ln == 4) {
+                return (w[0] == S_DAL && w[1] == S_ALEF && w[2] == S_KHAH && w[3] == S_LAM) ||   // داخل
+                       (w[0] == S_KHAH && w[1] == S_ALEF && w[2] == S_REH && w[3] == S_JEEM) ||  // خارج
+                       (w[0] == S_ALEF_HAMZA_A && w[1] == S_SEEN && w[2] == S_FEH && w[3] == S_LAM) || // أسفل
+                       (w[0] == S_BEH && w[1] == S_SHEEN && w[2] == S_ALEF_HAMZA_A && w[3] == S_NOON) || // بشأن
+                       (w[0] == S_BEH && w[1] == S_HAH && w[2] == S_SEEN && w[3] == S_BEH);      // بحسب
+            }
+            if (ln == 5) {
+                return (w[0] == S_BEH && w[1] == S_JEEM && w[2] == S_ALEF && w[3] == S_NOON && w[4] == S_BEH) || // بجانب
+                       (w[0] == S_MEEM && w[1] == S_QAF && w[2] == S_ALEF && w[3] == S_BEH && w[4] == S_LAM);    // مقابل
+            }
+            return false;
         };
         auto is_bare_fem_noun = [](const uint8_t* s, size_t n, size_t st) -> bool {
             if (n <= st + 1) return false;
@@ -9478,6 +10527,100 @@ std::string Diacritizer::diacritize_internal(
             if (sn == 2 && w[0] == S_YEH && w[1] == S_DAL) return true; // يد
             return false;
         };
+        auto is_pass2_false_verb_mudaf = [](const Token& tk, const Cand& c, const uint8_t* s) -> bool {
+            if (c.verb_pattern != 1 || tk.si.al_len || tk.si.has_prep ||
+                (c.flags & (CF_SUFFIX | CF_HAS_AL | CF_OOV)) ||
+                c.case_pos != tk.n - 1 || c.diac[c.case_pos] != DIAC_FATHA) {
+                return false;
+            }
+            if (tk.n == 4 && (s[0] == S_WAW || s[0] == S_FEH)) return false;
+            const size_t st = (tk.n >= 5 && (s[0] == S_WAW || s[0] == S_FEH) && c.diac[0] == DIAC_FATHA) ? 1 : 0;
+            const size_t slen = tk.n - st;
+            const uint8_t* w = s + st;
+            const uint8_t* wd = c.diac + st;
+            // (1) فَاعِلَ active participle/noun (طَالِبَ، صَاحِبَ، قَائِدَ، نَائِبَ، جَانِبَ، حَاكِمَ، عَالِمَ، عَامِلَ)
+            if (slen == 4 && w[1] == S_ALEF && wd[0] == DIAC_FATHA && wd[2] == DIAC_KASRA) return true;
+            // (2) فَعَالَ noun (أَسَاسَ، أَمَامَ، أَمَانَ، كَلَامَ، قَرَارَ، مَكَانَ، مَجَالَ، نَشَاطَ — preserving hollow active/imperf verbs)
+            if (slen == 4 && w[2] == S_ALEF && wd[0] == DIAC_FATHA && wd[1] == DIAC_FATHA &&
+                (!is_imperf_prefix(w[0]) || w[0] == S_ALEF_HAMZA_A) &&
+                (w[0] != S_ALEF_HAMZA_A || w[1] == w[3] ||
+                 (w[1] == S_MEEM && w[3] == S_NOON) || (w[1] == S_WAW && w[3] == S_NOON))) {
+                return true;
+            }
+            // (3) Form VII/VIII/X masdar (انْتِخَابَ، اخْتِلَافَ، اخْتِرَاقَ، اسْتِخْدَامَ، اجْتِمَاعَ، اتِّفَاقَ...)
+            if (slen >= 6 && is_alef_or_wasla(w[0]) && w[slen - 2] == S_ALEF &&
+                (diac_family(wd[2]) == FAM_KASRA || wd[1] == DIAC_SHADDA_KASRA)) {
+                return true;
+            }
+            // (4) أَفْعَالَ broken plural (أَجْسَادَ، أَعْمَالَ، أَسْبَابَ، أَسْعَارَ، أَخْبَارَ، أَهْدَافَ، أَنْوَاعَ، أَعْضَاءَ)
+            if (slen == 5 && w[0] == S_ALEF_HAMZA_A && w[3] == S_ALEF &&
+                wd[0] == DIAC_FATHA && wd[1] == DIAC_SUKUN && wd[2] == DIAC_FATHA) {
+                return true;
+            }
+            return false;
+        };
+        auto is_pass2_masdar_stem = [](const uint8_t* w, const uint8_t* wd, size_t sn) -> bool {
+            if (sn < 5) return false;
+            if (sn >= 6 && is_alef_or_wasla(w[0]) && w[1] == S_SEEN && w[2] == S_TEH && w[sn - 2] == S_ALEF) {
+                return true;
+            }
+            if (is_alef_or_wasla(w[0]) && w[sn - 2] == S_ALEF &&
+                (diac_family(wd[2]) == FAM_KASRA || wd[1] == DIAC_SHADDA_KASRA)) {
+                return true;
+            }
+            if (w[0] == S_ALEF_HAMZA_B && w[sn - 2] == S_ALEF) {
+                return true;
+            }
+            if (sn == 5 && w[0] == S_TEH && w[3] == S_YEH && wd[0] == DIAC_FATHA && wd[1] == DIAC_SUKUN) {
+                return true;
+            }
+            return false;
+        };
+        auto is_false_afal_fem_noun = [](const Token& tk, const uint8_t* s) -> bool {
+            return tk.n == tk.si.al_len + 4 && s[tk.si.al_len] == S_ALEF_HAMZA_A && s[tk.n - 1] == S_TEH_MARBUTA;
+        };
+
+        // Fix 2B: Clause-start لَا الناهية + passive-indicative 2nd-person imperfect before non-feminine noun -> active jussive
+        for (size_t i = 0; i + 2 < W; ++i) {
+            const Token& lt = ctx.toks[i];
+            if (lt.cand_count == 0 || lt.n != 2 || lt.si.particle != PART_LA || !lt.boundary_before) continue;
+            const Token& nxt = ctx.toks[i + 1];
+            const Token& nx2 = ctx.toks[i + 2];
+            if (nxt.cand_count < 2 || nxt.boundary_before || nx2.boundary_before) continue;
+            if (nxt.n < 4 || ctx.syms[nxt.off] != S_TEH) continue;
+            if (!(nxt.xflags & XF_STARTS_IMPERF) || (nxt.xflags & XF_IS_KANA_VERB)) continue;
+            if (nx2.si.particle != PART_NONE || nx2.si.al_len > 0 || nx2.si.has_prep || nx2.si.has_conj) continue;
+            const Cand& nx2c = get_cand(i + 2);
+            if (nx2c.flags & CF_SUFFIX) continue;
+            const uint8_t* nx2s = &ctx.syms[nx2.off];
+            const bool nx2_fem = nx2.is_fem_at || tok_val[i + 2].is_gram_fem != 0 ||
+                                 (nx2.n >= 3 && (nx2s[nx2.n - 1] == S_TEH_MARBUTA ||
+                                                 nx2s[nx2.n - 1] == S_ALEF_MAKSURA)) ||
+                                 is_bare_fem_noun(nx2s, nx2.n, nx2.si.al_len);
+            if (nx2_fem) continue;
+            const Cand& nxc = get_cand(i + 1);
+            if (nxc.verb_pattern != 1 || !(nxc.ext_flags & EF_PASSIVE)) continue;
+            if (nxc.diac[nxc.case_pos] != DIAC_DAMMA) continue;
+            int32_t best_sc = NEG_INF;
+            uint32_t best_k = UINT32_MAX;
+            for (uint32_t k = 0; k < nxt.cand_count; ++k) {
+                const Cand& ac = ctx.cands[nxt.cand_begin + k];
+                if ((ac.flags & CF_EXPANDED) || (ac.ext_flags & EF_PASSIVE)) continue;
+                if (ac.verb_pattern == 1 && ac.diac[ac.case_pos] == DIAC_SUKUN && ac.emis > best_sc) {
+                    best_sc = ac.emis;
+                    best_k = k;
+                }
+            }
+            if (best_k != UINT32_MAX) {
+                chosen[i + 1] = best_k;
+                override_idx[i + 1] = -1;
+                if (nx2c.verb_pattern != 1 && !(nx2c.flags & (CF_OOV | CF_SUFFIX)) &&
+                    !(nx2c.ext_flags & (EF_DUAL_NOON | EF_MASC_PL_NOON | EF_FEM_PL_AT)) &&
+                    diac_family(nx2c.diac[nx2c.case_pos]) == FAM_DAMMA) {
+                    enforce_case_fam(i + 2, FAM_FATHA, -1, 8000, false);
+                }
+            }
+        }
 
         static constexpr int MAX_CLAUSE_DEPTH = 8;
         ClauseFrame clause_stack[MAX_CLAUSE_DEPTH];
@@ -9536,13 +10679,32 @@ std::string Diacritizer::diacritize_internal(
                 const Token* nx = (i + 1 < W && !ctx.toks[i + 1].boundary_before) ? &ctx.toks[i + 1] : nullptr;
                 const uint8_t* ts = &ctx.syms[t.off];
 
+                auto is_awwal_tok = [&](const Token& tk) -> bool {
+                    const uint8_t* ks = &ctx.syms[tk.off];
+                    if (tk.n == 3 && ks[0] == S_ALEF_HAMZA_A && ks[1] == S_WAW && ks[2] == S_LAM) return true;
+                    if (tk.n == 4 && (ks[0] == S_WAW || ks[0] == S_FEH) &&
+                        ks[1] == S_ALEF_HAMZA_A && ks[2] == S_WAW && ks[3] == S_LAM) return true;
+                    return false;
+                };
+
                 // Guard مَنْ vs مِنْ before non-verb nouns & idafa heads (مِنْ كُلِّ، مِنْ أَفْضَلِ، مِنَ الْمُحَادَثَاتِ)
-                if (pt && (pt->surf_flags & SF_MAN) && pc->diac[pt->n - 2] == DIAC_FATHA &&
+                const bool prev2_is_awwal = (pt && !pt->boundary_before && pt->n == 2 && i >= 2 && is_awwal_tok(ctx.toks[i - 2]));
+                if (pt && !prev2_is_awwal && (pt->surf_flags & SF_MAN) && pc->diac[pt->n - 2] == DIAC_FATHA &&
                     !(t.surf_flags & SF_THEMMA)) {
                     const Cand& pre_cur = get_cand(i);
                     const uint8_t pre_cf = diac_family(pre_cur.diac[pre_cur.case_pos]);
                     const bool pre_al = (pre_cur.flags & CF_HAS_AL) || t.si.al_len > 0;
-                    const bool is_noun_or_idafa = (pre_cur.verb_pattern == 0 && !(t.xflags & XF_IS_ABA_VERB) &&
+                    const bool cur_yeh_imperf =
+                        !t.si.al_len && !t.si.has_prep && !(pre_cur.flags & CF_OOV) &&
+                        t.n >= 4 && ts[0] == S_YEH && t.si.verb_like >= 2 &&
+                        (pre_cur.diac[0] == DIAC_FATHA || pre_cur.diac[0] == DIAC_DAMMA) &&
+                        pre_cur.diac[1] == DIAC_SUKUN && !diac_is_tanween(pre_cur.diac[t.n - 1]) &&
+                        !is_yeh_noun_stem_ext(ts, t.n, 0) &&
+                        !(t.n == 4 && ts[1] == S_WAW && ts[2] == S_SEEN && ts[3] == S_FEH) &&
+                        !(t.n == 5 && ts[1] == S_AIN && ts[2] == S_QAF && ts[3] == S_WAW && ts[4] == S_BEH) &&
+                        !(t.n == 4 && ts[1] == S_WAW && ts[2] == S_NOON && ts[3] == S_SEEN) &&
+                        !(t.n == 4 && ts[1] == S_HAH && ts[2] == S_YEH);
+                    const bool is_noun_or_idafa = (pre_cur.verb_pattern == 0 && !cur_yeh_imperf && !(t.xflags & XF_IS_ABA_VERB) &&
                                                    !(t.si.particle != PART_NONE && t.si.particle != PART_IDAFA_NOUN &&
                                                      t.si.particle != PART_NUM_IDAFA && !is_ali_proper_cand(t, pre_cur)));
                     if (is_noun_or_idafa &&
@@ -9563,6 +10725,474 @@ std::string Diacritizer::diacritize_internal(
                             chosen[i - 1] = best_k;
                             pc = &get_cand(i - 1);
                         }
+                    }
+                }
+
+                // Guard مِنْ -> مَنْ before unambiguous finite verbs / jussive conditional / negation (لَمْ / لَا / كَانَ / لَيْسَ)
+                if ((t.surf_flags & SF_MAN) && nx && !nx->boundary_before) {
+                    const Cand& cur_mn = get_cand(i);
+                    const Cand& nxc_mn = get_cand(i + 1);
+                    const bool orig_man_jussive = (nxc_mn.verb_pattern == 1 && nx->top_verb == 1 &&
+                        (nx->xflags & XF_STARTS_IMPERF) && nx->n >= 4 && tok_val[i + 1].verb_prob >= 10 &&
+                        !(nxc_mn.flags & (CF_OOV | CF_SUFFIX)) && !nx->si.al_len && !nx->si.has_prep &&
+                        nxc_mn.pos_tag == POS_VERB_IMPERF_3 &&
+                        (nxc_mn.diac[nx->n - 1] == DIAC_SUKUN || nxc_mn.diac[nx->n - 1] == DIAC_KASRA));
+                    const uint8_t* nxms = &ctx.syms[nx->off];
+                    const bool exp_man_verb =
+                        !nx->si.al_len && !nx->si.has_prep && !(nxc_mn.flags & CF_OOV) &&
+                        (nx->si.particle == PART_JAZM ||
+                         (nx->si.particle == PART_KANA && nxc_mn.verb_pattern == 1) ||
+                         (nxc_mn.verb_pattern == 1 && (nxc_mn.ext_flags & EF_PAST_TEH_FEM)) ||
+                         (nxc_mn.verb_pattern == 1 && (nxc_mn.ext_flags & EF_PASSIVE) &&
+                          !(nxc_mn.flags & CF_SUFFIX) &&
+                          nxc_mn.diac[nx->n - 1] == DIAC_FATHA &&
+                          nxms[0] != S_ALEF_HAMZA_A && nxms[0] != S_ALEF_HAMZA_B &&
+                          nxms[nx->n - 1] != S_TEH_MARBUTA));
+                    const uint8_t nxm_fam = diac_family(nxc_mn.diac[nx->n - 1]);
+                    const bool yeh_imperf_verb =
+                        !nx->si.al_len && !nx->si.has_prep && !(nxc_mn.flags & CF_OOV) &&
+                        nx->n >= 4 && nxms[0] == S_YEH && nx->si.verb_like >= 2 &&
+                        (nxc_mn.diac[0] == DIAC_FATHA || nxc_mn.diac[0] == DIAC_DAMMA) &&
+                        nxc_mn.diac[1] == DIAC_SUKUN && !diac_is_tanween(nxc_mn.diac[nx->n - 1]) &&
+                        (nxm_fam == FAM_SUKUN || nxm_fam == FAM_KASRA || nxm_fam == FAM_DAMMA || nxm_fam == FAM_FATHA) &&
+                        !is_yeh_noun_stem_ext(nxms, nx->n, 0) &&
+                        !(nx->n == 4 && nxms[1] == S_WAW && nxms[2] == S_SEEN && nxms[3] == S_FEH) &&
+                        !(nx->n == 5 && nxms[1] == S_AIN && nxms[2] == S_QAF && nxms[3] == S_WAW && nxms[4] == S_BEH) &&
+                        !(nx->n == 4 && nxms[1] == S_WAW && nxms[2] == S_NOON && nxms[3] == S_SEEN) &&
+                        !(nx->n == 4 && nxms[1] == S_HAH && nxms[2] == S_YEH);
+                    const bool man_prev_awwal = (pt && !t.boundary_before && t.n == 2 && is_awwal_tok(*pt));
+                    const bool man_next_part =
+                        !nx->si.al_len && !nx->si.has_prep &&
+                        ((nx->n == 2 && ((nxms[0] == S_LAM && (nxms[1] == S_ALEF || nxms[1] == S_NOON)) ||
+                                         (nxms[0] == S_QAF && nxms[1] == S_DAL))) ||
+                         (nx->n == 3 && nxms[0] == S_LAM && nxms[1] == S_YEH && nxms[2] == S_SEEN) ||
+                         (nx->n == 4 && nxms[0] == S_LAM && nxms[1] == S_YEH && nxms[2] == S_SEEN && nxms[3] == S_TEH));
+                    if (cur_mn.diac[t.n - 2] == DIAC_KASRA &&
+                        (orig_man_jussive || exp_man_verb || yeh_imperf_verb ||
+                         man_prev_awwal || man_next_part)) {
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 2] == DIAC_FATHA && ac.diac[t.n - 1] == DIAC_SUKUN && ac.emis > best_sc) {
+                                best_sc = ac.emis; best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+
+                // Subtle Pass-2 syntactic disambiguators grounded strictly in Arabic grammar:
+                // (1) أَنْ (sukun) before finite verb vs أَنَّ (shadda) before ال-definite noun (أَنَّ never precedes a finite verb!)
+                if (t.si.particle == PART_AN && nx && !nx->boundary_before) {
+                    const Cand& nxc_an = get_cand(i + 1);
+                    const Cand& cur_an = get_cand(i);
+                    const bool is_sh_an = (cur_an.morph_class == MC_PART_SHADDA || diac_has_shadda(cur_an.diac[t.n - 1]));
+                    const bool nx_finite_verb = (nxc_an.verb_pattern == 1 && !nx->si.al_len && !nx->si.has_prep &&
+                                                 (nxc_an.pos_tag == POS_VERB_IMPERF_3 || nxc_an.pos_tag == POS_VERB_IMPERF_12 ||
+                                                  nxc_an.pos_tag == POS_VERB_PAST_SUBJ || (nxc_an.ext_flags & EF_PAST_TEH_FEM)));
+                    const bool nx_def_noun = (nx->si.al_len > 0 && !nx->si.has_prep && nxc_an.verb_pattern == 0);
+                    if (nx_finite_verb && is_sh_an) {
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 1] == DIAC_SUKUN && ac.emis > best_sc) { best_sc = ac.emis; best_k = k; }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    } else if (nx_def_noun && !is_sh_an && !(nx->xflags & XF_STARTS_IMPERF)) {
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 1] == DIAC_SHADDA_FATHA && ac.emis > best_sc) { best_sc = ac.emis; best_k = k; }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+                // (2) لَوْ ... لَمَا (negative apodosis of conditional لَوْ: لَوْ تَنَجَّسَ لَمَا حُكِمَ)
+                if (t.n == 3 && ts[0] == S_LAM && ts[1] == S_MEEM && ts[2] == S_ALEF && i >= 2 && !t.boundary_before) {
+                    bool seen_law = false;
+                    for (size_t back = 1; back <= 4 && i >= back; ++back) {
+                        const Token& bt = ctx.toks[i - back];
+                        const uint8_t* bs = &ctx.syms[bt.off];
+                        if ((bt.n == 2 && bs[0] == S_LAM && bs[1] == S_WAW) ||
+                            (bt.n == 3 && (bs[0] == S_WAW || bs[0] == S_FEH) && bs[1] == S_LAM && bs[2] == S_WAW)) {
+                            seen_law = true; break;
+                        }
+                        if (bt.boundary_before) break;
+                    }
+                    if (seen_law) {
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[0] == DIAC_FATHA && ac.diac[1] == DIAC_FATHA && ac.emis > best_sc) {
+                                best_sc = ac.emis; best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+                // (3) Imperative / BOS Form V imperative + التقاء الساكنين before ال (تَجَنَّبِ النَّقْرَ / افْتَحِ الْبَرْنَامَجَ / اخْتَرِ الْإِعْدَادَاتِ)
+                if (nx && !nx->boundary_before && t.si.particle == PART_NONE) {
+                    const Cand& cur_imp = get_cand(i);
+                    if (t.boundary_before && t.n >= 4 && ts[0] == S_TEH &&
+                        cur_imp.verb_pattern == 0 && cur_imp.diac[t.n - 2] == DIAC_SHADDA_DAMMA &&
+                        diac_family(cur_imp.diac[t.n - 1]) == FAM_KASRA && !diac_is_tanween(cur_imp.diac[t.n - 1])) {
+                        const uint8_t want_e = (nx->si.al_len > 0 && !nx->si.has_prep) ? DIAC_KASRA : DIAC_SUKUN;
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 2] == DIAC_SHADDA_FATHA &&
+                                (ac.diac[t.n - 1] == want_e || ac.diac[t.n - 1] == DIAC_SUKUN || ac.diac[t.n - 1] == DIAC_KASRA)) {
+                                int32_t sc = ac.emis + ((ac.diac[t.n - 1] == want_e) ? 1500 : 0);
+                                if (sc > best_sc) { best_sc = sc; best_k = k; }
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                    // Break final sukun -> kasra (التقاء الساكنين) on imperative verbs before الـ
+                    const Cand& cur_imp2 = get_cand(i);
+                    const bool is_imp_bos_or_conj = t.boundary_before ||
+                        (pt && (pt->si.particle == PART_CONJ || pt->si.particle == PART_YA));
+                    if (is_imp_bos_or_conj && t.n >= 3 && cur_imp2.case_pos == t.n - 1 &&
+                        cur_imp2.diac[t.n - 1] == DIAC_SUKUN && !(cur_imp2.flags & (CF_SUFFIX | CF_OOV)) &&
+                        !(cur_imp2.ext_flags & (EF_PAST_TEH_FEM | EF_PLURAL_MEEM)) &&
+                        (cur_imp2.verb_pattern == 1 ||
+                         (t.boundary_before && (ts[0] == S_ALEF || ts[0] == S_ALEF_HAMZA_A ||
+                          (t.n >= 4 && ts[0] == S_TEH && cur_imp2.diac[t.n - 2] == DIAC_SHADDA_FATHA)))) &&
+                        nx->si.al_len > 0 && !nx->si.has_prep && !nx->si.has_conj &&
+                        ts[t.n - 1] != S_ALEF && ts[t.n - 1] != S_WAW && ts[t.n - 1] != S_YEH && ts[t.n - 1] != S_ALEF_MAKSURA) {
+                        uint32_t best_k = UINT32_MAX; int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 1] == DIAC_KASRA && ac.case_pos == t.n - 1) {
+                                bool same_c = true;
+                                for (size_t p = 0; p + 1 < t.n; ++p) if (ac.diac[p] != cur_imp2.diac[p]) { same_c = false; break; }
+                                if (same_c && ac.emis > best_sc) { best_sc = ac.emis; best_k = k; }
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                        else {
+                            Cand synth = cur_imp2;
+                            synth.diac[t.n - 1] = DIAC_KASRA;
+                            synth.verb_mood_diac = DIAC_KASRA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                    }
+                }
+                // (3b) Impossible Form VIII/X Passive-Imperative -> Active Imperative & Penult FATHA+SUKUN -> KASRA+SUKUN
+                {
+                    const Cand& cur_vi = get_cand(i);
+                    if (!(cur_vi.flags & (CF_OOV | CF_SUFFIX)) && ts[t.n - 1] != S_TEH) {
+                        const bool pass_imp_f10 = (t.n == 6 && is_alef_or_wasla(ts[0]) && ts[1] == S_SEEN && ts[2] == S_TEH &&
+                            cur_vi.diac[1] == DIAC_SUKUN && cur_vi.diac[2] == DIAC_DAMMA && cur_vi.diac[3] == DIAC_SUKUN &&
+                            cur_vi.diac[4] == DIAC_KASRA && (cur_vi.diac[5] == DIAC_SUKUN || cur_vi.diac[5] == DIAC_KASRA));
+                        const bool pass_imp_f8 = (t.n == 5 && is_alef_or_wasla(ts[0]) && ts[2] == S_TEH &&
+                            cur_vi.diac[1] == DIAC_SUKUN && cur_vi.diac[2] == DIAC_DAMMA &&
+                            cur_vi.diac[3] == DIAC_KASRA && (cur_vi.diac[4] == DIAC_SUKUN || cur_vi.diac[4] == DIAC_KASRA));
+                        if (pass_imp_f10 || pass_imp_f8) {
+                            uint32_t best_k = UINT32_MAX; int32_t best_sc = NEG_INF;
+                            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                const Cand& ac = ctx.cands[t.cand_begin + k];
+                                if (ac.diac[2] == DIAC_FATHA && ac.diac[t.n - 2] == DIAC_KASRA &&
+                                    ac.diac[t.n - 1] == cur_vi.diac[t.n - 1] && ac.emis > best_sc) {
+                                    best_sc = ac.emis; best_k = k;
+                                }
+                            }
+                            if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                            else {
+                                Cand synth = cur_vi;
+                                synth.diac[2] = DIAC_FATHA;
+                                if (ts[0] == S_ALEF) synth.diac[0] = DIAC_NONE;
+                                override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                override_cands.push_back(synth);
+                            }
+                        }
+                    }
+                    const Cand& cur_ip = get_cand(i);
+                    if (!(cur_ip.flags & (CF_OOV | CF_SUFFIX)) && !(cur_ip.ext_flags & EF_PAST_TEH_FEM) &&
+                        t.n >= 4 && ts[t.n - 1] != S_TEH && cur_ip.diac[t.n - 1] == DIAC_SUKUN && cur_ip.diac[t.n - 2] == DIAC_FATHA) {
+                        const bool is_f8_ip = (t.n == 5 && is_alef_or_wasla(ts[0]) && ts[2] == S_TEH &&
+                            cur_ip.diac[1] == DIAC_SUKUN && cur_ip.diac[2] == DIAC_FATHA);
+                        const bool is_f10_ip = (t.n == 6 && is_alef_or_wasla(ts[0]) && ts[1] == S_SEEN && ts[2] == S_TEH &&
+                            cur_ip.diac[1] == DIAC_SUKUN && cur_ip.diac[2] == DIAC_FATHA && cur_ip.diac[3] == DIAC_SUKUN);
+                        const bool is_f4_bos = (t.boundary_before && t.n == 4 && ts[0] == S_ALEF_HAMZA_A &&
+                            cur_ip.diac[0] == DIAC_FATHA && cur_ip.diac[1] == DIAC_SUKUN);
+                        if (is_f8_ip || is_f10_ip || is_f4_bos) {
+                            uint32_t best_k = UINT32_MAX; int32_t best_sc = NEG_INF;
+                            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                const Cand& ac = ctx.cands[t.cand_begin + k];
+                                if (ac.diac[t.n - 2] == DIAC_KASRA && ac.diac[t.n - 1] == DIAC_SUKUN) {
+                                    bool same_p = true;
+                                    for (size_t p = 0; p + 2 < t.n; ++p) if (ac.diac[p] != cur_ip.diac[p]) { same_p = false; break; }
+                                    if (same_p && ac.emis > best_sc) { best_sc = ac.emis; best_k = k; }
+                                }
+                            }
+                            if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                            else {
+                                Cand synth = cur_ip;
+                                synth.diac[t.n - 2] = DIAC_KASRA;
+                                override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                override_cands.push_back(synth);
+                            }
+                        }
+                    }
+                    // (3c) Form X تُسْتَفْعَلُ -> تَسْتَفْعِلُ under Prohibitive لَا / 2sg هَلْ / Direct Accusative Object
+                    const Cand& cur_f10 = get_cand(i);
+                    if (!(cur_f10.flags & (CF_OOV | CF_SUFFIX)) && t.n == 6 &&
+                        ts[0] == S_TEH && ts[1] == S_SEEN && ts[2] == S_TEH &&
+                        cur_f10.diac[0] == DIAC_DAMMA && cur_f10.diac[1] == DIAC_SUKUN &&
+                        cur_f10.diac[2] == DIAC_FATHA && cur_f10.diac[3] == DIAC_SUKUN &&
+                        cur_f10.diac[4] == DIAC_FATHA && nx && !nx->boundary_before) {
+                        const Cand& nxc10 = get_cand(i + 1);
+                        const uint8_t* nxs10 = &ctx.syms[nx->off];
+                        const uint8_t nf10 = diac_family(nxc10.diac[nxc10.case_pos]);
+                        const bool prev_la = (pt && !t.boundary_before && pt->n == 2 && pt->si.particle == PART_LA && cur_f10.diac[5] == DIAC_SUKUN);
+                        const bool prev_hal = (pt && !t.boundary_before && pt->n == 2 &&
+                            ctx.syms[pt->off] == S_HEH && ctx.syms[pt->off + 1] == S_LAM &&
+                            cur_f10.diac[5] == DIAC_DAMMA && !nx->si.has_prep &&
+                            nx->si.particle != PART_GEN && nx->si.particle != PART_PREP_PRON);
+                        const bool imm_acc_obj = (nx->si.particle == PART_NONE && !nx->si.has_prep && !nx->si.has_conj &&
+                            !(nx->xflags & (XF_IS_TIME_ADV | XF_IS_MASDAR_ADV)) && !(nx->surf_flags & SF_INNA_PRON) &&
+                            !nx->is_adj_like && nxc10.verb_pattern == 0 && nf10 == FAM_FATHA &&
+                            nxs10[nx->n - 1] != S_ALEF && nxs10[nx->n - 1] != S_ALEF_MAKSURA);
+                        bool v_s_o = false;
+                        if (nx->si.particle == PART_NONE && !nx->si.has_prep && nf10 == FAM_DAMMA) {
+                            for (size_t j = i + 2; j < W && j < i + 5; ++j) {
+                                const Token& jt = ctx.toks[j];
+                                if (jt.boundary_before || jt.si.particle != PART_NONE || jt.si.has_prep || jt.si.has_conj) break;
+                                const Cand& jc = get_cand(j);
+                                const uint8_t* jts = &ctx.syms[jt.off];
+                                if (jc.verb_pattern == 1 || (jts[0] == S_MEEM && jc.diac[0] == DIAC_DAMMA)) break;
+                                if (!jt.is_adj_like && !(jt.xflags & (XF_IS_TIME_ADV | XF_IS_MASDAR_ADV))) {
+                                    const uint8_t jf = diac_family(jc.diac[jc.case_pos]);
+                                    if (jf == FAM_FATHA && jts[jt.n - 1] != S_ALEF && jts[jt.n - 1] != S_ALEF_MAKSURA) {
+                                        v_s_o = true; break;
+                                    }
+                                    if ((jc.ext_flags & EF_FEM_PL_AT) && jf == FAM_KASRA) {
+                                        const bool prev_is_fem_at = (ctx.toks[j - 1].n >= 5 && ctx.syms[ctx.toks[j - 1].off + ctx.toks[j - 1].n - 1] == S_TEH_MARBUTA);
+                                        if (j == i + 2 || (j == i + 3 && diac_family(get_cand(i + 2).diac[get_cand(i + 2).case_pos]) == FAM_KASRA && !prev_is_fem_at)) {
+                                            v_s_o = true; break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (prev_la || prev_hal || imm_acc_obj || v_s_o) {
+                            uint32_t best_k = UINT32_MAX; int32_t best_sc = NEG_INF;
+                            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                const Cand& ac = ctx.cands[t.cand_begin + k];
+                                if (ac.diac[0] == DIAC_FATHA && ac.diac[4] == DIAC_KASRA &&
+                                    ac.diac[5] == cur_f10.diac[5] && ac.emis > best_sc) {
+                                    best_sc = ac.emis; best_k = k;
+                                }
+                            }
+                            if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                            else {
+                                Cand synth = cur_f10;
+                                synth.diac[0] = DIAC_FATHA;
+                                synth.diac[4] = DIAC_KASRA;
+                                override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                override_cands.push_back(synth);
+                            }
+                        }
+                    }
+                }
+                // (4) آخِر (construct Mudaf "last", kasra on خ, non-diptote) vs آخَر (diptote adjective "other", fatha on خ)
+                if (t.n == 3 && ts[0] == S_ALEF_MADDA && ts[1] == S_KHAH && ts[2] == S_REH &&
+                    nx && !nx->boundary_before && nx->si.particle == PART_NONE &&
+                    !nx->si.has_prep && !nx->si.has_conj && nx->top_verb != 1 && nx->si.verb_like < 2 &&
+                    ctx.syms[nx->off] != S_WAW && ctx.syms[nx->off] != S_FEH) {
+                    const Cand& cur_ak = get_cand(i);
+                    const bool ak_after_prep = pt && (pt->si.particle == PART_GEN || pt->si.particle == PART_IDAFA_NOUN);
+                    const bool ak_strip_tan = (cur_ak.diac[1] == DIAC_KASRA && diac_is_tanween(cur_ak.diac[2]));
+                    const bool ak_flip_mudaf = (cur_ak.diac[1] == DIAC_FATHA && ak_after_prep && !nx->is_adj_like);
+                    if (ak_strip_tan || ak_flip_mudaf) {
+                        const uint8_t want_ak_f = ak_after_prep ? static_cast<uint8_t>(FAM_KASRA) : diac_family(cur_ak.diac[2]);
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[1] == DIAC_KASRA && !diac_is_tanween(ac.diac[2])) {
+                                int32_t sc = ac.emis + ((diac_family(ac.diac[2]) == want_ak_f) ? 2000 : 0);
+                                if (sc > best_sc) { best_sc = sc; best_k = k; }
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                        else if (ak_strip_tan) { enforce_case_fam(i, want_ak_f, 0, 3500, true); }
+                    }
+                }
+                // (5) Round-2 Core / Voice / Verb-vs-Noun Disambiguators (strictly grounded in Arabic grammar):
+                // (5a) يُحْتَمَلُ أَنْ (passive "it is probable that" before sukun أَنْ; preserve Fiqh قَدْ/بَلْ يَحْتَمِلُ أَنْ)
+                if (t.n == 5 && ts[0] == S_YEH && ts[1] == S_HAH && ts[2] == S_TEH && ts[3] == S_MEEM && ts[4] == S_LAM &&
+                    !(pt && (pt->si.particle == PART_QAD || pt->si.particle == PART_CONJ)) &&
+                    nx && !nx->boundary_before && nx->si.particle == PART_AN &&
+                    diac_family(get_cand(i + 1).diac[nx->n - 1]) == FAM_SUKUN) {
+                    const Cand& cur_yh = get_cand(i);
+                    if (cur_yh.diac[0] == DIAC_FATHA) {
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[0] == DIAC_DAMMA && ac.diac[3] == DIAC_FATHA && ac.emis > best_sc) {
+                                best_sc = ac.emis; best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+                // (5b) يُفَضَّلُ (passive before أَنْ/masdar) vs يُفَضِّلُ (Form II active) — never touch Classical يَفْضُلْ (jussive) or يَفْضُلُ عَنْ/عَلَى
+                if ((t.n == 4 || (t.n == 5 && (ts[0] == S_WAW || ts[0] == S_FEH))) &&
+                    ts[t.n - 4] == S_YEH && ts[t.n - 3] == S_FEH && ts[t.n - 2] == S_DAD && ts[t.n - 1] == S_LAM &&
+                    nx && !nx->boundary_before && nx->si.particle != PART_GEN && nx->si.particle != PART_PREP_PRON && !nx->si.has_prep) {
+                    const size_t yst = t.n - 4;
+                    const Cand& cur_yf = get_cand(i);
+                    if (cur_yf.diac[yst] == DIAC_FATHA && cur_yf.diac[yst + 2] == DIAC_DAMMA && cur_yf.diac[t.n - 1] != DIAC_SUKUN) {
+                        const bool nx_pass_cue =
+                            (nx->si.particle == PART_AN ||
+                             (nx->si.particle == PART_NONE &&
+                              ((nx->n >= 6 && ctx.syms[nx->off + nx->si.al_len] == S_ALEF &&
+                                ctx.syms[nx->off + nx->si.al_len + 1] == S_SEEN &&
+                                ctx.syms[nx->off + nx->si.al_len + 2] == S_TEH) ||
+                               (nx->n >= 5 && ctx.syms[nx->off + nx->si.al_len] == S_TEH &&
+                                ctx.syms[nx->off + nx->si.al_len + 3] == S_YEH) ||
+                               (nx->n >= 5 && ctx.syms[nx->off + nx->si.al_len] == S_ALEF_HAMZA_B))));
+                        if (nx_pass_cue || nx->si.al_len > 0) {
+                            const uint8_t want_dad = nx_pass_cue ? DIAC_SHADDA_FATHA : DIAC_SHADDA_KASRA;
+                            const uint8_t want_end = cur_yf.diac[t.n - 1];
+                            int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                const Cand& ac = ctx.cands[t.cand_begin + k];
+                                if (ac.diac[yst] == DIAC_DAMMA && ac.diac[yst + 2] == want_dad) {
+                                    int32_t sc = ac.emis + ((ac.diac[t.n - 1] == want_end) ? 2000 : 0);
+                                    if (sc > best_sc) { best_sc = sc; best_k = k; }
+                                }
+                            }
+                            if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                        }
+                    }
+                }
+                // (5c) كَيْفَ / لِمَاذَا + imperfect verb -> indicative DAMMA (never unlicensed subjunctive FATHA!)
+                if (pt && !t.boundary_before && pt->si.particle == PART_QUEST && f.clause_verb_mood == FAM_NONE &&
+                    ((pt->n == 3 && ctx.syms[pt->off] == S_KAF && ctx.syms[pt->off + 1] == S_YEH && ctx.syms[pt->off + 2] == S_FEH) ||
+                     (pt->n == 5 && ctx.syms[pt->off] == S_LAM && ctx.syms[pt->off + 1] == S_MEEM && ctx.syms[pt->off + 2] == S_ALEF))) {
+                    const Cand& cur_q = get_cand(i);
+                    if (cur_q.verb_pattern == 1 && (cur_q.pos_tag == POS_VERB_IMPERF_3 || cur_q.pos_tag == POS_VERB_IMPERF_12) &&
+                        !(cur_q.flags & CF_SUFFIX) && cur_q.case_pos == t.n - 1 &&
+                        diac_family(cur_q.diac[cur_q.case_pos]) == FAM_FATHA) {
+                        enforce_case_fam(i, FAM_DAMMA, 0, 3000, true);
+                    }
+                }
+                // (5d) يُظْهِرُ / تُظْهِرُ (Form IV), يُسَهِّلُ / تُسَهِّلُ (Form II), تُحَسِّنُ / يُحَسِّنُ (Form II) transitive disambiguator
+                const bool is_yzh_w = (t.n == 4 && (ts[0] == S_YEH || ts[0] == S_TEH) && ts[1] == S_ZAH && ts[2] == S_HEH && ts[3] == S_REH);
+                const bool is_ysh_w = (t.n == 4 && (ts[0] == S_YEH || ts[0] == S_TEH) && ts[1] == S_SEEN && ts[2] == S_HEH && ts[3] == S_LAM);
+                const bool is_yhs_w = (t.n == 4 && (ts[0] == S_YEH || ts[0] == S_TEH) && ts[1] == S_HAH && ts[2] == S_SEEN && ts[3] == S_NOON);
+                if (is_yzh_w &&
+                    nx && !nx->boundary_before && nx->si.particle == PART_NONE && !nx->si.has_prep && !nx->si.has_conj &&
+                    !nx->is_adj_like && !(nx->surf_flags & SF_INNA_PRON) && !(nx->xflags & (XF_IS_TIME_ADV | XF_IS_MASDAR_ADV)) &&
+                    !(nx->n == 5 && ctx.syms[nx->off] == S_DAL && ctx.syms[nx->off + 1] == S_ALEF && ctx.syms[nx->off + 2] == S_YEH_HAMZA)) {
+                    const Cand& cur_yz = get_cand(i);
+                    const Cand& nxc_yz = get_cand(i + 1);
+                    if (cur_yz.diac[0] == DIAC_FATHA && nxc_yz.verb_pattern == 0 &&
+                        (diac_family(nxc_yz.diac[nxc_yz.case_pos]) == FAM_FATHA ||
+                         ((nxc_yz.ext_flags & EF_FEM_PL_AT) && diac_family(nxc_yz.diac[nxc_yz.case_pos]) == FAM_KASRA))) {
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[0] == DIAC_DAMMA && ac.diac[2] == DIAC_KASRA && ac.diac[3] == cur_yz.diac[3] && ac.emis > best_sc) {
+                                best_sc = ac.emis; best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+                if ((is_yzh_w || is_ysh_w || is_yhs_w) &&
+                    nx && !nx->boundary_before && get_cand(i).diac[0] == DIAC_FATHA && get_cand(i).verb_pattern == 1) {
+                    const Cand& cur_f1 = get_cand(i);
+                    const Cand& nxc1 = get_cand(i + 1);
+                    const uint8_t nf1 = diac_family(nxc1.diac[nxc1.case_pos]);
+                    bool trig_f24 = false;
+                    // Look ahead across V + S(DAMMA) [+ Mudaf/Adj] -> Accusative Direct Object (or مِنْ after Subject for يُحَسِّنُ)
+                    if (nx->si.particle == PART_NONE && !nx->si.has_prep && !nx->si.has_conj && nxc1.verb_pattern == 0 &&
+                        (nf1 == FAM_DAMMA || (is_ysh_w && nf1 == FAM_FATHA))) {
+                        for (size_t j = i + 2; j < W && j <= i + 4; ++j) {
+                            const Token& jt = ctx.toks[j];
+                            if (jt.boundary_before) break;
+                            const Cand& jc = get_cand(j);
+                            if (jc.verb_pattern == 1 || jt.si.particle == PART_INNA || jt.si.particle == PART_AN ||
+                                jt.si.particle == PART_REL || jt.si.particle == PART_COND || (jt.surf_flags & SF_INNA_PRON)) break;
+                            if (is_yhs_w && jt.si.particle == PART_GEN && jt.n == 2 &&
+                                ctx.syms[jt.off] == S_MEEM && ctx.syms[jt.off + 1] == S_NOON) {
+                                trig_f24 = true; break;
+                            }
+                            if (jt.si.particle == PART_NONE && !jt.si.has_prep && !jt.si.has_conj && jc.verb_pattern == 0 &&
+                                !jt.is_adj_like && !(jt.xflags & XF_IS_TIME_ADV) &&
+                                !((jt.xflags & XF_IS_MASDAR_ADV) && diac_is_tanween(jc.diac[jc.case_pos])) &&
+                                (diac_family(jc.diac[jc.case_pos]) == FAM_FATHA || (jc.ext_flags & EF_FEM_PL_AT))) {
+                                trig_f24 = true; break;
+                            }
+                        }
+                    } else if (is_ysh_w && nx->si.particle == PART_NONE && !nx->si.has_prep && !nx->si.has_conj &&
+                               nxc1.verb_pattern == 0 && !nx->is_adj_like &&
+                               !(nx->surf_flags & SF_INNA_PRON) && !(nx->xflags & (XF_IS_TIME_ADV | XF_IS_MASDAR_ADV)) &&
+                               (nf1 == FAM_FATHA || (nxc1.ext_flags & EF_FEM_PL_AT))) {
+                        trig_f24 = true;
+                    }
+                    if (trig_f24) {
+                        const uint8_t want_d2 = is_yzh_w ? DIAC_KASRA : DIAC_SHADDA_KASRA;
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[0] == DIAC_DAMMA && ac.diac[2] == want_d2 && ac.diac[3] == cur_f1.diac[3] && ac.emis > best_sc) {
+                                best_sc = ac.emis; best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+                // (5e) بِحَسَبِ مَا ذَكَرَ [فاعل] -> active ذَكَرَ (never passive ذُكِرَ before explicit subject!)
+                if (t.n == 3 && ts[0] == S_THAL && ts[1] == S_KAF && ts[2] == S_REH &&
+                    i >= 2 && pt && !t.boundary_before && pt->n == 2 && ctx.syms[pt->off] == S_MEEM && ctx.syms[pt->off + 1] == S_ALEF &&
+                    is_locative_mudaf_word(&ctx.syms[ctx.toks[i - 2].off], ctx.toks[i - 2].n) &&
+                    nx && !nx->boundary_before && nx->si.particle == PART_NONE && !nx->si.has_prep && !nx->si.has_conj) {
+                    const Cand& cur_dk = get_cand(i);
+                    if (cur_dk.diac[0] == DIAC_DAMMA && cur_dk.diac[1] == DIAC_KASRA) {
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[0] == DIAC_FATHA && ac.diac[1] == DIAC_FATHA && ac.diac[2] == DIAC_FATHA && ac.emis > best_sc) {
+                                best_sc = ac.emis; best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+                // (5f) Number وَأَلْفُ (1000) vs verb وَأَلَّفَ ("authored") & خَمْسَةَ عَشَرَ قَلَمًا (vs adverb قَلَّمَا)
+                if ((t.n == 4 && (ts[0] == S_WAW || ts[0] == S_FEH) && ts[1] == S_ALEF_HAMZA_A && ts[2] == S_LAM && ts[3] == S_FEH) &&
+                    nx && !nx->boundary_before && nx->si.particle == PART_NONE && !nx->si.has_prep && !nx->si.al_len) {
+                    const Cand& cur_al = get_cand(i);
+                    const Cand& nxc_al = get_cand(i + 1);
+                    if (cur_al.diac[2] == DIAC_SHADDA_FATHA && nxc_al.verb_pattern == 0 &&
+                        diac_family(nxc_al.diac[nxc_al.case_pos]) == FAM_KASRA) {
+                        const uint8_t want_f = (f.head_np_fam != FAM_NONE && f.head_np_fam != FAM_SUKUN) ? f.head_np_fam : static_cast<uint8_t>(FAM_DAMMA);
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[2] == DIAC_SUKUN && !diac_is_tanween(ac.diac[3])) {
+                                int32_t sc = ac.emis + ((diac_family(ac.diac[3]) == want_f) ? 2000 : 0);
+                                if (sc > best_sc) { best_sc = sc; best_k = k; }
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+                if (pt && !t.boundary_before && (pt->surf_flags & SF_ASHAR) &&
+                    t.n == 4 && ts[0] == S_QAF && ts[1] == S_LAM && ts[2] == S_MEEM && ts[3] == S_ALEF) {
+                    const Cand& cur_ql = get_cand(i);
+                    if (cur_ql.diac[1] == DIAC_SHADDA_FATHA) {
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[1] == DIAC_FATHA && ac.emis > best_sc) { best_sc = ac.emis; best_k = k; }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
                     }
                 }
 
@@ -9648,28 +11278,63 @@ std::string Diacritizer::diacritize_internal(
                     if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
                 }
 
-                // Law J & Imperfect Mood Agreement (CF_LAM_NASB + clause_verb_mood)
-                if ((cur.flags & CF_LAM_NASB) && cur.verb_pattern == 1 && !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur) &&
-                    cf != FAM_FATHA) {
+                // Law J & Imperfect Mood Agreement (CF_LAM_NASB + clause_verb_mood + PART_JAZM)
+                if (pt && !t.boundary_before && pt->si.particle == PART_JAZM &&
+                    (t.xflags & XF_STARTS_IMPERF) && !c_al && !c_gen &&
+                    ((t.n >= 4 && ts[0] == S_TEH &&
+                      (cur.diac[t.n - 2] == DIAC_DAMMA || cur.diac[t.n - 2] == DIAC_SHADDA_DAMMA) &&
+                      cur.verb_pattern == 0) ||
+                     cur.pos_tag == POS_VERB_PAST_3SG || cur.pos_tag == POS_VERB_PAST_SUBJ ||
+                     cur.pos_tag == POS_VERB_PAST_FEM)) {
+                    // لم / لمّا ONLY govern imperfect verbs: replace mischosen Form V/VI masdar (تَقَرُّرِ/تَجَمُّعِ/تَزَامُنِ) or past verb with an imperfect verb
+                    int32_t best_sc = NEG_INF;
+                    uint32_t best_k = UINT32_MAX;
+                    for (uint32_t k = 0; k < t.cand_count; ++k) {
+                        const Cand& ac = ctx.cands[t.cand_begin + k];
+                        if (ac.verb_pattern != 1) continue;
+                        if (ac.pos_tag == POS_VERB_PAST_3SG || ac.pos_tag == POS_VERB_PAST_SUBJ ||
+                            ac.pos_tag == POS_VERB_PAST_FEM) continue;
+                        const uint8_t ad = ac.diac[ac.case_pos];
+                        if (diac_is_tanween(ad)) continue;
+                        const uint8_t af = diac_family(ad);
+                        int32_t sc = ac.emis + ((af == FAM_SUKUN) ? 1800 : ((af == FAM_FATHA && diac_has_shadda(ad)) ? 1600 : 0));
+                        if (sc > best_sc) { best_sc = sc; best_k = k; }
+                    }
+                    if (best_k != UINT32_MAX) {
+                        override_idx[i] = -1;
+                        chosen[i] = best_k;
+                    }
+                }
+                const Cand& cur_j = get_cand(i);
+                const uint8_t cf_j = diac_family(cur_j.diac[cur_j.case_pos]);
+                const bool ends_with_obj_heh = (cur_j.case_pos >= 1 && ts[cur_j.case_pos] == S_HEH &&
+                    (ts[cur_j.case_pos - 1] == S_WAW || ts[cur_j.case_pos - 1] == S_ALEF || ts[cur_j.case_pos - 1] == S_YEH));
+                const bool sound_imperf_tok =
+                    (cur_j.verb_pattern == 1 || (t.top_verb == 1 && (t.xflags & XF_STARTS_IMPERF)) || t.si.particle == PART_KANA) &&
+                    !c_al && !(cur_j.flags & CF_SUFFIX) && !ends_with_obj_heh && cur_j.case_pos == t.n - 1 &&
+                    ts[cur_j.case_pos] != S_ALEF && ts[cur_j.case_pos] != S_WAW &&
+                    ts[cur_j.case_pos] != S_YEH && ts[cur_j.case_pos] != S_ALEF_MAKSURA;
+                if ((cur_j.flags & CF_LAM_NASB) && cur_j.verb_pattern == 1 && !is_invar_long_vowel_end(ts, t.n, cur_j.case_pos, cur_j) &&
+                    cf_j != FAM_FATHA) {
                     enforce_case_fam(i, FAM_FATHA, 0, 3500, true);
-                } else if (pt && !t.boundary_before && pt->si.particle == PART_JAZM &&
-                    (cur.verb_pattern == 1 || (t.top_verb == 1 && (t.xflags & XF_STARTS_IMPERF))) &&
-                    !c_al && !(cur.flags & CF_SUFFIX) && cur.case_pos == t.n - 1 &&
-                    ts[cur.case_pos] != S_WAW && ts[cur.case_pos] != S_YEH && ts[cur.case_pos] != S_ALEF_MAKSURA &&
-                    cf == FAM_DAMMA) {
-                    const uint8_t target_j = diac_has_shadda(cur.diac[cur.case_pos]) ? FAM_FATHA : FAM_SUKUN;
-                    enforce_case_fam(i, target_j, 0, 3500, t.n >= 4);
+                } else if (pt && !t.boundary_before && pt->si.particle == PART_JAZM && sound_imperf_tok &&
+                    cf_j == FAM_DAMMA) {
+                    const uint8_t target_j = diac_has_shadda(cur_j.diac[cur_j.case_pos]) ? FAM_FATHA : FAM_SUKUN;
+                    enforce_case_fam(i, target_j, 0, 3500, t.n >= 3);
                 } else if (f.clause_verb_mood == FAM_FATHA &&
-                           (cur.verb_pattern == 1 || t.si.particle == PART_KANA) &&
-                           (t.xflags & XF_STARTS_IMPERF) && !c_al && !(cur.flags & CF_SUFFIX) &&
-                           cur.case_pos == t.n - 1 && !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur) &&
-                           (cf == FAM_DAMMA || cf == FAM_KASRA)) {
-                    enforce_case_fam(i, FAM_FATHA, 0, 2600, false);
+                           (cur_j.verb_pattern == 1 || t.si.particle == PART_KANA) &&
+                           (t.xflags & XF_STARTS_IMPERF) && !c_al && !(cur_j.flags & CF_SUFFIX) &&
+                           cur_j.case_pos == t.n - 1 && !is_invar_long_vowel_end(ts, t.n, cur_j.case_pos, cur_j) &&
+                           (cf_j == FAM_DAMMA || cf_j == FAM_KASRA)) {
+                    const bool direct_nasb = pt && !t.boundary_before &&
+                                             (pt->si.particle == PART_NASB ||
+                                              ((pt->si.particle == PART_AN || pt->si.particle == PART_LI_AN) && pc->morph_class != MC_PART_SHADDA));
+                    enforce_case_fam(i, FAM_FATHA, 0, direct_nasb ? 3500 : 2600, direct_nasb);
                 } else if (f.clause_verb_mood == FAM_NONE &&
-                           (cur.verb_pattern == 1 || t.si.particle == PART_KANA) &&
-                           (t.xflags & XF_STARTS_IMPERF) && !c_al && !(cur.flags & (CF_SUFFIX | CF_LAM_NASB)) &&
-                           cur.case_pos == t.n - 1 && ts[cur.case_pos] == S_YEH &&
-                           diac_family(cur.diac[cur.case_pos - 1]) == FAM_KASRA && cf == FAM_FATHA) {
+                           (cur_j.verb_pattern == 1 || t.si.particle == PART_KANA) &&
+                           (t.xflags & XF_STARTS_IMPERF) && !c_al && !(cur_j.flags & (CF_SUFFIX | CF_LAM_NASB)) &&
+                           cur_j.case_pos == t.n - 1 && ts[cur_j.case_pos] == S_YEH &&
+                           diac_family(cur_j.diac[cur_j.case_pos - 1]) == FAM_KASRA && cf_j == FAM_FATHA) {
                     int32_t best_sc = NEG_INF;
                     uint32_t best_k = UINT32_MAX;
                     for (uint32_t k = 0; k < t.cand_count; ++k) {
@@ -9681,27 +11346,56 @@ std::string Diacritizer::diacritize_internal(
                     if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
                 }
 
-                // Law B: Diptotes governed by preposition, idafa, or proper diptote never taking KASRA
+                // Law B: Diptotes governed by preposition, idafa, coordination to genitive, or proper diptote never taking KASRA/TANWEEN
+                // Note: In Arabic grammar, a diptote with ال OR Mudaf (including attached pronoun CF_SUFFIX) takes KASRA normally!
+                const bool is_umar_age_pass2 = (t.xflags & XF_IS_UMAR) &&
+                                               (t.digit_after ||
+                                                (nx && is_age_ctx_word(&ctx.syms[nx->off], nx->n)) ||
+                                                (i + 1 < W && is_age_ctx_word(&ctx.syms[ctx.toks[i + 1].off], ctx.toks[i + 1].n)));
+                if (is_umar_age_pass2) {
+                    const size_t st_um2 = (t.n >= 4 && (ts[0] == S_WAW || ts[0] == S_FEH || ts[0] == S_BEH || ts[0] == S_LAM)) ? 1 : 0;
+                    const Cand& cur_um = get_cand(i);
+                    if (cur_um.diac[st_um2] == DIAC_DAMMA && cur_um.diac[st_um2 + 1] == DIAC_FATHA) {
+                        const uint8_t want_um_f = (pt && (pt->si.particle == PART_GEN || pt->si.has_prep))
+                                                  ? static_cast<uint8_t>(FAM_KASRA) : diac_family(cur_um.diac[cur_um.case_pos]);
+                        int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[st_um2] == DIAC_DAMMA && ac.diac[st_um2 + 1] == DIAC_SUKUN &&
+                                !diac_is_tanween(ac.diac[ac.case_pos])) {
+                                int32_t sc = ac.emis + ((diac_family(ac.diac[ac.case_pos]) == want_um_f) ? 2000 : 0);
+                                if (sc > best_sc) { best_sc = sc; best_k = k; }
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    }
+                }
+                const bool is_akhir_construct = (t.n == 3 && ts[0] == S_ALEF_MADDA && ts[1] == S_KHAH && ts[2] == S_REH && cur.diac[1] == DIAC_KASRA);
                 const bool pt_is_mudaf_gen = pt && (pt->si.particle == PART_NONE || is_ali_proper_cand(*pt, *pc)) &&
                                              (pc->verb_pattern == 0 || pc->verb_pattern == 2) && !(pc->flags & CF_HAS_AL) &&
                                              !diac_is_tanween(pc->diac[pc->case_pos]) &&
                                              diac_family(pc->diac[pc->case_pos]) == FAM_KASRA;
+                const bool kunya_fem_proper = pt && !c_al && ts[t.n - 1] == S_TEH_MARBUTA &&
+                                              is_kunya_dip_head(&ctx.syms[pt->off], pt->n);
+                const bool eff_diptote = !is_umar_age_pass2 && !is_akhir_construct &&
+                                         ((cur.ext_flags & EF_DIPTOTE) || (t.is_diptote_lex == 2) || kunya_fem_proper);
                 const bool dip_noun = (cur.verb_pattern != 1 && !c_part_non_noun && !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur)) &&
-                                      (!c_gen || (cur.ext_flags & EF_DIPTOTE)) &&
+                                      !(cur.flags & CF_SUFFIX) &&
+                                      (!c_gen || eff_diptote) &&
                                       (cur.verb_pattern == 0 ||
                                        (pt && (pt->si.particle == PART_GEN || pt->si.has_prep || pt_is_mudaf_gen ||
                                                pt->si.particle == PART_IDAFA_NOUN || pt->si.particle == PART_NUM_IDAFA)));
-                const bool kunya_fem_proper = pt && !c_al && ts[t.n - 1] == S_TEH_MARBUTA &&
-                                              is_kunya_dip_head(&ctx.syms[pt->off], pt->n);
-                const bool eff_diptote = (cur.ext_flags & EF_DIPTOTE) || kunya_fem_proper;
+                const bool dip_coord_gen = !t.boundary_before && (t.si.has_conj || (t.n >= 4 && (ts[0] == S_WAW || ts[0] == S_FEH) && cur.diac[0] == DIAC_FATHA)) &&
+                                           (f.pp_depth > 0 || f.prev_np_fam == FAM_KASRA || f.head_np_fam == FAM_KASRA);
                 if (eff_diptote && !c_al && dip_noun &&
                     !(pt && pt->digit_after && pt->num_after_class != 5) &&
-                    ((c_gen && t.word_id == UINT32_MAX) ||
+                    (c_gen || dip_coord_gen ||
                      (pt && (pt->si.particle == PART_GEN || pt->si.particle == PART_IDAFA_NOUN ||
                              pt->si.particle == PART_NUM_IDAFA || pt->si.has_prep || pt_is_mudaf_gen)))) {
                     const bool proper_dip = kunya_fem_proper || (t.is_diptote_lex == 2) ||
                                             (classify_diptote_stem(&ctx.syms[t.off], t.n, t.si.al_len, cur.diac) == 2);
-                    const bool afal_super = (t.n == t.si.al_len + 4 && ctx.syms[t.off + t.si.al_len] == S_ALEF_HAMZA_A);
+                    const size_t afal_st = t.si.al_len + ((t.si.al_len == 0 && (t.si.has_prep || t.si.has_conj)) ? 1 : 0);
+                    const bool afal_super = (t.n == afal_st + 4 && ctx.syms[t.off + afal_st] == S_ALEF_HAMZA_A);
                     const Cand* nxc_p = nx ? &get_cand(i + 1) : nullptr;
                     const bool nx_is_mudaf_noun = nx && nxc_p && nx->si.particle == PART_NONE && !nx->is_ibn && !nx->si.has_prep &&
                                                   (nxc_p->verb_pattern != 1 || (afal_super && nx->has_noun_lex));
@@ -9717,10 +11411,15 @@ std::string Diacritizer::diacritize_internal(
                     } else {
                         enforce_case_fam(i, FAM_FATHA, 0, 4000, true);
                     }
-                } else if (eff_diptote && !c_al && (c_noun_any || (cur.verb_pattern == 2 && (cur.ext_flags & EF_DIPTOTE))) &&
+                } else if (eff_diptote && !c_al && !(cur.flags & CF_SUFFIX) &&
+                           (c_noun_any || (cur.verb_pattern == 2 && eff_diptote)) &&
                            !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur) &&
                            (t.is_diptote_lex == 2 || kunya_fem_proper) && cf == FAM_KASRA) {
                     enforce_case_fam(i, FAM_FATHA, 0, 4000, true);
+                } else if (eff_diptote && !c_al && !(cur.flags & CF_SUFFIX) && c_noun_any &&
+                           diac_is_tanween(cur.diac[cur.case_pos]) &&
+                           !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur)) {
+                    enforce_case_fam(i, cf, 0, 4000, true);
                 }
 
                 if (t.xflags & XF_IS_HAYTHU) {
@@ -9779,17 +11478,104 @@ std::string Diacritizer::diacritize_internal(
                     }
                 }
 
-                // Law AMS: أَمْسِ + day-of-week (أَمْسِ الثُّلَاثَاءَ / الْجُمُعَةَ / الْأَحَدَ) -> accusative Badal, never genitive
-                if (pt && (pt->surf_flags & SF_AMS) && c_noun && c_al &&
+                // Law AMS: أَمْسِ + day-of-week (أَمْسِ الثُّلَاثَاءَ) -> accusative Badal, EXCEPT when أَمْسِ is Mudaf Ilayh (ظُهْرِ أَمْسِ الْأَحَدِ)
+                const bool ams_is_mudaf_ilayh = (i >= 2 && pt && !pt->boundary_before &&
+                    ctx.toks[i - 2].si.particle == PART_NONE && ctx.toks[i - 2].si.al_len == 0 &&
+                    get_cand(i - 2).verb_pattern == 0 && !(get_cand(i - 2).flags & (CF_SUFFIX | CF_OOV)) &&
+                    (diac_family(get_cand(i - 2).diac[get_cand(i - 2).case_pos]) == FAM_KASRA ||
+                     (ctx.toks[i - 2].xflags & XF_IS_TIME_ADV) != 0));
+                if (pt && (pt->surf_flags & SF_AMS) && !ams_is_mudaf_ilayh && c_noun && c_al &&
                     (t.xflags & XF_IS_DAY_WEEK) && cf == FAM_KASRA) {
                     enforce_case_fam(i, FAM_FATHA, 0, 3500, true);
                 }
 
+                // Law FIVE: Five nouns (أَبَا/أَخَا/ذَا) before bare Mudaf Ilayh never take tanween (رَأَيْتُ أَبَا بَكْرٍ وَأَخَا مُحَمَّدٍ)
+                if ((t.surf_flags & SF_FIVE_NOUN) && nx && !nx->boundary_before &&
+                    nx->si.particle == PART_NONE && !nx->si.has_prep && !nx->si.has_conj &&
+                    diac_is_tanween(cur.diac[cur.case_pos])) {
+                    Cand synth = cur;
+                    synth.diac[cur.case_pos] = strip_tanween(cur.diac[cur.case_pos]);
+                    override_idx[i] = static_cast<int32_t>(override_cands.size());
+                    override_cands.push_back(synth);
+                }
+
+                // Law I: Unambiguous Mudaf (locative ظرف / five-noun / elative-in-PP / Inna-ism Mudaf) + bare noun -> KASRA
+                {
+                    const Cand& icur = get_cand(i);
+                    const uint8_t icf = diac_family(icur.diac[icur.case_pos]);
+                    const bool i_al = (icur.flags & CF_HAS_AL) || t.si.al_len > 0;
+                    const bool i_conj = t.si.has_conj || (t.n >= 4 && (ts[0] == S_WAW || ts[0] == S_FEH) && icur.diac[0] == DIAC_FATHA);
+                    if (pt && !t.boundary_before && c_noun && !i_conj && !(t.xflags & XF_IS_TIME_ADV) &&
+                        !is_invar_long_vowel_end(ts, t.n, icur.case_pos, icur) &&
+                        !(icur.ext_flags & (EF_DUAL_NOON | EF_MASC_PL_NOON))) {
+                        const uint8_t* pts = &ctx.syms[pt->off];
+                        const bool pt_loc = is_locative_mudaf_word(pts, pt->n) && pc->verb_pattern == 0 &&
+                            !diac_is_tanween(pc->diac[pc->case_pos]) &&
+                            !(i >= 2 && !pt->boundary_before &&
+                              (ctx.toks[i - 2].si.particle == PART_IN || ctx.toks[i - 2].si.particle == PART_COND ||
+                               ctx.toks[i - 2].si.particle == PART_JAZM));
+                        const bool pt_abi_after_inna = (pt->n == 3 && pts[0] == S_ALEF_HAMZA_A && pts[1] == S_BEH && pts[2] == S_YEH &&
+                            i >= 2 && !pt->boundary_before &&
+                            (ctx.toks[i - 2].si.particle == PART_IN || ctx.toks[i - 2].si.particle == PART_INNA));
+                        const bool pt_five = ((pt->surf_flags & SF_FIVE_NOUN) != 0) && !pt_abi_after_inna;
+                        const bool pt_al = (pc->flags & CF_HAS_AL) || pt->si.al_len > 0;
+                        const bool pt_tan = diac_is_tanween(pc->diac[pc->case_pos]);
+                        const uint8_t pt_cf = diac_family(pc->diac[pc->case_pos]);
+                        const size_t pt_afal_st = (pt->si.al_len == 0 && (pt->si.has_prep || pt->si.has_conj)) ? 1 : 0;
+                        const bool pt_not_verb_or_part = (pt->si.particle == PART_NONE && !(pt->xflags & XF_IS_KANA_VERB) &&
+                            !is_innama_word(pts, pt->n) && !(pt->surf_flags & (SF_AMS | SF_THEMMA | SF_ASHAR | SF_INNA_PRON | SF_BAAD_QABL)));
+                        const bool pt_elative_mudaf = pt_not_verb_or_part && !pt_al && !pt_tan && !(pc->flags & CF_SUFFIX) &&
+                            pt->n == pt_afal_st + 4 && pts[pt_afal_st] == S_ALEF_HAMZA_A &&
+                            ((pc->verb_pattern != 1 && pt_cf != FAM_FATHA && (pc->ext_flags & EF_DIPTOTE)) ||
+                             (is_afal_maksura_elative(pts + pt_afal_st, 4) && pc->verb_pattern != 1));
+                        const bool pt_enna_or_ya_mudaf = pt_not_verb_or_part && i >= 2 && !pt->boundary_before &&
+                            !pt_al && !pt_tan && !(pc->flags & (CF_SUFFIX | CF_OOV)) &&
+                            pc->verb_pattern == 0 && pt->si.verb_like < 2 &&
+                            pt_cf == FAM_FATHA && (!pt->is_adj_like || ctx.toks[i - 2].si.particle == PART_YA) &&
+                            (ctx.toks[i - 2].si.particle == PART_INNA || ctx.toks[i - 2].si.particle == PART_YA ||
+                             ((ctx.toks[i - 2].si.particle == PART_AN || ctx.toks[i - 2].si.particle == PART_LI_AN ||
+                               ctx.toks[i - 2].si.particle == PART_IN) &&
+                              (get_cand(i - 2).morph_class == MC_PART_SHADDA ||
+                               diac_has_shadda(get_cand(i - 2).diac[ctx.toks[i - 2].n - 1]))));
+                        const bool pt_hal_mudaf = is_hal_mudaf_tok(*pt, ctx.syms.data(), &t) &&
+                            !pt_tan && !(pc->flags & CF_SUFFIX) && icf == FAM_DAMMA;
+                        const bool pt_clear_mudaf_noun = !pt_al && !pt_tan && !(pc->flags & (CF_SUFFIX | CF_OOV)) &&
+                            pt->is_diptote_lex != 2 && !(pc->ext_flags & EF_DIPTOTE) && pt_not_verb_or_part &&
+                            !(i >= 2 && !pt->boundary_before && (ctx.toks[i - 2].surf_flags & (SF_FIVE_NOUN | SF_IBN)) && pt_cf == FAM_FATHA) &&
+                            (pt_cf == FAM_FATHA || pt_cf == FAM_DAMMA) &&
+                            (is_pass2_false_verb_mudaf(*pt, *pc, pts) ||
+                             (pc->verb_pattern == 0 &&
+                              ((pt->n >= 4 && pts[pt->n - 1] == S_TEH_MARBUTA) ||
+                               is_pass2_masdar_stem(pts, pc->diac, pt->n) ||
+                               is_quant_idafa_word(pts, pt->n) ||
+                               is_title_noun(pts, pt->n, 0) ||
+                               (pt->n == 4 && pts[0] == S_ALEF_HAMZA_A && pts[1] == S_SEEN && pts[2] == S_ALEF && pts[3] == S_SEEN) ||
+                               (pt->n == 4 && pts[0] == S_TAH && pts[1] == S_ALEF && pts[2] == S_LAM && pts[3] == S_BEH))));
+                        const bool i_kunya_dip = !i_al && is_kunya_dip_head(pts, pt->n) &&
+                            (ts[t.n - 1] == S_TEH_MARBUTA || (t.n >= 4 && ts[t.n - 2] == S_ALEF && ts[t.n - 1] == S_NOON));
+                        if ((pt_loc || pt_five) && !(pt_loc && !i_al && icf == FAM_FATHA && is_num_scale_word(ts, t.n)) &&
+                            icf != FAM_KASRA && icf != FAM_NONE && icf != FAM_SUKUN) {
+                            const bool t_dip = i_kunya_dip || (!i_al && !(icur.flags & CF_SUFFIX) && ((icur.ext_flags & EF_DIPTOTE) || t.is_diptote_lex == 2));
+                            enforce_case_fam(i, t_dip ? FAM_FATHA : FAM_KASRA, (i_al || t_dip) ? 0 : -1, 3500, true);
+                        } else if ((pt_enna_or_ya_mudaf || pt_elative_mudaf || pt_clear_mudaf_noun) && i_al && icf == FAM_DAMMA) {
+                            enforce_case_fam(i, FAM_KASRA, 0, 3200, true);
+                        } else if (pt_elative_mudaf && !i_al && !t.is_adj_like && !(icur.flags & CF_SUFFIX) &&
+                                   !(icur.ext_flags & EF_DIPTOTE) && icf == FAM_DAMMA) {
+                            enforce_case_fam(i, FAM_KASRA, -1, 3000, true);
+                        } else if (pt_hal_mudaf) {
+                            enforce_case_fam(i, FAM_KASRA, (i_al || (icur.flags & CF_SUFFIX)) ? 0 : -1, 3200, true);
+                        }
+                    }
+                }
+
                 // Law C: Preposition / shadda-أيّ + non-diptote noun (including declinable locative & idafa nouns) -> mandatory KASRA
+                const size_t alaan_st = (t.n == 5 && (ts[0] == S_WAW || ts[0] == S_FEH)) ? 1 : 0;
+                const bool is_al_aan = (t.n == alaan_st + 4 && ts[alaan_st] == S_ALEF && ts[alaan_st + 1] == S_LAM &&
+                                        ts[alaan_st + 2] == S_ALEF_MADDA && ts[alaan_st + 3] == S_NOON);
                 const bool c_idafa_or_loc = is_declinable_prep_noun(ts, t.n) ||
                                             (t.si.particle == PART_IDAFA_NOUN && !(t.surf_flags & SF_FIVE_NOUN) &&
                                              ts[t.n - 1] != S_ALEF_MAKSURA && ts[t.n - 1] != S_ALEF);
-                if ((c_noun_any || (cur.verb_pattern == 0 && c_idafa_or_loc)) &&
+                if ((c_noun_any || (cur.verb_pattern == 0 && c_idafa_or_loc)) && !is_al_aan &&
                     !comp_num_tok && !eff_diptote && !(t.xflags & XF_IS_HAYTHU) &&
                     !(cur.ext_flags & (EF_DUAL_NOON | EF_MASC_PL_NOON)) &&
                     !(t.surf_flags & (SF_BAAD_QABL | SF_AMS | SF_INNA_PRON)) &&
@@ -9797,14 +11583,50 @@ std::string Diacritizer::diacritize_internal(
                     !(pt && pt->digit_after && pt->num_after_class != 5) &&
                     cf != FAM_NONE && cf != FAM_SUKUN && cf != FAM_KASRA) {
                     const bool prev_man_pron = pt && (pt->surf_flags & SF_MAN) && pc->diac[pt->n - 2] == DIAC_FATHA;
+                    const uint8_t* pts_c = pt ? &ctx.syms[pt->off] : nullptr;
+                    const bool prev_ada_exc = pt && pt->n == 3 &&
+                                              ((pts_c[0] == S_AIN && pts_c[1] == S_DAL && pts_c[2] == S_ALEF) ||
+                                               (pts_c[0] == S_KHAH && pts_c[1] == S_LAM && pts_c[2] == S_ALEF)) &&
+                                              cf == FAM_DAMMA;
                     const bool prev_prep = pt && !diac_is_tanween(pc->diac[pc->case_pos]) &&
                                                   ((pt->si.particle == PART_GEN && !prev_man_pron) ||
-                                                   (pt->si.particle == PART_AY && diac_has_shadda(pc->diac[pt->n - 1])));
+                                                   (pt->si.particle == PART_AY && diac_has_shadda(pc->diac[pt->n - 1])) ||
+                                                   prev_ada_exc);
                     if ((c_gen && t.word_id == UINT32_MAX) || prev_prep) {
                         enforce_case_fam(i, FAM_KASRA, -1, 4000, true);
                     }
+                } else if (is_al_aan && cf == FAM_KASRA) {
+                    enforce_case_fam(i, FAM_FATHA, 0, 3500, true);
                 }
 
+                // Dotless على -> عَلِيّ (after عَنْ or non-tanween بْن/ابْن, or before رَضِيَ)
+                if (t.n == 3 && ts[0] == S_AIN && ts[1] == S_LAM && ts[2] == S_ALEF_MAKSURA && cur.diac[1] == DIAC_FATHA) {
+                    const bool after_an_or_ibn = pt && !t.boundary_before && !diac_is_tanween(pc->diac[pc->case_pos]) &&
+                        ((pt->xflags & XF_IS_AN_PREP) || (pt->surf_flags & SF_IBN));
+                    const bool before_radiya = nx && !nx->boundary_before && nx->n == 3 &&
+                        ctx.syms[nx->off] == S_REH && ctx.syms[nx->off + 1] == S_DAD &&
+                        (ctx.syms[nx->off + 2] == S_YEH || ctx.syms[nx->off + 2] == S_ALEF_MAKSURA);
+                    if (after_an_or_ibn || before_radiya) {
+                        const uint8_t want_end = after_an_or_ibn
+                            ? ((nx && (nx->surf_flags & SF_IBN)) ? DIAC_SHADDA_KASRA : DIAC_SHADDA_KASRATAN)
+                            : DIAC_SHADDA_DAMMATAN;
+                        uint32_t best_k = UINT32_MAX; int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[1] == DIAC_KASRA && ac.diac[2] == want_end && ac.emis > best_sc) {
+                                best_sc = ac.emis; best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                        else {
+                            Cand synth = cur;
+                            synth.diac[1] = DIAC_KASRA;
+                            synth.diac[2] = want_end;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                    }
+                }
                 // Ensure proper name عَلِيّ vs prep+pron عَلَيَّ in contextual Proper Name positions
                 if ((t.surf_flags & SF_ALI) && !(t.surf_flags & SF_ALA) && t.n >= 3 &&
                     ((nx && (nx->surf_flags & SF_IBN)) ||
@@ -9845,7 +11667,10 @@ std::string Diacritizer::diacritize_internal(
                 }
 
                 // Law D: Clause Government corrections on bare nouns (not governed by prep/idafa)
-                if (pt && (c_noun || c_ali_prop) && f.prev_np_fam == FAM_NONE && !pt->digit_after &&
+                const bool pt_is_ada_exc = pt && pt->n == 3 &&
+                                           ((ctx.syms[pt->off] == S_AIN && ctx.syms[pt->off + 1] == S_DAL && ctx.syms[pt->off + 2] == S_ALEF) ||
+                                            (ctx.syms[pt->off] == S_KHAH && ctx.syms[pt->off + 1] == S_LAM && ctx.syms[pt->off + 2] == S_ALEF));
+                if (pt && !pt_is_ada_exc && (c_noun || c_ali_prop) && f.prev_np_fam == FAM_NONE && !pt->digit_after &&
                     !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur)) {
                     if ((pt->si.particle == PART_KANA ||
                          (pc->verb_pattern == 1 && (pt->xflags & XF_IS_KANA_VERB))) &&
@@ -9856,7 +11681,9 @@ std::string Diacritizer::diacritize_internal(
                                                          (nx->lex_top_end == DIAC_FATHATAN || nx->lex_top_end == DIAC_SHADDA_FATHATAN);
                         if (!kana_elative_tamyiz) enforce_case_fam(i, FAM_DAMMA, 0, 3500, true);
                     } else if (f.gov == GOV_VERB_NEED_SUBJ && pc->verb_pattern == 1 &&
-                               !(t.xflags & XF_IS_TIME_ADV)) {
+                               !(t.xflags & XF_IS_TIME_ADV) &&
+                               !is_pass2_false_verb_mudaf(*pt, *pc, &ctx.syms[pt->off]) &&
+                               !is_hal_mudaf_tok(*pt, ctx.syms.data(), &t)) {
                         const bool nx_ina_comp = nx && ((nx->xflags & XF_IS_INA_CLAUSE) != 0);
                         const bool afal_after_pass = (pc->pos_tag == POS_VERB_PASS && !c_al && t.n == 4 && ts[0] == S_ALEF_HAMZA_A);
                         if (!(cur.ext_flags & EF_FEM_PL_AT) && !afal_after_pass &&
@@ -9874,7 +11701,11 @@ std::string Diacritizer::diacritize_internal(
                             enforce_case_fam(i, FAM_DAMMA, c_al ? 0 : -1, 3000, true);
                         }
                     } else if (pc->verb_pattern == 1 &&
-                               (pc->pos_tag == POS_VERB_PAST_SUBJ || pc->pos_tag == POS_VERB_IMPERF_12)) {
+                               (pc->pos_tag == POS_VERB_PAST_SUBJ || pc->pos_tag == POS_VERB_IMPERF_12 ||
+                                (i >= 2 && !pt->boundary_before && ctx.toks[i - 2].n == 2 &&
+                                 ctx.toks[i - 2].si.particle == PART_LA &&
+                                 !(pc->ext_flags & EF_PASSIVE) && pc->diac[pc->case_pos] == DIAC_SUKUN &&
+                                 ctx.syms[pt->off] == S_TEH))) {
                         if (cur.ext_flags & EF_FEM_PL_AT) {
                             if (cf != FAM_KASRA) enforce_case_fam(i, FAM_KASRA, -1, 3000, true);
                         } else if (cf == FAM_DAMMA || cf == FAM_KASRA) {
@@ -9885,7 +11716,8 @@ std::string Diacritizer::diacritize_internal(
                     }
                     // Law E: إنَّ وأخواتها + immediate bare noun -> FATHA (or KASRA for -ات)
                     if (pt->si.particle == PART_INNA ||
-                        ((pt->si.particle == PART_AN || pt->si.particle == PART_LI_AN || pt->si.particle == PART_LAKIN) &&
+                        ((pt->si.particle == PART_AN || pt->si.particle == PART_LI_AN ||
+                          pt->si.particle == PART_LAKIN || pt->si.particle == PART_IN) &&
                          pc->morph_class == MC_PART_SHADDA)) {
                         if (cur.ext_flags & EF_FEM_PL_AT) {
                             enforce_case_fam(i, FAM_KASRA, -1, 3000, true);
@@ -9966,7 +11798,9 @@ std::string Diacritizer::diacritize_internal(
                 }
 
                 // Law G2: Dynamic Pass-2 بْن / ابْن agreement using actual chosen case of preceding name, and Title + Proper Name Badal
-                if (pt && (t.surf_flags & SF_IBN)) {
+                const bool is_indef_wa_ibn = (t.n == 4 && (ts[0] == S_WAW || ts[0] == S_FEH) &&
+                                              (!nx || nx->si.particle != PART_NONE || nx->si.has_prep || nx->si.has_conj));
+                if (pt && (t.surf_flags & SF_IBN) && !is_indef_wa_ibn) {
                     const bool is_alef_ibn = is_alef_ibn_word(ts, t.n);
                     const bool pt_is_common_mudaf_before_ibn = is_alef_ibn && !pt->si.al_len && pt->si.particle == PART_NONE &&
                                                                !(pt->surf_flags & (SF_NAME_HEAD | SF_IBN | SF_ALI)) &&
@@ -9998,8 +11832,16 @@ std::string Diacritizer::diacritize_internal(
                             if (i >= 2 && !pt->boundary_before) {
                                 const Token& p2t = ctx.toks[i - 2];
                                 const Cand& p2c = get_cand(i - 2);
+                                const uint8_t* p2s = &ctx.syms[p2t.off];
+                                const bool p2_bani = (p2t.n == 3 && p2s[0] == S_BEH && p2s[1] == S_NOON && p2s[2] == S_YEH);
+                                const bool p2_indef_mudaf = (p2t.si.particle == PART_NONE && !p2t.si.al_len && !p2t.si.has_prep &&
+                                    !p2t.si.has_conj && p2s[0] != S_WAW && p2s[0] != S_FEH &&
+                                    p2t.is_diptote_lex == 0 && !(p2c.ext_flags & EF_DIPTOTE) &&
+                                    p2c.verb_pattern == 0 && !(p2c.flags & (CF_SUFFIX | CF_OOV)) &&
+                                    !diac_is_tanween(p2c.diac[p2c.case_pos]) &&
+                                    (diac_family(p2c.diac[p2c.case_pos]) == FAM_DAMMA || p2s[p2t.n - 1] == S_TEH_MARBUTA));
                                 if (p2t.si.particle == PART_GEN || p2t.si.particle == PART_IDAFA_NOUN ||
-                                    p2t.si.has_prep || (p2c.flags & CF_GEN) ||
+                                    p2t.si.has_prep || (p2c.flags & CF_GEN) || p2_bani || p2_indef_mudaf ||
                                     diac_family(p2c.diac[p2c.case_pos]) == FAM_KASRA) {
                                     target_ibn = FAM_KASRA;
                                 } else {
@@ -10046,15 +11888,41 @@ std::string Diacritizer::diacritize_internal(
                                                 t.n >= 4 && cur.diac[0] == DIAC_FATHA)) && !t.si.has_prep;
                 if (!t.boundary_before && i >= 1 && !ctx.toks[i - 1].digit_after &&
                     !is_invar_long_vowel_end(&ctx.syms[t.off], t.n, cur.case_pos, cur)) {
-                    if (c_noun && f.prev_np_fam != FAM_NONE && f.prev_np_fam != FAM_SUKUN && cf != f.prev_np_fam) {
+                    const uint8_t eff_prev_fam = (f.prev_np_acc_fem && !(cur.ext_flags & EF_FEM_PL_AT))
+                                                 ? static_cast<uint8_t>(FAM_FATHA)
+                                                 : f.prev_np_fam;
+                    if (c_noun && eff_prev_fam != FAM_NONE && eff_prev_fam != FAM_SUKUN && cf != eff_prev_fam &&
+                        !(t.xflags & XF_IS_TIME_ADV)) {
                         const bool match_mudaf_head = (f.mudaf_head_fam != FAM_NONE && c_al && cf == f.mudaf_head_fam);
-                        if (!match_mudaf_head && !(cur.ext_flags & EF_FEM_PL_AT)) {
+                        const bool match_coord_head = (is_proclitic_conj && f.head_np_fam != FAM_NONE && cf == f.head_np_fam);
+                        if (!match_mudaf_head && !match_coord_head && !(cur.ext_flags & EF_FEM_PL_AT)) {
                             const bool c_indef_adj = t.is_adj_like || (t.n > t.si.al_len + 3 && ctx.syms[t.off + t.si.al_len] == S_MEEM &&
                                                                        cur.morph_class == MC_NOUN_SHADDA_CORE);
-                            if (c_al && (f.prev_np_al || f.prev_np_suffix)) {
-                                enforce_case_fam(i, f.prev_np_fam, 0, 2600, true);
+                            // Protect direct objects (كَتَبَ الطَّالِبُ الدَّرْسَ، لَمْ تَجْمَعْ اللَّجْنَةُ الْأَدِلَّةَ، مُنَظِّمُو الْمُؤْتَمَرِ الْحُضُورَ)
+                            // and Khabar Kana/Inna from being overwritten as fake Na't
+                            const uint8_t* ts_h = &ctx.syms[t.off];
+                            const bool is_pure_nisba = (t.n >= 5 &&
+                                ((ts_h[t.n - 1] == S_YEH && diac_has_shadda(cur.diac[t.n - 1])) ||
+                                 (t.n >= 6 && ts_h[t.n - 1] == S_TEH_MARBUTA && ts_h[t.n - 2] == S_YEH && diac_has_shadda(cur.diac[t.n - 2]))));
+                            const bool vso_obj_blk = (f.gov == GOV_VERB_HAVE_SUBJ && f.gov_vtrans != 1 &&
+                                                      cf == FAM_FATHA && eff_prev_fam == FAM_DAMMA && !is_pure_nisba);
+                            const bool block_fake_nat = (!is_proclitic_conj &&
+                                                         (vso_obj_blk ||
+                                                          (!t.is_adj_like &&
+                                                           ((cf == FAM_FATHA && (f.gov == GOV_VERB_HAVE_SUBJ || f.gov == GOV_KANA_KHABAR || f.mudaf_head_fam == FAM_DAMMA)) ||
+                                                            (cf == FAM_DAMMA && f.gov == GOV_INNA_KHABAR)))));
+                            const bool after_part_conj = (ctx.toks[i - 1].si.particle == PART_CONJ);
+                            if (c_al && (f.prev_np_al || f.prev_np_suffix) && !block_fake_nat) {
+                                enforce_case_fam(i, eff_prev_fam, 0, 2600, true);
                             } else if (!c_al && !(cur.flags & CF_SUFFIX) && c_indef_adj && f.prev_np_tan) {
-                                enforce_case_fam(i, f.prev_np_fam, 1, 2600, true);
+                                enforce_case_fam(i, eff_prev_fam, 1, 2600, true);
+                            } else if (after_part_conj && !c_al && !(cur.flags & CF_SUFFIX) && !is_proclitic_conj &&
+                                       f.prev_np_tan && !(cur.ext_flags & EF_DIPTOTE) && t.is_diptote_lex == 0 &&
+                                       !(t.n >= 4 && ctx.syms[t.off + t.n - 2] == S_ALEF && ctx.syms[t.off + t.n - 1] == S_HAMZA)) {
+                                enforce_case_fam(i, eff_prev_fam, 1, 2600, false);
+                            } else if (is_proclitic_conj && (cur.flags & CF_SUFFIX) && f.prev_np_suffix &&
+                                       eff_prev_fam == FAM_FATHA && !(cur.ext_flags & EF_DIPTOTE)) {
+                                enforce_case_fam(i, eff_prev_fam, 0, 2600, true);
                             }
                         } else if (is_proclitic_conj && (cur.ext_flags & EF_FEM_PL_AT) && f.prev_np_fam == FAM_DAMMA &&
                                    (!c_al || f.prev_np_al) && (c_al || f.prev_np_tan || f.prev_np_al) && cf == FAM_KASRA) {
@@ -10093,6 +11961,7 @@ std::string Diacritizer::diacritize_internal(
                 const bool cur_tan = diac_is_tanween(cur_d);
                 const bool c_al = (cur.flags & CF_HAS_AL) || t.si.al_len > 0;
                 const bool c_ali_prop = is_ali_proper_cand(t, cur);
+                const Token* pt = (i >= 1 && !t.boundary_before) ? &ctx.toks[i - 1] : nullptr;
                 const Token* nx = (i + 1 < W && !ctx.toks[i + 1].boundary_before) ? &ctx.toks[i + 1] : nullptr;
                 if (cur.verb_pattern == 0 && !c_al && !(cur.flags & (CF_SUFFIX | CF_OOV)) &&
                     !(cur.ext_flags & (EF_DIPTOTE | EF_DUAL_NOON | EF_MASC_PL_NOON)) &&
@@ -10100,47 +11969,111 @@ std::string Diacritizer::diacritize_internal(
                     !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur) &&
                     !t.digit_after && cur.case_pos == t.n - 1 && (cf == FAM_DAMMA || cf == FAM_KASRA || cf == FAM_FATHA)) {
                     if (t.si.particle == PART_IDAFA_NOUN) {
+                        const bool is_iwad_quant = ((t.xflags & XF_IS_KULL) != 0) ||
+                            (t.n == 3 && ts[0] == S_BEH && ts[1] == S_AIN && ts[2] == S_DAD); // كُلّ / بَعْض
                         if (cur_tan && nx &&
                             (cf == FAM_KASRA ||
                              (nx->si.particle == PART_DEM && ctx.syms[nx->off] != S_KAF) ||
-                             nx->si.al_len > 0)) {
+                             nx->si.al_len > 0) &&
+                            !(is_iwad_quant && (nx->si.particle == PART_GEN || nx->si.particle == PART_PREP_PRON ||
+                                                nx->si.particle == PART_CONJ || nx->si.has_prep || nx->si.has_conj))) {
                             enforce_case_fam(i, cf, 0, 3000, true);
+                        } else if (!cur_tan && is_iwad_quant && (cf == FAM_DAMMA || cf == FAM_KASRA || cf == FAM_FATHA) &&
+                                   (!nx || nx->si.particle == PART_GEN || nx->si.particle == PART_PREP_PRON ||
+                                    nx->si.particle == PART_CONJ || nx->si.has_prep || nx->si.has_conj)) {
+                            // تنوين العِوَض عن المضاف إليه المحذوف (فِي كُلٍّ مِنَ، كُلٌّ مِنْهُمَا، أَوْلِيَاءَ بَعْضٍ إِلَى)
+                            enforce_case_fam(i, cf, 1, 2400, false);
                         }
                     } else if (t.si.particle == PART_NONE || c_ali_prop) {
+                        auto is_nx_proclitic_conj = [&](const Token& nt, const Cand& nc) -> bool {
+                            const uint8_t* ns = &ctx.syms[nt.off];
+                            return nt.n >= 4 && (ns[0] == S_WAW || ns[0] == S_FEH) && nc.diac[0] == DIAC_FATHA &&
+                                (ns[1] == S_ALEF || ns[1] == S_ALEF_HAMZA_A || ns[1] == S_ALEF_HAMZA_B ||
+                                 (nc.flags & CF_SUFFIX) ||
+                                 (nt.n >= 5 && ns[1] == S_GHAIN && ns[2] == S_YEH && ns[3] == S_REH));
+                        };
                         if (cur_tan && nx) {
                             bool force_strip = false;
                             const Cand& nxc = get_cand(i + 1);
                             const bool nx_al = (nxc.flags & CF_HAS_AL) || nx->si.al_len > 0;
                             const uint8_t nx_fam = diac_family(nxc.diac[nxc.case_pos]);
                             const bool nx_tan = diac_is_tanween(nxc.diac[nxc.case_pos]);
-                            const bool nx_conj_prep = nx->si.has_conj || nx->si.has_prep;
+                            const bool nx_proclitic_conj = is_nx_proclitic_conj(*nx, nxc);
+                            const bool nx_conj_prep = nx->si.has_conj || nx->si.has_prep || nx_proclitic_conj;
+                            const bool kunya_al_preserve = pt && !t.boundary_before &&
+                                is_kunya_dip_head(&ctx.syms[pt->off], pt->n) &&
+                                !(t.surf_flags & (SF_NAME_HEAD | SF_IBN | SF_FIVE_NOUN)) &&
+                                !(nx->xflags & XF_IS_ALLAH);
                             if ((nx->surf_flags & SF_IBN) && nx->si.particle == PART_NONE) {
                                 force_strip = true;
                             } else if (nx->is_diptote_lex == 2 && nx->si.particle == PART_NONE && !nx_conj_prep) {
                                 force_strip = true;
-                            } else if (nx_al && !nx_conj_prep && nx_fam == FAM_KASRA && nx->si.particle == PART_NONE) {
+                            } else if (nx_al && !nx_conj_prep && !kunya_al_preserve && nx_fam == FAM_KASRA && nx->si.particle == PART_NONE) {
                                 force_strip = true;
                             } else if ((nxc.flags & CF_SUFFIX) && !nx_al && !nx_conj_prep && nx->si.particle == PART_NONE &&
+                                       !(nx->surf_flags & SF_INNA_PRON) &&
                                        nxc.verb_pattern == 0 && (nx_fam == FAM_KASRA || cf == FAM_KASRA)) {
                                 force_strip = true;
                             } else if (cf == FAM_KASRA && !nx_al && !nx_conj_prep && nx->si.particle == PART_NONE &&
-                                       nx->top_verb != 1 && nx->si.verb_like < 2 && !nx->is_adj_like &&
+                                       !(nx->surf_flags & SF_INNA_PRON) &&
+                                       nx->top_verb != 1 && nx->si.verb_like < 2 &&
+                                       (!nx->is_adj_like || is_false_afal_fem_noun(*nx, &ctx.syms[nx->off])) &&
                                        nxc.verb_pattern == 0 &&
-                                       (!nx_tan || (is_prep_cause_word(ts, t.n) && !nx->boundary_before)) &&
+                                       (!nx_tan ||
+                                        ((is_prep_cause_word(ts, t.n) ||
+                                          (t.n == 8 && ts[0] == S_BEH && ts[1] == S_ALEF && ts[2] == S_SEEN && ts[3] == S_TEH &&
+                                           ts[4] == S_KHAH && ts[5] == S_DAL && ts[6] == S_ALEF && ts[7] == S_MEEM)) &&
+                                         !nx->boundary_before)) &&
                                        (nx_fam == FAM_KASRA || (nxc.flags & CF_OOV))) {
                                 force_strip = true;
                             }
                             if (force_strip) enforce_case_fam(i, cf, 0, 2600, true);
-                        } else if (!cur_tan && nx && (cf == FAM_DAMMA || cf == FAM_KASRA) && !(t.surf_flags & SF_NAME_HEAD)) {
-                            const Cand& nxc = get_cand(i + 1);
-                            const bool nx_al = (nxc.flags & CF_HAS_AL) || nx->si.al_len > 0;
-                            const uint8_t nx_fam = diac_family(nxc.diac[nxc.case_pos]);
-                            const bool nx_tan = diac_is_tanween(nxc.diac[nxc.case_pos]);
-                            if (!nx->si.has_conj && nx->si.particle == PART_NONE && !nx_al &&
-                                nx->is_adj_like && nx_tan && nx_fam == cf) {
-                                enforce_case_fam(i, cf, 1, 2600, true);
+                        } else if (!cur_tan && (cf == FAM_DAMMA || cf == FAM_KASRA) && !(t.surf_flags & SF_NAME_HEAD)) {
+                            const bool is_akhir_word_t = (t.n == 3 && ts[0] == S_ALEF_MADDA && ts[1] == S_KHAH && ts[2] == S_REH) ||
+                                                         (t.n == 4 && ts[0] == S_WAW && ts[1] == S_ALEF_MADDA && ts[2] == S_KHAH && ts[3] == S_REH);
+                            const bool not_dip_noun = (t.is_diptote_lex == 0 && classify_diptote_surface(ts, t.n, 0) == 0 && !is_akhir_word_t);
+                            bool nx_forbids_idafa = !nx;
+                            bool nx_al = false;
+                            if (nx) {
+                                const Cand& nxc = get_cand(i + 1);
+                                nx_al = (nxc.flags & CF_HAS_AL) || nx->si.al_len > 0;
+                                const bool nx_proclitic_conj = is_nx_proclitic_conj(*nx, nxc);
+                                nx_forbids_idafa =
+                                    (nx->si.particle == PART_GEN || nx->si.particle == PART_CONJ ||
+                                     nx->si.particle == PART_LI_AN || nx->si.particle == PART_INNA ||
+                                     nx->si.particle == PART_IN || nx->si.particle == PART_REL ||
+                                     (nx->surf_flags & SF_INNA_PRON) ||
+                                     (nxc.verb_pattern == 1 && nx->top_verb == 1 && tok_val[i + 1].verb_prob >= 8) ||
+                                     nx->si.has_conj || nx->si.has_prep || nx_proclitic_conj);
+                            }
+                            const bool is_wayh = (t.n >= 4 && ts[t.n - 3] == S_WAW && ts[t.n - 2] == S_YEH && ts[t.n - 1] == S_HEH);
+                            const bool kunya_tan = cf == FAM_KASRA && pt && !t.boundary_before &&
+                                is_kunya_dip_head(&ctx.syms[pt->off], pt->n) &&
+                                !(t.surf_flags & (SF_NAME_HEAD | SF_IBN | SF_FIVE_NOUN)) &&
+                                not_dip_noun && !is_wayh && ts[t.n - 1] != S_TEH_MARBUTA &&
+                                !(t.n == 2 && ts[0] == S_ALEF_MADDA && ts[1] == S_LAM) &&
+                                (!nx || (!(nx->surf_flags & SF_IBN) &&
+                                         (nx_forbids_idafa || (nx_al && !(nx->xflags & XF_IS_ALLAH)))));
+                            if (kunya_tan) {
+                                enforce_case_fam(i, FAM_KASRA, 1, 2800, true);
+                            } else if (nx) {
+                                const Cand& nxc = get_cand(i + 1);
+                                const uint8_t nx_fam = diac_family(nxc.diac[nxc.case_pos]);
+                                const bool nx_tan = diac_is_tanween(nxc.diac[nxc.case_pos]);
+                                if (!is_akhir_word_t && !nx->si.has_conj && nx->si.particle == PART_NONE && !nx_al &&
+                                    nx->is_adj_like && nx_tan && nx_fam == cf) {
+                                    enforce_case_fam(i, cf, 1, 2600, true);
+                                } else if (!is_akhir_word_t && nx_forbids_idafa) {
+                                    enforce_case_fam(i, cf, 1, 2200, false);
+                                }
+                            } else {
+                                enforce_case_fam(i, cf, 1, 2200, false);
                             }
                         }
+                    } else if (t.si.particle == PART_AY && diac_has_shadda(cur_d) &&
+                               cf == FAM_KASRA && !cur_tan && nx && nx->si.particle == PART_GEN &&
+                               pt && pt->si.particle == PART_GEN) {
+                        enforce_case_fam(i, FAM_KASRA, 1, 2800, true);
                     }
                 }
             }
@@ -10178,6 +12111,14 @@ std::string Diacritizer::diacritize_internal(
             // Update clause stack frame state
             const bool tok_is_fem = (ctx.syms[t.off + t.n - 1] == S_TEH_MARBUTA);
             const bool fin_is_kanna_ma = (t.n >= 4 && ctx.syms[t.off + t.n - 2] == S_MEEM && ctx.syms[t.off + t.n - 1] == S_ALEF);
+            const bool is_gem2_past = (t.n == 2 && !t.si.has_prep && !t.si.al_len && !(fin.flags & (CF_SUFFIX | CF_HAS_AL)) &&
+                                       fin.diac[0] == DIAC_FATHA && fin.diac[1] == DIAC_SHADDA_FATHA &&
+                                       (tok_val[i].verb_prob >= 8 || (t.boundary_before && i + 1 < W && ctx.toks[i + 1].si.particle == PART_NONE)));
+            const bool fin_v2_or_gem = ((is_v2_fa3ala(t, fin) || is_gem2_past) &&
+                                        (t.boundary_before || tok_val[i].verb_prob >= 8) &&
+                                        !(i >= 1 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_GEN));
+            const Token* nx_cf = (i + 1 < W && !ctx.toks[i + 1].boundary_before) ? &ctx.toks[i + 1] : nullptr;
+            const bool is_hal_cf = is_hal_mudaf_tok(t, ctx.syms.data(), nx_cf);
             if (t.si.particle == PART_KANA || (fin.verb_pattern == 1 && (t.xflags & XF_IS_KANA_VERB))) {
                 if (fin.pos_tag == POS_VERB_PAST_SUBJ || fin.pos_tag == POS_VERB_IMPERF_12) {
                     f.gov = GOV_KANA_KHABAR;
@@ -10191,10 +12132,18 @@ std::string Diacritizer::diacritize_internal(
                 f.fronted_pp = false;
                 f.ism_mod_seen = false;
                 f.reset_np();
-            } else if (fin.verb_pattern == 1) {
+            } else if ((fin.verb_pattern == 1 && !is_hal_cf &&
+                        (!is_pass2_false_verb_mudaf(t, fin, &ctx.syms[t.off]) ||
+                         (i >= 1 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_LA))) || fin_v2_or_gem) {
                 if (fin.pos_tag == POS_VERB_PASS) f.gov = GOV_VERB_PASS;
-                else if (fin.pos_tag == POS_VERB_PAST_SUBJ || fin.pos_tag == POS_VERB_IMPERF_12) f.gov = GOV_VERB_HAVE_SUBJ;
-                else f.gov = GOV_VERB_NEED_SUBJ;
+                else if (fin.pos_tag == POS_VERB_PAST_SUBJ || fin.pos_tag == POS_VERB_IMPERF_12 ||
+                         (i >= 1 && !t.boundary_before && ctx.toks[i - 1].n == 2 &&
+                          ctx.toks[i - 1].si.particle == PART_LA &&
+                          !(fin.ext_flags & EF_PASSIVE) && fin.diac[fin.case_pos] == DIAC_SUKUN &&
+                          ctx.syms[t.off] == S_TEH)) {
+                    f.gov = GOV_VERB_HAVE_SUBJ;
+                } else f.gov = GOV_VERB_NEED_SUBJ;
+                f.gov_vtrans = tok_val[i].v_trans;
                 f.clause_verb_mood = FAM_NONE;
                 f.pp_depth = 0;
                 f.fronted_pp = false;
@@ -10202,7 +12151,8 @@ std::string Diacritizer::diacritize_internal(
                 f.ism_mod_seen = false;
                 f.reset_np();
             } else if ((t.si.particle == PART_INNA && !fin_is_kanna_ma) ||
-                       ((t.si.particle == PART_AN || t.si.particle == PART_LI_AN || t.si.particle == PART_LAKIN) &&
+                       ((t.si.particle == PART_AN || t.si.particle == PART_LI_AN ||
+                         t.si.particle == PART_LAKIN || t.si.particle == PART_IN) &&
                         fin.morph_class == MC_PART_SHADDA && !fin_is_kanna_ma)) {
                 if (t.surf_flags & SF_INNA_PRON) {
                     f.gov = GOV_INNA_KHABAR;
@@ -10222,7 +12172,9 @@ std::string Diacritizer::diacritize_internal(
             } else if (t.si.particle == PART_JAZM ||
                        (t.si.particle == PART_IN && fin.morph_class != MC_PART_SHADDA)) {
                 f.clause_verb_mood = FAM_SUKUN;
-            } else if (fin.verb_pattern == 0 &&
+            } else if ((fin.verb_pattern == 0 ||
+                        (is_pass2_false_verb_mudaf(t, fin, &ctx.syms[t.off]) &&
+                         !(i >= 1 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_LA))) &&
                        (t.si.particle == PART_NONE || t.si.particle == PART_IDAFA_NOUN || is_ali_proper_cand(t, fin))) {
                 const bool invar_end = is_invar_long_vowel_end(&ctx.syms[t.off], t.n, fin.case_pos, fin);
                 if (fin_gen) {
@@ -10231,8 +12183,12 @@ std::string Diacritizer::diacritize_internal(
                     if (f.gov == GOV_INNA_KHABAR) f.ism_mod_seen = true;
                 } else if (f.pp_depth == 0) {
                     if (f.gov == GOV_VERB_NEED_SUBJ && fin_fam == FAM_DAMMA) f.gov = GOV_VERB_HAVE_SUBJ;
-                    else if (f.gov == GOV_INNA_ISM &&
-                             (fin_fam == FAM_FATHA || ((fin.ext_flags & EF_FEM_PL_AT) && fin_fam == FAM_KASRA) || invar_end)) {
+                    else if (f.gov == GOV_VERB_HAVE_SUBJ && fin_fam == FAM_FATHA && !(t.xflags & XF_IS_TIME_ADV)) {
+                        f.gov = GOV_NONE;
+                    } else if (f.gov == GOV_INNA_ISM &&
+                             (fin_fam == FAM_FATHA ||
+                              ((fin.ext_flags & (EF_FEM_PL_AT | EF_MASC_PL_NOON | EF_DUAL_NOON)) && fin_fam == FAM_KASRA) ||
+                              invar_end)) {
                         if (f.fronted_pp) { f.gov = GOV_NONE; f.fronted_pp = false; }
                         else {
                             f.gov = GOV_INNA_KHABAR;
@@ -10256,6 +12212,27 @@ std::string Diacritizer::diacritize_internal(
                     }
                 }
 
+                const bool prev_is_idafa_head = (!f.prev_np_al && f.prev_np_fam != FAM_NONE && !f.prev_np_tan) ||
+                                                (i >= 1 && !t.boundary_before &&
+                                                 (ctx.toks[i - 1].si.particle == PART_IDAFA_NOUN ||
+                                                  ctx.toks[i - 1].si.particle == PART_NUM_IDAFA ||
+                                                  ctx.toks[i - 1].si.particle == PART_GEN));
+                const bool cur_is_coord_conj = !t.boundary_before && (t.si.has_conj ||
+                    (t.n >= 4 && (ctx.syms[t.off] == S_WAW || ctx.syms[t.off] == S_FEH) && fin.diac[0] == DIAC_FATHA));
+                const bool fin_is_acc_fem_pl =
+                    ((fin.ext_flags & (EF_FEM_PL_AT | EF_MASC_PL_NOON | EF_DUAL_NOON)) != 0) &&
+                    fin_fam == FAM_KASRA && f.pp_depth == 0 && !fin_gen &&
+                    !prev_is_idafa_head && t.si.particle != PART_IDAFA_NOUN &&
+                    ((cur_is_coord_conj && (f.prev_np_acc_fem || f.head_np_acc_fem)) ||
+                     (f.prev_np_acc_fem && !cur_is_coord_conj) ||
+                     (f.gov == GOV_VERB_HAVE_SUBJ && c_al && !(fin.flags & CF_SUFFIX)) ||
+                     (i >= 1 && !t.boundary_before &&
+                      (ctx.toks[i - 1].si.particle == PART_INNA ||
+                       ((ctx.toks[i - 1].si.particle == PART_AN || ctx.toks[i - 1].si.particle == PART_LI_AN ||
+                         ctx.toks[i - 1].si.particle == PART_LAKIN || ctx.toks[i - 1].si.particle == PART_IN) &&
+                        get_cand(i - 1).morph_class == MC_PART_SHADDA) ||
+                       (get_cand(i - 1).verb_pattern == 1 &&
+                        (get_cand(i - 1).pos_tag == POS_VERB_PAST_SUBJ || get_cand(i - 1).pos_tag == POS_VERB_IMPERF_12)))));
                 if (fin_fam != FAM_NONE && fin_fam != FAM_SUKUN) {
                     const bool is_invar_mudaf_ilayh = invar_end;
                     if (!f.prev_np_al && (c_al || is_invar_mudaf_ilayh)) {
@@ -10267,36 +12244,43 @@ std::string Diacritizer::diacritize_internal(
                             f.head_np_fam = fin_fam;
                             f.head_np_al = c_al;
                             f.head_np_fem = tok_is_fem;
+                            f.head_np_acc_fem = false;
                         }
                     } else {
                         if (!c_al) { f.mudaf_head_fam = FAM_NONE; f.mudaf_head_fem = false; }
                         f.head_np_fam = fin_fam;
                         f.head_np_al = c_al;
                         f.head_np_fem = tok_is_fem;
+                        f.head_np_tan = diac_is_tanween(fin.diac[fin.case_pos]);
+                        f.head_np_acc_fem = fin_is_acc_fem_pl;
                     }
                     f.prev_np_fam = fin_fam;
                     f.prev_np_al = c_al;
                     f.prev_np_fem = tok_is_fem;
                     f.prev_np_suffix = (fin.flags & CF_SUFFIX) != 0;
                     f.prev_np_tan = diac_is_tanween(fin.diac[fin.case_pos]);
+                    f.prev_np_acc_fem = fin_is_acc_fem_pl;
                 } else {
                     if (fin_gen && i >= 1 && (ctx.toks[i - 1].si.particle == PART_GEN || ctx.toks[i - 1].si.has_prep)) {
                         f.head_np_fam = FAM_KASRA;
                         f.head_np_al = c_al;
                         f.head_np_fem = tok_is_fem;
+                        f.head_np_acc_fem = false;
                     }
                     f.prev_np_fam = FAM_NONE;
                     f.prev_np_al = false;
                     f.prev_np_fem = false;
                     f.prev_np_suffix = false;
                     f.prev_np_tan = false;
+                    f.prev_np_acc_fem = false;
                 }
             } else if (t.si.particle == PART_CONJ && i + 1 < W && f.head_np_fam != FAM_NONE) {
                 f.prev_np_fam = f.head_np_fam;
                 f.prev_np_al = f.head_np_al;
                 f.prev_np_fem = f.head_np_fem;
                 f.prev_np_suffix = false;
-                f.prev_np_tan = false;
+                f.prev_np_tan = f.head_np_tan;
+                f.prev_np_acc_fem = f.head_np_acc_fem;
             } else if (t.si.particle != PART_NONE) {
                 if (t.si.particle != PART_LA) f.clause_verb_mood = FAM_NONE;
                 if (t.si.particle == PART_GEN) {
@@ -10335,29 +12319,871 @@ std::string Diacritizer::diacritize_internal(
                 }
             }
         }
-    }
 
-    std::string out;
-    out.reserve(len * 2 + 16);
-    for (const auto& sp : spans) {
-        if (!sp.is_word) {
-            out.append(raw_pool, sp.a, sp.b - sp.a);
-            continue;
+}
+
+BARQ_NOINLINE void Diacritizer::apply_post_rules(const Ctx& ctx, const std::vector<ValencyInfo>& tok_val,
+                                                 std::vector<uint32_t>& chosen,
+                                                 std::vector<int32_t>& override_idx,
+                                                 std::vector<Cand>& override_cands) const {
+    const size_t W = ctx.toks.size();
+    auto get_cand = [&](size_t idx) -> const Cand& {
+        return (override_idx[idx] >= 0) ? override_cands[override_idx[idx]] : ctx.cands[ctx.toks[idx].cand_begin + chosen[idx]];
+    };
+    auto enforce_case_fam = [&](size_t i, uint8_t target_fam, int8_t tan_mode, int32_t max_emis_gap, bool force_synth) -> bool {
+        return enforce_case_fam_impl(ctx, chosen, override_idx, override_cands, i, target_fam, tan_mode, max_emis_gap, force_synth);
+    };
+    auto is_v2_fa3ala = [](const Token& tk, const Cand& c) -> bool {
+        if (c.verb_pattern != 2 || tk.si.has_prep || tk.si.al_len || (c.flags & (CF_SUFFIX | CF_HAS_AL))) return false;
+        const size_t st = (tk.n == 4 && tk.si.has_conj) ? 1 : 0;
+        if (tk.n != st + 3) return false;
+        return c.diac[st] == DIAC_FATHA && c.diac[st + 1] == DIAC_FATHA && c.diac[st + 2] == DIAC_FATHA;
+    };
+    auto is_pass2_masdar_stem = [](const uint8_t* w, const uint8_t* wd, size_t sn) -> bool {
+        if (sn < 5) return false;
+        if (sn >= 6 && is_alef_or_wasla(w[0]) && w[1] == S_SEEN && w[2] == S_TEH && w[sn - 2] == S_ALEF) {
+            return true;
         }
-        const Token& t = ctx.toks[sp.a];
-        if (t.cand_count == 0) {
-            for (size_t k = 0; k < t.n; ++k) utf8_append(out, ctx.cps[t.off + k]);
-            continue;
+        if (is_alef_or_wasla(w[0]) && w[sn - 2] == S_ALEF &&
+            (diac_family(wd[2]) == FAM_KASRA || wd[1] == DIAC_SHADDA_KASRA)) {
+            return true;
         }
-        const Cand& c = (override_idx[sp.a] >= 0) ? override_cands[override_idx[sp.a]] : ctx.cands[t.cand_begin + chosen[sp.a]];
-        for (size_t k = 0; k < t.n; ++k) {
-            uint32_t cp = ctx.cps[t.off + k];
-            if (c.repl_pos == k) cp = sym_to_cp(c.repl_sym);
-            utf8_append(out, cp);
-            append_diacritic(out, c.diac[k]);
+        if (w[0] == S_ALEF_HAMZA_B && w[sn - 2] == S_ALEF) {
+            return true;
         }
-    }
-    return out;
+        if (sn == 5 && w[0] == S_TEH && w[3] == S_YEH && wd[0] == DIAC_FATHA && wd[1] == DIAC_SUKUN) {
+            return true;
+        }
+        return false;
+    };
+    auto is_false_afal_fem_noun = [](const Token& tk, const uint8_t* s) -> bool {
+        return tk.n == tk.si.al_len + 4 && s[tk.si.al_len] == S_ALEF_HAMZA_A && s[tk.n - 1] == S_TEH_MARBUTA;
+    };
+        // Dedicated Post-Loop Pass (zero-copy lazy prefilters; runs after Law D / Law H / Law T)
+        for (size_t i = 0; i < W; ++i) {
+            const Token& t = ctx.toks[i];
+            if (t.cand_count == 0) continue;
+            const uint8_t* ts = &ctx.syms[t.off];
+            const uint8_t last_s = ts[t.n - 1];
+
+            // Post-Rule 0A: Inna + pronoun suffix (أن/إن/كأن/لكن/لعل + ضمير) must keep SHADDA_FATHA and -هُ
+            if (t.n >= 3) {
+                size_t stem_p = 0;
+                if (match_inna_pron_word(ts, t.n, &stem_p)) {
+                    const Cand& cur = get_cand(i);
+                    const bool has_heh = (stem_p + 1 < t.n && ts[stem_p + 1] == S_HEH &&
+                                          (stem_p + 2 == t.n || ts[stem_p + 2] == S_MEEM || ts[stem_p + 2] == S_NOON));
+                    if (cur.diac[stem_p] != DIAC_SHADDA_FATHA || (has_heh && cur.diac[stem_p + 1] == DIAC_KASRA)) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[stem_p] == DIAC_SHADDA_FATHA &&
+                                (!has_heh || ac.diac[stem_p + 1] == DIAC_DAMMA) &&
+                                ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[stem_p] = DIAC_SHADDA_FATHA;
+                            if (has_heh && synth.diac[stem_p + 1] == DIAC_KASRA) synth.diac[stem_p + 1] = DIAC_DAMMA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 0B: بَعْد/قَبْل + pronoun suffix cannot take DAMMA (always FATHA, or KASRA after جَرّ)
+            if (t.n >= 4) {
+                size_t st = 0;
+                if (t.n >= 5 && (ts[0] == S_WAW || ts[0] == S_FEH)) ++st;
+                if (t.n - st >= 5 && (ts[st] == S_BEH || ts[st] == S_LAM)) ++st;
+                const size_t rem = t.n - st;
+                const uint8_t* w = ts + st;
+                const bool is_bq = rem >= 4 &&
+                    ((w[0] == S_BEH && w[1] == S_AIN && w[2] == S_DAL) ||
+                     (w[0] == S_QAF && w[1] == S_BEH && w[2] == S_LAM));
+                if (is_bq) {
+                    const uint8_t* u = w + 3;
+                    const size_t slen = rem - 3;
+                    const bool pron_suf =
+                        (slen == 1 && (u[0] == S_HEH || u[0] == S_KAF)) ||
+                        (slen == 2 && ((u[0] == S_HEH && (u[1] == S_ALEF || u[1] == S_MEEM || u[1] == S_NOON)) ||
+                                       (u[0] == S_NOON && u[1] == S_ALEF) ||
+                                       (u[0] == S_KAF && (u[1] == S_MEEM || u[1] == S_NOON)))) ||
+                        (slen == 3 && (u[0] == S_HEH || u[0] == S_KAF) && u[1] == S_MEEM && u[2] == S_ALEF);
+                    if (pron_suf) {
+                        const Cand& cur = get_cand(i);
+                        if (cur.diac[st] == DIAC_FATHA && cur.diac[st + 1] == DIAC_SUKUN &&
+                            diac_family(cur.diac[st + 2]) == FAM_DAMMA) {
+                            const bool has_prep_pref = (st > 0 && (ts[st - 1] == S_BEH || ts[st - 1] == S_LAM));
+                            const bool after_prep = (i > 0 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_GEN);
+                            const uint8_t target_d = (has_prep_pref || after_prep) ? DIAC_KASRA : DIAC_FATHA;
+                            const bool has_heh = (u[0] == S_HEH && (slen == 1 || u[1] == S_MEEM || u[1] == S_NOON));
+                            const uint8_t target_heh = (target_d == DIAC_KASRA) ? DIAC_KASRA : DIAC_DAMMA;
+                            uint32_t best_k = UINT32_MAX;
+                            int32_t best_sc = NEG_INF;
+                            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                const Cand& ac = ctx.cands[t.cand_begin + k];
+                                if (ac.diac[st] == DIAC_FATHA && ac.diac[st + 1] == DIAC_SUKUN &&
+                                    ac.diac[st + 2] == target_d &&
+                                    (!has_heh || ac.diac[st + 3] == target_heh) &&
+                                    ac.emis > best_sc) {
+                                    best_sc = ac.emis;
+                                    best_k = k;
+                                }
+                            }
+                            if (best_k != UINT32_MAX) {
+                                override_idx[i] = -1;
+                                chosen[i] = best_k;
+                            } else {
+                                Cand synth = cur;
+                                synth.diac[st + 2] = target_d;
+                                if (has_heh) synth.diac[st + 3] = target_heh;
+                                override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                override_cands.push_back(synth);
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Post-Rule 0D: Form VIII التـ verbs misparsed as sun-ال
+            {
+                const Cand& cur = get_cand(i);
+                const size_t st = (t.n >= 6 && (ts[0] == S_WAW || ts[0] == S_FEH)) ? 1u : 0u;
+                if (t.n >= st + 5 && is_alef_or_wasla(ts[st]) && ts[st + 1] == S_LAM && ts[st + 2] == S_TEH &&
+                    cur.diac[st + 1] == DIAC_NONE && cur.diac[st + 2] == DIAC_SHADDA_FATHA &&
+                    !diac_has_shadda(cur.diac[st + 4]) && ts[t.n - 1] != S_TEH_MARBUTA) {
+                    const uint8_t r3 = ts[st + 3], r4 = ts[st + 4];
+                    const bool known_f8 =
+                        (r3 == S_ZAIN && r4 == S_MEEM) || (r3 == S_QAF && r4 == S_TAH) ||
+                        (r3 == S_FEH && r4 == S_TEH) || (r3 == S_MEEM && r4 == S_SEEN) ||
+                        (r3 == S_SAD && r4 == S_QAF) || (r3 == S_HAH && r4 == S_QAF) ||
+                        (r3 == S_YEH_HAMZA && r4 == S_MEEM) || (r3 == S_HEH && r4 == S_BEH) ||
+                        (r3 == S_BEH && r4 == S_SEEN);
+                    const bool valid_end = (t.n == st + 5) ||
+                        (ts[st + 5] == S_HEH || ts[st + 5] == S_TEH || ts[st + 5] == S_WAW ||
+                         ts[st + 5] == S_ALEF || ts[st + 5] == S_NOON);
+                    if (known_f8 && valid_end) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[st + 1] == DIAC_SUKUN && ac.diac[st + 2] == DIAC_FATHA && ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[st + 1] = DIAC_SUKUN;
+                            synth.diac[st + 2] = DIAC_FATHA;
+                            synth.flags &= static_cast<uint8_t>(~CF_HAS_AL);
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                    }
+                }
+            }
+
+            // Post-Rule 0C: Attached 3rd-person pronoun (-ه/-هم/-هما/-هن) vowel harmony after FATHA
+            if (t.n >= 3 && !(t.xflags & XF_IS_ALLAH) &&
+                !(t.n >= 4 && ts[t.n - 4] == S_ALEF && ts[t.n - 3] == S_LAM && ts[t.n - 2] == S_LAM && ts[t.n - 1] == S_HEH)) {
+                const Cand& cur = get_cand(i);
+                const bool prev_jazm = (i > 0 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_JAZM);
+                if ((cur.flags & CF_SUFFIX) && !(cur.flags & CF_GEN) && !prev_jazm) {
+                    size_t suf_pos = 0;
+                    if (t.n >= 4 && ts[t.n - 3] == S_HEH && ts[t.n - 2] == S_MEEM && ts[t.n - 1] == S_ALEF) suf_pos = t.n - 3;
+                    else if (t.n >= 3 && ts[t.n - 2] == S_HEH && (ts[t.n - 1] == S_MEEM || ts[t.n - 1] == S_NOON)) suf_pos = t.n - 2;
+                    else if (ts[t.n - 1] == S_HEH) suf_pos = t.n - 1;
+                    const bool multi_pron = (suf_pos > 0 && suf_pos + 1 < t.n);
+                    const bool is_past_verb = (cur.verb_pattern == 1 &&
+                        (cur.pos_tag == POS_VERB_PAST_3SG || cur.pos_tag == POS_VERB_PAST_SUBJ || cur.pos_tag == POS_VERB_PAST_FEM));
+                    if (suf_pos >= 2 && suf_pos == static_cast<size_t>(cur.case_pos) + 1u &&
+                        (multi_pron || is_past_verb) && ts[suf_pos - 1] != S_YEH &&
+                        diac_family(cur.diac[suf_pos - 1]) == FAM_FATHA && cur.diac[suf_pos] == DIAC_KASRA) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.case_pos == cur.case_pos && std::memcmp(ac.diac, cur.diac, suf_pos) == 0 &&
+                                ac.diac[suf_pos] == DIAC_DAMMA && ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[suf_pos] = DIAC_DAMMA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 0E: Defective 3sg past verbs ending in ي missing final FATHA (نَسِيَ / أُوتِيَ)
+            {
+                const Cand& cur = get_cand(i);
+                if (t.n >= 3 && ts[t.n - 1] == S_YEH && cur.diac[t.n - 1] == DIAC_NONE &&
+                    cur.diac[t.n - 2] == DIAC_KASRA && !(cur.flags & (CF_HAS_AL | CF_SUFFIX))) {
+                    const size_t st = (t.n >= 4 && (ts[0] == S_WAW || ts[0] == S_FEH)) ? 1u : 0u;
+                    const size_t sn = t.n - st;
+                    const uint8_t* w = ts + st;
+                    const uint8_t* wd = cur.diac + st;
+                    const bool match_act_pass3 = (sn == 3 && (wd[0] == DIAC_FATHA || wd[0] == DIAC_DAMMA) &&
+                        ((w[0] == S_NOON && w[1] == S_SEEN) || (w[0] == S_KHAH && w[1] == S_SHEEN) ||
+                         (w[0] == S_LAM && w[1] == S_QAF) || (w[0] == S_BEH && w[1] == S_QAF) ||
+                         (w[0] == S_REH && w[1] == S_DAD)));
+                    const bool match_pass3 = (sn == 3 && wd[0] == DIAC_DAMMA &&
+                        ((w[0] == S_QAF && w[1] == S_DAD) || (w[0] == S_BEH && w[1] == S_NOON) ||
+                         (w[0] == S_REH && w[1] == S_WAW) || (w[0] == S_NOON && w[1] == S_HEH) ||
+                         (w[0] == S_DAL && w[1] == S_AIN)));
+                    const bool match_hamza4 = (sn == 4 && w[0] == S_ALEF_HAMZA_A && w[1] == S_WAW &&
+                        (w[2] == S_TEH || w[2] == S_HAH || w[2] == S_THAL) &&
+                        wd[0] == DIAC_DAMMA && wd[1] == DIAC_NONE);
+                    if (match_act_pass3 || match_pass3 || match_hamza4) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 1] == DIAC_FATHA &&
+                                std::memcmp(ac.diac, cur.diac, t.n - 1) == 0 &&
+                                ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[t.n - 1] = DIAC_FATHA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 0F: Vocative اللَّهُمَّ invariant
+            if (last_s == S_MEEM && (t.n == 5 || t.n == 6)) {
+                const size_t st_l = (t.n == 6 && (ts[0] == S_WAW || ts[0] == S_FEH)) ? 1u : 0u;
+                if (t.n - st_l == 5 && ts[st_l] == S_ALEF && ts[st_l + 1] == S_LAM &&
+                    ts[st_l + 2] == S_LAM && ts[st_l + 3] == S_HEH && ts[st_l + 4] == S_MEEM) {
+                    const Cand& cur = get_cand(i);
+                    if (cur.diac[t.n - 1] != DIAC_SHADDA_FATHA) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 1] == DIAC_SHADDA_FATHA && ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[t.n - 1] = DIAC_SHADDA_FATHA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 0G: ـائ/ـاؤ/ـاء + attached pronoun suffix hamza (& 3rd-person ه) vowel harmony
+            if ((last_s == S_HEH || last_s == S_KAF || last_s == S_MEEM || last_s == S_NOON || last_s == S_ALEF) && t.n >= 4) {
+                const Cand& cur = get_cand(i);
+                if (cur.flags & CF_SUFFIX) {
+                    size_t slen = 0;
+                    bool is_3h = false;
+                    if (t.n >= 6 && ts[t.n - 3] == S_HEH && ts[t.n - 2] == S_MEEM && ts[t.n - 1] == S_ALEF) {
+                        slen = 3; is_3h = true; // ـهما
+                    } else if (t.n >= 6 && ts[t.n - 3] == S_KAF && ts[t.n - 2] == S_MEEM && ts[t.n - 1] == S_ALEF) {
+                        slen = 3; // ـكما
+                    } else if (t.n >= 5 && ts[t.n - 2] == S_HEH && (ts[t.n - 1] == S_MEEM || ts[t.n - 1] == S_NOON)) {
+                        slen = 2; is_3h = true; // ـهم / ـهن
+                    } else if (t.n >= 5 && ((ts[t.n - 2] == S_HEH && ts[t.n - 1] == S_ALEF) ||
+                                            (ts[t.n - 2] == S_KAF && (ts[t.n - 1] == S_MEEM || ts[t.n - 1] == S_NOON)) ||
+                                            (ts[t.n - 2] == S_NOON && ts[t.n - 1] == S_ALEF))) {
+                        slen = 2; // ـها / ـكم / ـكن / ـنا
+                    } else if (ts[t.n - 1] == S_HEH) {
+                        slen = 1; is_3h = true; // ـه
+                    } else if (ts[t.n - 1] == S_KAF) {
+                        slen = 1; // ـك
+                    }
+                    if (slen > 0 && t.n >= slen + 3u) {
+                        const size_t hpos = t.n - slen - 1u;
+                        if (ts[hpos - 1] == S_ALEF) {
+                            const uint8_t h_ch = ts[hpos];
+                            uint8_t want_h = 0, want_e = 0;
+                            if (h_ch == S_YEH_HAMZA) { want_h = DIAC_KASRA; want_e = DIAC_KASRA; }
+                            else if (h_ch == S_WAW_HAMZA) { want_h = DIAC_DAMMA; want_e = DIAC_DAMMA; }
+                            else if (h_ch == S_HAMZA) { want_h = DIAC_FATHA; want_e = DIAC_DAMMA; }
+                            if (want_h != 0 &&
+                                (cur.diac[hpos] != want_h || (is_3h && cur.diac[hpos + 1] != want_e))) {
+                                uint32_t best_k = UINT32_MAX;
+                                int32_t best_sc = NEG_INF;
+                                for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                    const Cand& ac = ctx.cands[t.cand_begin + k];
+                                    if (ac.diac[hpos] == want_h && (!is_3h || ac.diac[hpos + 1] == want_e) &&
+                                        std::memcmp(ac.diac, cur.diac, hpos) == 0 && ac.emis > best_sc) {
+                                        best_sc = ac.emis;
+                                        best_k = k;
+                                    }
+                                }
+                                if (best_k != UINT32_MAX) {
+                                    override_idx[i] = -1;
+                                    chosen[i] = best_k;
+                                } else {
+                                    Cand synth = cur;
+                                    synth.diac[hpos] = want_h;
+                                    if (is_3h) synth.diac[hpos + 1] = want_e;
+                                    override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                    override_cands.push_back(synth);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Post-Rule 0H: Strict preposition/noun-prep + من -> مَنْ (cannot be two consecutive prepositions)
+            if (i > 0 && !t.boundary_before && last_s == S_NOON && (t.surf_flags & SF_MAN) && t.n == 2) {
+                const Token& pt = ctx.toks[i - 1];
+                if (!pt.digit_after) {
+                const Cand& cur = get_cand(i);
+                if (cur.diac[0] == DIAC_KASRA) {
+                    const uint8_t* ps = &ctx.syms[pt.off];
+                    const size_t pst = (pt.n >= 3 && (ps[0] == S_WAW || ps[0] == S_FEH)) ? 1u : 0u;
+                    const size_t pn = pt.n - pst;
+                    const uint8_t* pw = ps + pst;
+                    const bool is_ila_tok = (pn == 3 && (pw[0] == S_ALEF_HAMZA_B || pw[0] == S_ALEF) &&
+                                             pw[1] == S_LAM && pw[2] == S_ALEF_MAKSURA);
+                    const bool ila_ok = is_ila_tok &&
+                        !(i >= 2 && !pt.boundary_before && ctx.toks[i - 2].n >= 4 &&
+                          ctx.syms[ctx.toks[i - 2].off] == S_ALEF_HAMZA_A) &&
+                        !(i + 1 < W && !ctx.toks[i + 1].boundary_before &&
+                          get_cand(i + 1).verb_pattern == 0 && !ctx.toks[i + 1].si.has_prep &&
+                          ctx.toks[i + 1].si.particle == PART_NONE &&
+                          diac_family(get_cand(i + 1).diac[get_cand(i + 1).case_pos]) == FAM_KASRA);
+                    const bool prev_forces_man =
+                        pt.si.particle == PART_YA ||
+                        (pn == 2 && pw[0] == S_MEEM && pw[1] == S_AIN) ||                                     // مع
+                        (pn == 2 && pw[0] == S_AIN && pw[1] == S_NOON) ||                                     // عن
+                        (pn == 2 && pw[0] == S_FEH && pw[1] == S_YEH) ||                                      // في
+                        (pn == 3 && pw[0] == S_AIN && pw[1] == S_LAM && pw[2] == S_ALEF_MAKSURA) ||           // على
+                        ila_ok ||                                                                             // إلى (not إِلَيَّ)
+                        (pn == 3 && pw[0] == S_GHAIN && pw[1] == S_YEH && pw[2] == S_REH) ||                  // غير
+                        (pn == 3 && pw[0] == S_SEEN && pw[1] == S_WAW && pw[2] == S_ALEF_MAKSURA) ||          // سوى
+                        (pn == 3 && pw[0] == S_AIN && pw[1] == S_NOON && pw[2] == S_DAL) ||                   // عند
+                        (pn == 3 && pw[0] == S_LAM && pw[1] == S_DAL && pw[2] == S_ALEF_MAKSURA) ||           // لدى
+                        (pn == 3 && pw[0] == S_BEH && pw[1] == S_YEH && pw[2] == S_NOON) ||                   // بين
+                        (pn == 3 && pw[0] == S_DAL && pw[1] == S_WAW && pw[2] == S_NOON);                     // دون
+                    if (prev_forces_man) {
+                        const uint8_t want_n = (cur.diac[1] == DIAC_KASRA) ? DIAC_KASRA : DIAC_SUKUN;
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[0] == DIAC_FATHA && ac.diac[1] == want_n && ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[0] = DIAC_FATHA;
+                            synth.diac[1] = want_n;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+                }
+            }
+
+            // Post-Rule 0I: Sound feminine plural (ـات) never takes FATHA/FATHATAN
+            if (last_s == S_TEH && t.n >= 4 && ts[t.n - 2] == S_ALEF &&
+                (t.is_fem_at || is_short_sound_fem_plural_stem(ts, t.n, t.si.al_len))) {
+                const Cand& cur = get_cand(i);
+                const uint8_t ed = cur.diac[t.n - 1];
+                if (ed == DIAC_FATHA || ed == DIAC_FATHATAN) {
+                    const uint8_t want_ed = (ed == DIAC_FATHA) ? DIAC_KASRA : DIAC_KASRATAN;
+                    uint32_t best_k = UINT32_MAX;
+                    int32_t best_sc = NEG_INF;
+                    for (uint32_t k = 0; k < t.cand_count; ++k) {
+                        const Cand& ac = ctx.cands[t.cand_begin + k];
+                        if (ac.diac[t.n - 1] == want_ed &&
+                            std::memcmp(ac.diac, cur.diac, t.n - 1) == 0 && ac.emis > best_sc) {
+                            best_sc = ac.emis;
+                            best_k = k;
+                        }
+                    }
+                    if (best_k != UINT32_MAX) {
+                        override_idx[i] = -1;
+                        chosen[i] = best_k;
+                    } else {
+                        Cand synth = cur;
+                        synth.diac[t.n - 1] = want_ed;
+                        override_idx[i] = static_cast<int32_t>(override_cands.size());
+                        override_cands.push_back(synth);
+                    }
+                    continue;
+                }
+            }
+
+            // Post-Rule 0J: Decades (20..90: عشرون/عشرين .. تسعون/تسعين) final ن is always FATHA
+            if (last_s == S_NOON && t.n >= 4 && (ts[t.n - 2] == S_WAW || ts[t.n - 2] == S_YEH)) {
+                size_t dst_d = 0;
+                if (t.n >= 5 && (ts[0] == S_WAW || ts[0] == S_FEH || ts[0] == S_BEH || ts[0] == S_LAM || ts[0] == S_KAF)) dst_d = 1u;
+                if (dst_d + 2 < t.n && is_alef_or_wasla(ts[dst_d]) && ts[dst_d + 1] == S_LAM) dst_d += 2u;
+                const size_t sn_d = t.n - dst_d;
+                if (sn_d >= 4) {
+                    const size_t stem_d = sn_d - 2u;
+                    const uint8_t* wd = ts + dst_d;
+                    const bool is_decade =
+                        (stem_d == 3 && wd[0] == S_AIN && wd[1] == S_SHEEN && wd[2] == S_REH) ||                                  // عشر
+                        (stem_d == 4 && wd[0] == S_THEH && wd[1] == S_LAM && wd[2] == S_ALEF && wd[3] == S_THEH) ||               // ثلاث
+                        (stem_d == 4 && (wd[0] == S_ALEF_HAMZA_A || wd[0] == S_ALEF) && wd[1] == S_REH && wd[2] == S_BEH && wd[3] == S_AIN) || // أربع/اربع
+                        (stem_d == 3 && wd[0] == S_KHAH && wd[1] == S_MEEM && wd[2] == S_SEEN) ||                                 // خمس
+                        (stem_d == 2 && wd[0] == S_SEEN && wd[1] == S_TEH) ||                                                     // ست
+                        (stem_d == 3 && wd[0] == S_SEEN && wd[1] == S_BEH && wd[2] == S_AIN) ||                                   // سبع
+                        (stem_d == 4 && wd[0] == S_THEH && wd[1] == S_MEEM && wd[2] == S_ALEF && wd[3] == S_NOON) ||              // ثمان
+                        (stem_d == 3 && wd[0] == S_TEH && wd[1] == S_SEEN && wd[2] == S_AIN);                                     // تسع
+                    if (is_decade) {
+                        const Cand& cur = get_cand(i);
+                        if (cur.diac[t.n - 1] != DIAC_FATHA && cur.diac[dst_d] != DIAC_SUKUN && cur.diac[t.n - 1] != DIAC_SUKUN) {
+                            uint32_t best_k = UINT32_MAX;
+                            int32_t best_sc = NEG_INF;
+                            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                const Cand& ac = ctx.cands[t.cand_begin + k];
+                                if (ac.diac[t.n - 1] == DIAC_FATHA &&
+                                    std::memcmp(ac.diac, cur.diac, t.n - 1) == 0 && ac.emis > best_sc) {
+                                    best_sc = ac.emis;
+                                    best_k = k;
+                                }
+                            }
+                            if (best_k != UINT32_MAX) {
+                                override_idx[i] = -1;
+                                chosen[i] = best_k;
+                            } else {
+                                Cand synth = cur;
+                                synth.diac[t.n - 1] = DIAC_FATHA;
+                                override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                override_cands.push_back(synth);
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Post-Rule 0K: Verified zero-homograph proper diptotes (moved out of classify_diptote_surface to prevent feature skew)
+            if (t.n >= 4 && !t.si.al_len &&
+                (last_s == S_NOON || last_s == S_SAD || last_s == S_KAF || last_s == S_TEH ||
+                 last_s == S_REH || last_s == S_DAL || last_s == S_LAM || last_s == S_MEEM) &&
+                is_extra_proper_diptote(ts, t.n)) {
+                const Cand& cur = get_cand(i);
+                if (!(cur.flags & (CF_HAS_AL | CF_SUFFIX))) {
+                    const uint8_t ed = cur.diac[t.n - 1];
+                    uint8_t want_ed = DIAC_NONE;
+                    if (ed == DIAC_KASRA || ed == DIAC_KASRATAN || ed == DIAC_FATHATAN) want_ed = DIAC_FATHA;
+                    else if (ed == DIAC_DAMMATAN) want_ed = DIAC_DAMMA;
+                    if (want_ed != DIAC_NONE) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 1] == want_ed &&
+                                std::memcmp(ac.diac, cur.diac, t.n - 1) == 0 && ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[t.n - 1] = want_ed;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 1: Invariant -ئِذٍ tanween al-iwad (excluding فَاعِل stems like عَائِذ)
+            if (t.n >= 4 && ts[t.n - 2] == S_YEH_HAMZA && ts[t.n - 1] == S_THAL &&
+                ts[t.n - 3] != S_ALEF) {
+                const Cand& cur = get_cand(i);
+                if (!(cur.flags & CF_SUFFIX) &&
+                    (cur.diac[t.n - 1] != DIAC_KASRATAN || cur.diac[t.n - 2] != DIAC_KASRA)) {
+                    uint32_t best_k = UINT32_MAX; int32_t best_sc = NEG_INF;
+                    for (uint32_t k = 0; k < t.cand_count; ++k) {
+                        const Cand& ac = ctx.cands[t.cand_begin + k];
+                        if (ac.diac[t.n - 2] == DIAC_KASRA && ac.diac[t.n - 1] == DIAC_KASRATAN && ac.emis > best_sc) {
+                            best_sc = ac.emis; best_k = k;
+                        }
+                    }
+                    if (best_k != UINT32_MAX) { override_idx[i] = -1; chosen[i] = best_k; }
+                    else {
+                        Cand synth = cur;
+                        synth.diac[t.n - 2] = DIAC_KASRA;
+                        synth.diac[t.n - 1] = DIAC_KASRATAN;
+                        override_idx[i] = static_cast<int32_t>(override_cands.size());
+                        override_cands.push_back(synth);
+                    }
+                    continue;
+                }
+            }
+
+            // Post-Rule 7: وَاللَّهُ + predicate formula -> DAMMA
+            if (t.n == 5 && ts[0] == S_WAW && is_allah_word(ts + 1, 4) &&
+                i + 1 < W && !ctx.toks[i + 1].boundary_before) {
+                const Cand& cur = get_cand(i);
+                if (cur.case_pos == 4 && diac_family(cur.diac[4]) == FAM_KASRA) {
+                    const Token& nx = ctx.toks[i + 1];
+                    const Cand& nxc = get_cand(i + 1);
+                    const uint8_t* nxs_wl = &ctx.syms[nx.off];
+                    const bool is_wallahu_pred =
+                        (nx.n == 4 && nxs_wl[0] == S_ALEF_HAMZA_A &&
+                         (nxc.ext_flags & EF_DIPTOTE) &&
+                         ((nxs_wl[1] == S_AIN && nxs_wl[2] == S_LAM) || (nxs_wl[1] == S_HAH && nxs_wl[2] == S_KAF) ||
+                          (nxs_wl[1] == S_KAF && nxs_wl[2] == S_BEH) || (nxs_wl[1] == S_REH && nxs_wl[2] == S_HAH) ||
+                          (nxs_wl[1] == S_QAF && nxs_wl[2] == S_DAL) || (nxs_wl[1] == S_AIN && nxs_wl[2] == S_ZAH))) ||
+                        (nx.n == 4 && nxs_wl[0] == S_ALEF_HAMZA_A && nxs_wl[1] == S_AIN && nxs_wl[2] == S_LAM && nxs_wl[3] == S_ALEF_MAKSURA) ||
+                        (nx.n == 5 && nxs_wl[0] == S_TEH && nxs_wl[1] == S_AIN && nxs_wl[2] == S_ALEF && nxs_wl[3] == S_LAM && nxs_wl[4] == S_ALEF_MAKSURA) ||
+                        (nx.n == 8 && nxs_wl[0] == S_ALEF && nxs_wl[1] == S_LAM && nxs_wl[2] == S_MEEM && nxs_wl[3] == S_SEEN && nxs_wl[4] == S_TEH && nxs_wl[5] == S_AIN) ||
+                        (nx.n == 4 && nxs_wl[0] == S_YEH &&
+                         ((nxs_wl[1] == S_AIN && nxs_wl[2] == S_LAM) || (nxs_wl[1] == S_QAF && nxs_wl[2] == S_WAW) ||
+                          (nxs_wl[1] == S_HEH && nxs_wl[2] == S_DAL) || (nxs_wl[1] == S_HAH && nxs_wl[2] == S_BEH)));
+                    if (is_wallahu_pred) {
+                        if (!enforce_case_fam(i, FAM_DAMMA, 0, 4000, true)) {
+                            Cand synth = get_cand(i);
+                            synth.diac[4] = DIAC_DAMMA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 8: Active Non-Masdar Verb + اللَّهِ -> اللَّهُ
+            if (t.n == 4 && is_allah_word(ts, 4) && i >= 1 && !t.boundary_before) {
+                const Cand& cur = get_cand(i);
+                if (cur.case_pos == 3 && diac_family(cur.diac[3]) == FAM_KASRA &&
+                    !(i >= 2 && !ctx.toks[i - 1].boundary_before &&
+                      (ctx.toks[i - 2].si.particle == PART_GEN || ctx.toks[i - 2].si.particle == PART_IDAFA_NOUN))) {
+                    const Token& pt = ctx.toks[i - 1];
+                    const Cand& pc = get_cand(i - 1);
+                    const uint8_t* pts = &ctx.syms[pt.off];
+                    const bool pt_is_masdar_trap = (pt.n == 3 && pc.diac[1] == DIAC_SUKUN);
+                    const bool pt_is_act_verb = !pt.si.has_prep && !pt.si.al_len && !pt_is_masdar_trap &&
+                        !(pc.ext_flags & EF_PASSIVE) &&
+                        ((pc.verb_pattern == 1 && (pc.pos_tag == POS_VERB_PAST_3SG || pc.pos_tag == POS_VERB_PAST_FEM || pc.pos_tag == POS_VERB_IMPERF_3)) ||
+                         is_v2_fa3ala(pt, pc) ||
+                         (pt.n == 3 && pc.diac[0] == DIAC_FATHA && pc.diac[1] == DIAC_FATHA && pc.diac[2] == DIAC_FATHA && tok_val[i - 1].verb_prob >= 4)) &&
+                        !(pt.n == 3 && pts[0] == S_AIN && pts[1] == S_BEH && pts[2] == S_DAL) &&
+                        !(pt.n == 3 && pts[0] == S_ALEF_HAMZA_A && pts[1] == S_MEEM && pts[2] == S_REH && pc.verb_pattern == 0);
+                    if (pt_is_act_verb) {
+                        if (!enforce_case_fam(i, FAM_DAMMA, 0, 4000, true)) {
+                            Cand synth = get_cand(i);
+                            synth.diac[3] = DIAC_DAMMA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 9: أَبُو / بْنُ عَبْدِ اللَّهِ + [الـ masc laqab KASRA -> DAMMA]
+            if (i >= 3 && !t.boundary_before && !ctx.toks[i - 1].boundary_before && !ctx.toks[i - 2].boundary_before &&
+                (ctx.toks[i - 1].xflags & XF_IS_ALLAH) && t.si.particle == PART_NONE && !t.si.has_prep &&
+                ts[t.n - 1] != S_TEH_MARBUTA) {
+                const Cand& cur = get_cand(i);
+                if (cur.verb_pattern == 0 && !(cur.flags & CF_GEN) &&
+                    ((cur.flags & CF_HAS_AL) || t.si.al_len > 0) &&
+                    diac_family(cur.diac[cur.case_pos]) == FAM_KASRA) {
+                    const Token& p2t = ctx.toks[i - 2];
+                    const Token& p3t = ctx.toks[i - 3];
+                    const Cand& p1c = get_cand(i - 1);
+                    const Cand& p2c = get_cand(i - 2);
+                    const Cand& p3c = get_cand(i - 3);
+                    const uint8_t* p2s = &ctx.syms[p2t.off];
+                    const uint8_t* p3s = &ctx.syms[p3t.off];
+                    const bool p1_allahi = diac_family(p1c.diac[p1c.case_pos]) == FAM_KASRA;
+                    const bool p2_abdi = (p2t.n == 3 && p2s[0] == S_AIN && p2s[1] == S_BEH && p2s[2] == S_DAL &&
+                                          diac_family(p2c.diac[p2c.case_pos]) == FAM_KASRA);
+                    const size_t p3_st = (p3t.n == 4 && (p3s[0] == S_WAW || p3s[0] == S_FEH)) ? 1 : 0;
+                    const bool p3_abu = (p3t.n == p3_st + 3 && p3s[p3_st] == S_ALEF_HAMZA_A && p3s[p3_st + 1] == S_BEH && p3s[p3_st + 2] == S_WAW);
+                    const bool p3_ibnu = ((p3t.surf_flags & SF_IBN) != 0 && diac_family(p3c.diac[p3c.case_pos]) == FAM_DAMMA);
+                    if (p1_allahi && p2_abdi && (p3_abu || p3_ibnu)) {
+                        enforce_case_fam(i, FAM_DAMMA, 0, 3500, true);
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 11: بِـ/لِـ + masdar(ٍ) + indef non-adj noun(ٍ/ِ) -> strip tanween (Mudaf)
+            if (t.n >= 6 && (ts[0] == S_BEH || ts[0] == S_LAM) && !t.si.al_len &&
+                i + 1 < W && !ctx.toks[i + 1].boundary_before) {
+                const Token& nx = ctx.toks[i + 1];
+                if (nx.si.particle == PART_NONE && !nx.si.al_len && !nx.si.has_prep && !nx.si.has_conj) {
+                    const Cand& cur = get_cand(i);
+                    if (!(cur.flags & CF_SUFFIX) && cur.case_pos == t.n - 1 &&
+                        cur.diac[cur.case_pos] == DIAC_KASRATAN &&
+                        is_pass2_masdar_stem(ts + 1, cur.diac + 1, t.n - 1)) {
+                        const Cand& nxc = get_cand(i + 1);
+                        const uint8_t* nxs = &ctx.syms[nx.off];
+                        if (nxc.verb_pattern == 0 && diac_family(nxc.diac[nxc.case_pos]) == FAM_KASRA &&
+                            !(nx.n >= 4 && (nxs[0] == S_WAW || nxs[0] == S_FEH) && nxc.diac[0] == DIAC_FATHA)) {
+                            const bool nx_3yeh_adj = (nx.n == 3 && nxs[2] == S_YEH && diac_has_shadda(nxc.diac[2]));
+                            const bool nx_common_adj =
+                                (nx.n == 3 && nxs[0] == S_ALEF_MADDA && nxs[1] == S_KHAH && nxs[2] == S_REH) ||
+                                (nx.n == 3 && nxs[0] == S_HAH && nxs[1] == S_SEEN && nxs[2] == S_NOON) ||
+                                (nx.n == 3 && nxs[0] == S_JEEM && nxs[1] == S_YEH && nxs[2] == S_DAL) ||
+                                (nx.n >= 5 && nxs[0] == S_MEEM && (nxs[1] == S_TEH || nxs[1] == S_NOON || nxs[1] == S_SEEN)) ||
+                                (nxs[nx.n - 1] == S_YEH && diac_has_shadda(nxc.diac[nx.n - 1])) ||
+                                (nx.n >= 5 && nxs[nx.n - 2] == S_YEH && nxs[nx.n - 1] == S_TEH_MARBUTA);
+                            const bool nx_noun_override =
+                                is_false_afal_fem_noun(nx, nxs) ||
+                                (nx.n == 4 && nxs[0] == S_REH && nxs[1] == S_YEH_HAMZA && nxs[2] == S_YEH && nxs[3] == S_SEEN) ||
+                                (nx.n == 5 && nxs[0] == S_TAH && nxs[1] == S_ALEF && nxs[2] == S_YEH_HAMZA && nxs[3] == S_REH && nxs[4] == S_TEH_MARBUTA);
+                            if (!nx_3yeh_adj && !nx_common_adj && (!nx.is_adj_like || nx_noun_override)) {
+                                if (!enforce_case_fam(i, FAM_KASRA, 0, 2600, true)) {
+                                    Cand synth = get_cand(i);
+                                    synth.diac[cur.case_pos] = DIAC_KASRA;
+                                    override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                    override_cands.push_back(synth);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Post-Rule 12: BOS indefinite ةُ -> ةٌ before conj / prep / verb / قَوْلُهُ
+            if (i == 0 && t.n >= 4 && ts[t.n - 1] == S_TEH_MARBUTA && !t.si.al_len && !t.si.has_prep &&
+                t.is_diptote_lex == 0 && W >= 2 && !ctx.toks[1].boundary_before) {
+                const Cand& cur = get_cand(i);
+                if (!(cur.flags & (CF_HAS_AL | CF_SUFFIX | CF_OOV)) && !(cur.ext_flags & EF_DIPTOTE) &&
+                    cur.diac[t.n - 1] == DIAC_DAMMA) {
+                    const Token& nx = ctx.toks[1];
+                    const Cand& nxc = get_cand(1);
+                    const uint8_t* nxs = &ctx.syms[nx.off];
+                    if (nx.si.particle == PART_CONJ || nx.si.particle == PART_GEN ||
+                        nx.si.particle == PART_LA || nx.si.particle == PART_INNA ||
+                        (nx.n >= 4 && nxs[0] == S_WAW && nxc.diac[0] == DIAC_FATHA) ||
+                        (nx.n == 4 && nxs[0] == S_QAF && nxs[1] == S_WAW && nxs[2] == S_LAM && nxs[3] == S_HEH)) {
+                        enforce_case_fam(i, FAM_DAMMA, 1, 2800, true);
+                    }
+                }
+            }
+
+            // Post-Rule 13: BOS heading nouns (مسألة/فصل/فرع/تنبيه/فائدة/خاتمة) take DAMMATAN when not mudaf
+            if (i == 0 && !t.si.al_len && !t.si.has_prep && !t.si.has_conj &&
+                ((t.n == 5 && ts[0] == S_MEEM && ts[1] == S_SEEN && ts[2] == S_ALEF_HAMZA_A && ts[3] == S_LAM && ts[4] == S_TEH_MARBUTA) ||
+                 (t.n == 3 && ts[0] == S_FEH && ts[1] == S_SAD && ts[2] == S_LAM) ||
+                 (t.n == 3 && ts[0] == S_FEH && ts[1] == S_REH && ts[2] == S_AIN) ||
+                 (t.n == 5 && ts[0] == S_TEH && ts[1] == S_NOON && ts[2] == S_BEH && ts[3] == S_YEH && ts[4] == S_HEH) ||
+                 (t.n == 5 && ts[0] == S_FEH && ts[1] == S_ALEF && ts[2] == S_YEH_HAMZA && ts[3] == S_DAL && ts[4] == S_TEH_MARBUTA) ||
+                 (t.n == 5 && ts[0] == S_KHAH && ts[1] == S_ALEF && ts[2] == S_TEH && ts[3] == S_MEEM && ts[4] == S_TEH_MARBUTA))) {
+                const Cand& cur = get_cand(i);
+                if (!(cur.flags & (CF_HAS_AL | CF_SUFFIX)) && cur.diac[t.n - 1] == DIAC_DAMMA) {
+                    const bool not_mudaf = (W == 1) || ctx.toks[1].boundary_before || ctx.toks[1].si.particle != PART_NONE ||
+                        (ctx.toks[1].cand_count > 0 &&
+                         (get_cand(1).verb_pattern == 1 || diac_family(get_cand(1).diac[get_cand(1).case_pos]) != FAM_KASRA));
+                    if (not_mudaf) {
+                        enforce_case_fam(i, FAM_DAMMA, 1, 2800, true);
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 14: Vocative يَا + المنادى + imperative verb
+            if (i >= 2 && (!t.boundary_before || t.bkind_mask == BK_COMMA) && !ctx.toks[i - 1].boundary_before &&
+                t.n >= 4 && (ts[0] == S_ALEF || ts[0] == S_ALEF_HAMZA_A)) {
+                const bool after_ya = (ctx.toks[i - 2].si.particle == PART_YA) ||
+                    (i >= 3 && !ctx.toks[i - 2].boundary_before && ctx.toks[i - 3].si.particle == PART_YA);
+                if (after_ya) {
+                    const Cand& cur = get_cand(i);
+                    if (cur.verb_pattern == 1 && cur.diac[t.n - 1] != DIAC_SUKUN) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (!(ac.flags & (CF_HAS_AL | CF_SUFFIX)) && ac.diac[t.n - 1] == DIAC_SUKUN &&
+                                ac.diac[t.n - 2] == DIAC_KASRA && ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fix 2A: Clause-level dual agreement (ـِينَ -> ـَيْنِ) when an unambiguous dual anchor is in the same clause
+        auto is_dual_quant_tok = [&](size_t idx) -> bool {
+            const Token& dt = ctx.toks[idx];
+            if (dt.n < 3 || dt.n > 8 || dt.si.has_prep) return false;
+            size_t st_d = (dt.n >= 4 && (ctx.syms[dt.off] == S_WAW || ctx.syms[dt.off] == S_FEH ||
+                                         ctx.syms[dt.off] == S_BEH || ctx.syms[dt.off] == S_KAF)) ? 1 : 0;
+            const size_t sn = dt.n - st_d;
+            const uint8_t* w = &ctx.syms[dt.off + st_d];
+            // كلا / كلتا
+            if (sn == 3 && w[0] == S_KAF && w[1] == S_LAM && w[2] == S_ALEF) return true;
+            if (sn == 4 && w[0] == S_KAF && w[1] == S_LAM && w[2] == S_TEH && w[3] == S_ALEF) return true;
+            // اثنان / اثنتان / اثنين / اثنتين (bare ا or إ)
+            if (sn == 5 && (w[0] == S_ALEF || w[0] == S_ALEF_HAMZA_B || w[0] == S_ALEF_WASLA) &&
+                w[1] == S_THEH && w[2] == S_NOON && (w[3] == S_ALEF || w[3] == S_YEH) && w[4] == S_NOON) return true;
+            if (sn == 6 && (w[0] == S_ALEF || w[0] == S_ALEF_HAMZA_B || w[0] == S_ALEF_WASLA) &&
+                w[1] == S_THEH && w[2] == S_NOON && w[3] == S_TEH && (w[4] == S_ALEF || w[4] == S_YEH) && w[5] == S_NOON) return true;
+            return false;
+        };
+        auto is_plural_only_yen = [&](const uint8_t* s, size_t n, size_t al_len) -> bool {
+            if (n <= al_len + 3) return false;
+            const size_t sn = n - al_len;
+            const uint8_t* w = s + al_len;
+            // عالمين / سنين / بنين / أهلين / مسلمين / مؤمنين
+            if (sn == 6 && w[0] == S_AIN && w[1] == S_ALEF && w[2] == S_LAM && w[3] == S_MEEM) return true;
+            if (sn == 4 && (w[0] == S_SEEN || w[0] == S_BEH) && w[1] == S_NOON) return true;
+            if (sn == 5 && w[0] == S_ALEF_HAMZA_A && w[1] == S_HEH && w[2] == S_LAM) return true;
+            if (sn == 6 && w[0] == S_MEEM && w[1] == S_SEEN && w[2] == S_LAM && w[3] == S_MEEM) return true;
+            if (sn == 6 && w[0] == S_MEEM && w[1] == S_WAW_HAMZA && w[2] == S_MEEM && w[3] == S_NOON) return true;
+            return false;
+        };
+        auto is_decade_yen = [&](const uint8_t* s, size_t n) -> bool {
+            size_t st = 0;
+            if (n >= 5 && (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_BEH || s[0] == S_LAM || s[0] == S_KAF)) st = 1;
+            if (st + 2 < n && is_alef_or_wasla(s[st]) && s[st + 1] == S_LAM) st += 2;
+            const size_t sn = n - st;
+            const uint8_t* w = s + st;
+            if (sn < 4 || w[sn - 2] != S_YEH || w[sn - 1] != S_NOON) return false;
+            const size_t stem = sn - 2;
+            if (stem == 3 && w[0] == S_AIN && w[1] == S_SHEEN && w[2] == S_REH) return true; // عشرين
+            if (stem == 4 && w[0] == S_THEH && w[1] == S_LAM && w[2] == S_ALEF && w[3] == S_THEH) return true; // ثلاثين
+            if (stem == 4 && (w[0] == S_ALEF_HAMZA_A || w[0] == S_ALEF) && w[1] == S_REH && w[2] == S_BEH && w[3] == S_AIN) return true; // أربعين/اربعين
+            if (stem == 3 && w[0] == S_KHAH && w[1] == S_MEEM && w[2] == S_SEEN) return true; // خمسين
+            if (stem == 2 && w[0] == S_SEEN && w[1] == S_TEH) return true; // ستين
+            if (stem == 3 && w[0] == S_SEEN && w[1] == S_BEH && w[2] == S_AIN) return true; // سبعين
+            if (stem == 4 && w[0] == S_THEH && w[1] == S_MEEM && w[2] == S_ALEF && w[3] == S_NOON) return true; // ثمانين
+            if (stem == 3 && w[0] == S_TEH && w[1] == S_SEEN && w[2] == S_AIN) return true; // تسعين
+            return false;
+        };
+        for (size_t cl_s = 0; cl_s < W;) {
+            size_t cl_e = cl_s + 1;
+            while (cl_e < W && !(ctx.toks[cl_e].boundary_before && (ctx.toks[cl_e].bkind_mask & BK_HARD))) {
+                ++cl_e;
+            }
+            for (size_t j = cl_s; j < cl_e; ++j) {
+                const Token& jt = ctx.toks[j];
+                if (jt.cand_count == 0) continue;
+                const Cand& jc = get_cand(j);
+                const uint8_t* js = &ctx.syms[jt.off];
+                const bool j_after_gen = (j > cl_s && (ctx.toks[j - 1].si.particle == PART_GEN ||
+                                                      ctx.toks[j - 1].si.particle == PART_IDAFA_NOUN ||
+                                                      ctx.toks[j - 1].si.particle == PART_NUM_IDAFA));
+                const bool is_dual_an = (jc.verb_pattern == 0 && !(jc.flags & (CF_OOV | CF_SUFFIX)) &&
+                                         jt.si.particle == PART_NONE && !jt.si.has_prep && !j_after_gen && jt.n >= 5 &&
+                                         (jc.ext_flags & EF_DUAL_NOON) != 0 &&
+                                         js[jt.n - 2] == S_ALEF && js[jt.n - 1] == S_NOON &&
+                                         jc.diac[jt.n - 2] == DIAC_NONE && jc.diac[jt.n - 1] == DIAC_KASRA);
+                if (!is_dual_an && !is_dual_quant_tok(j)) continue;
+
+                const size_t lo = (j > cl_s + 4) ? (j - 4) : cl_s;
+                const size_t hi = std::min(cl_e, j + 5);
+                for (size_t i = lo; i < hi; ++i) {
+                    if (i == j) continue;
+                    const Token& ti = ctx.toks[i];
+                    if (ti.cand_count == 0 || ti.n < 5 || ti.si.particle != PART_NONE || ti.si.has_prep) continue;
+                    if (ti.xflags & XF_IS_DECADE) continue;
+                    const Cand& ci = get_cand(i);
+                    if (ci.verb_pattern != 0 || (ci.flags & CF_SUFFIX)) continue;
+                    if (!(ci.ext_flags & EF_MASC_PL_NOON)) continue;
+                    const uint8_t* ts = &ctx.syms[ti.off];
+                    if (ts[ti.n - 2] != S_YEH || ts[ti.n - 1] != S_NOON) continue;
+                    if (ci.diac[ti.n - 2] != DIAC_NONE || ci.diac[ti.n - 1] != DIAC_FATHA) continue;
+                    if (is_plural_only_yen(ts, ti.n, ti.si.al_len) || is_decade_yen(ts, ti.n)) continue;
+                    bool blocked = false;
+                    const size_t m_lo = std::min(i, j) + 1;
+                    const size_t m_hi = std::max(i, j);
+                    for (size_t m = m_lo; m < m_hi; ++m) {
+                        const Token& mt = ctx.toks[m];
+                        if (mt.si.particle == PART_GEN || mt.si.particle == PART_PREP_PRON ||
+                            mt.si.has_prep || mt.si.particle == PART_NUM_IDAFA ||
+                            (mt.cand_count > 0 && get_cand(m).verb_pattern == 1)) {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                    if (blocked) continue;
+
+                    int32_t best_sc = NEG_INF;
+                    uint32_t best_k = UINT32_MAX;
+                    for (uint32_t k = 0; k < ti.cand_count; ++k) {
+                        const Cand& ac = ctx.cands[ti.cand_begin + k];
+                        if ((ac.ext_flags & EF_DUAL_NOON) && ac.verb_pattern == 0 &&
+                            std::memcmp(ac.diac, ci.diac, ti.n - 3) == 0 && ac.emis > best_sc) {
+                            best_sc = ac.emis;
+                            best_k = k;
+                        }
+                    }
+                    if (best_k != UINT32_MAX) {
+                        chosen[i] = best_k;
+                        override_idx[i] = -1;
+                    } else {
+                        Cand synth = ci;
+                        synth.diac[ti.n - 3] = make_diac(FAM_FATHA, false, diac_has_shadda(ci.diac[ti.n - 3]));
+                        synth.diac[ti.n - 2] = DIAC_SUKUN;
+                        synth.diac[ti.n - 1] = DIAC_KASRA;
+                        synth.ext_flags = static_cast<uint8_t>((synth.ext_flags & ~EF_MASC_PL_NOON) | EF_DUAL_NOON);
+                        override_idx[i] = static_cast<int32_t>(override_cands.size());
+                        override_cands.push_back(synth);
+                    }
+                }
+            }
+            cl_s = cl_e;
+        }
 }
 
 void Diacritizer::dump_irab2_sentence(const char* gold_utf8, size_t len, std::vector<Irab2DumpSample>& out) const {
@@ -10426,7 +13252,7 @@ void Diacritizer::dump_irab2_sentence(const char* gold_utf8, size_t len, std::ve
         }
     }
     if (gold_diacs.empty()) return;
-    diacritize_internal(plain.data(), plain.size(), &out, &gold_diacs, nullptr, nullptr, nullptr);
+    diacritize_internal(plain.data(), plain.size(), default_run_options(), &out, &gold_diacs, nullptr, nullptr, nullptr);
 }
 
 void Diacritizer::dump_core2_sentence(const char* gold_utf8, size_t len,
@@ -10496,7 +13322,7 @@ void Diacritizer::dump_core2_sentence(const char* gold_utf8, size_t len,
         }
     }
     if (gold_diacs.empty()) return;
-    diacritize_internal(plain.data(), plain.size(), nullptr, &gold_diacs, &out, &next_group_id, nullptr);
+    diacritize_internal(plain.data(), plain.size(), default_run_options(), nullptr, &gold_diacs, &out, &next_group_id, nullptr);
 }
 
 void Diacritizer::dump_v9_sentence(const char* gold_utf8, size_t len, std::vector<V9DumpToken>& out) const {
@@ -10565,7 +13391,7 @@ void Diacritizer::dump_v9_sentence(const char* gold_utf8, size_t len, std::vecto
         }
     }
     if (gold_diacs.empty()) return;
-    diacritize_internal(plain.data(), plain.size(), nullptr, &gold_diacs, nullptr, nullptr, &out);
+    diacritize_internal(plain.data(), plain.size(), default_run_options(), nullptr, &gold_diacs, nullptr, nullptr, &out);
 }
 
 }

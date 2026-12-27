@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class AudioConverter {
     /**
-     * Fasih 2.22: the silence between sentences and between paragraphs is chosen on the page. VOICE_PAUSE leaves the
+     * The silence between sentences and between paragraphs is chosen on the page. VOICE_PAUSE leaves the
      * pauses the voice makes when it speaks (its own silence at the end, nothing added); a number of milliseconds is
      * the whole silence heard there: the voice's own trailing silence is trimmed and exactly that much is put in its
      * place.
@@ -37,20 +37,31 @@ final class AudioConverter {
     private static final int KEEP_MS = 20;
     private static final int PIECE_CHARS = 320;
     private static final int PIECE_ATTEMPTS = 4;
+    /**
+     * The same for a Phonon voice, which takes a third of its speech's time to make it: the screen reader would wait ten
+     * seconds for a piece of the usual length.
+     */
+    private static final int SLOW_PIECE_CHARS = 120;
+    /** The kind of a piece after which its sentence or paragraph goes on: the pause of its last mark is in its sound. */
+    static final String GOES_ON = "c";
 
     private AudioConverter() {
     }
 
-    /** The folder of the converted file (shared through the FileProvider as "converted"). */
+    /**
+     * The folder of the converted file (shared through the FileProvider as "converted"). Not in the cache: Android
+     * empties an app's cache when storage runs low, and the file was gone while its page still offered to play it.
+     */
     static File folder(Context context) {
-        return new File(context.getCacheDir(), "converted");
+        return new File(context.getFilesDir(), "converted");
     }
 
     /** A file name from the first three words of the text, without punctuation; else the plain default name. */
     static String nameFor(Context context, String text) {
         StringBuilder out = new StringBuilder();
         int words = 0;
-        for (String w : text.split("\\s+")) {
+        // Only the beginning is looked at: a whole book would be cut into its words here, on the main thread.
+        for (String w : text.substring(0, Math.min(text.length(), 2000)).split("\\s+")) {
             String clean = w.replaceAll("[^\\p{L}\\p{M}\\p{N}]", "");
             if (clean.isEmpty()) {
                 continue;
@@ -180,14 +191,22 @@ final class AudioConverter {
             android.content.SharedPreferences prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(app);
             final int sentencePause = validPause(prefs.getInt(PREF_SENTENCE_PAUSE, DEFAULT_SENTENCE_PAUSE));
             final int paragraphPause = validPause(prefs.getInt(PREF_PARAGRAPH_PAUSE, DEFAULT_PARAGRAPH_PAUSE));
-            List<String[]> parts = pieces(text, PIECE_CHARS);
+            // "Longest piece of a sentence" applies here too (0: a sentence is never cut)
+            int limit = PieceLimit.get(app);
+            List<String[]> parts = pieces(text, limit <= 0 ? PieceLimit.MAX : Math.max(PIECE_CHARS / 2, limit));
             if (sentencePause != VOICE_PAUSE) {
                 parts = bySentence(parts);      // a chosen silence after every sentence: one sentence per request
+            }
+            if (isSlow(own != null ? own.primary : VoiceSelectorHelper.getDefaultPrimaryVoice(app))
+                    || isSlow(own != null ? own.secondary : VoiceSelectorHelper.resolveSecondaryVoice(app))
+                    || ScriptVoices.present(text) && anySlow(ScriptVoices.inUse(app))) {
+                parts = shorter(parts, SLOW_PIECE_CHARS, sentencePause == VOICE_PAUSE);
             }
             long total = 0;
             for (String[] p : parts) {
                 total += p[0].length();
             }
+            final boolean[] goesOn = {false};
             final Synth synth = (piece, wav, attempts) -> {
                 String why = null;
                 for (int attempt = 1; attempt <= attempts && !job.isCancelled(); attempt++) {
@@ -204,10 +223,12 @@ final class AudioConverter {
                     pending[0] = latch;
                     Bundle params = new Bundle();
                     params.putBoolean(ConvertSettings.EXTRA_CONVERTING, true);
+                    params.putBoolean(ConvertSettings.EXTRA_GOES_ON, goesOn[0]);
                     if (own != null) {
                         params.putBundle(ConvertSettings.EXTRA, own.toBundle());
                     }
                     RHVoiceService.takeLastFailure();
+                    RHVoiceService.takePieceLost();
                     if (tts.synthesizeToFile(piece, params, wav, id) != TextToSpeech.SUCCESS) {
                         pending[0] = null;
                         why = "refused by Android's speech service";
@@ -221,8 +242,13 @@ final class AudioConverter {
                     }
                     pending[0] = null;
                     if (pendingOk[0]) {
-                        if (wav.isFile()) {
+                        boolean lost = RHVoiceService.takePieceLost();
+                        if (wav.isFile() && !lost) {
                             return null;
+                        }
+                        if (lost) {
+                            why = "done, but its sound is missing";
+                            continue;
                         }
                         // Reported done, yet the file is not there: asked again like any failed attempt.
                         why = "done, but no file (" + (dir.isDirectory() ? "folder there" : "folder missing") + ")";
@@ -242,6 +268,7 @@ final class AudioConverter {
                 for (int i = 0; i < parts.size() && !job.isCancelled(); i++) {
                     String piece = parts.get(i)[0];
                     File wav = new File(dir, "s.wav");
+                    goesOn[0] = GOES_ON.equals(parts.get(i)[1]);
                     String why = synth.speak(piece, wav, PIECE_ATTEMPTS);
                     if (why == null) {
                         encoder.add(handOver(wav, dir, ++seq));
@@ -267,7 +294,7 @@ final class AudioConverter {
                         }
                     }
                     // No chosen silence after the last piece: the file ends as the voice ends.
-                    encoder.pause(i == parts.size() - 1 ? VOICE_PAUSE
+                    encoder.pause(i == parts.size() - 1 || goesOn[0] ? VOICE_PAUSE
                             : "p".equals(parts.get(i)[1]) ? paragraphPause : sentencePause);
                     done += piece.length();
                     job.progress(total > 0 ? (double) done / total : 1);
@@ -278,7 +305,15 @@ final class AudioConverter {
                 encoder.stop();
             }
             if (!job.isCancelled() && writer == null) {
-                throw new IOException("the engine gave no sound for " + parts.size() + " pieces");
+                // Each piece was answered without sound: why, as far as the engine knows.
+                String cadence = CadenceVoices.takeLastFailure();
+                String neural = NeuralVoices.takeLastFailure();
+                String engine = RHVoiceService.takeLastFailure();
+                throw new IOException("the engine gave no sound for " + parts.size() + " pieces"
+                        + (cadence != null ? "\nCadence: " + cadence : "")
+                        + (neural != null ? "\nNeural: " + neural : "")
+                        + (engine != null ? "\nengine: " + engine : "")
+                        + (leftOut.length() > 0 ? "\nleft out:\n" + leftOut : ""));
             }
             if (!job.isCancelled() && writer != null) {
                 writer.close();
@@ -502,6 +537,104 @@ final class AudioConverter {
         return out;
     }
 
+    private static boolean anySlow(List<String> voices) {
+        for (String voice : voices) {
+            if (isSlow(voice)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSlow(String voice) {
+        NeuralVoices.Spec s = NeuralVoices.find(voice);
+        return s != null && s.phonon != null;
+    }
+
+    /**
+     * Pieces of about {@code max} characters, cut only at marks where Fasih pauses anyway, so the sound is the same as
+     * that of the longer ones. {@code open}: the pause between two pieces is the voice's own, so a piece that ended in the
+     * middle of its paragraph also takes its last mark's.
+     */
+    static List<String[]> shorter(List<String[]> parts, int max, boolean open) {
+        List<String[]> out = new ArrayList<>();
+        for (int i = 0; i < parts.size(); i++) {
+            String[] part = parts.get(i);
+            String last = open && part[1].isEmpty() && i < parts.size() - 1 ? GOES_ON : part[1];
+            StringBuilder piece = new StringBuilder();
+            for (String phrase : phrases(part[0])) {
+                if (piece.length() > 0 && piece.length() + phrase.length() > max && isClosed(piece)) {
+                    out.add(new String[]{piece.toString().trim(), GOES_ON});
+                    piece.setLength(0);
+                }
+                piece.append(phrase);
+            }
+            if (piece.toString().trim().length() > 0) {
+                out.add(new String[]{piece.toString().trim(), last});
+            }
+        }
+        return out;
+    }
+
+    /** {@code text} cut after each mark where Fasih pauses; what has no letter stays with its neighbours, which say how it is read. */
+    private static List<String> phrases(String text) {
+        List<String> out = new ArrayList<>();
+        int start = 0;
+        for (String sentence : sentenceSplit(text)) {
+            int at = text.indexOf(sentence, start);
+            int end = at + sentence.length();
+            for (int i = at; i < end; i++) {
+                char c = text.charAt(i);
+                boolean atEnd = i == end - 1;
+                String mark = c == ',' || c == '\u060C' ? PronunciationRules.COMMA : c == ';' || c == '\u061B' ? PronunciationRules.SEMICOLON
+                        : !atEnd ? null : c == '.' || c == '\u06D4' ? PronunciationRules.PERIOD
+                        : c == '?' || c == '\u061F' ? PronunciationRules.QUESTION : c == '!' ? PronunciationRules.EXCLAMATION : null;
+                if (mark == null || i + 1 < text.length() && !Character.isWhitespace(text.charAt(i + 1))
+                        || i > start && ".!?\u061F\u2026,\u060C".indexOf(text.charAt(i - 1)) >= 0
+                        || PronunciationRules.MODE_CONNECT.equals(PronunciationRules.pauseMode(mark))) {
+                    continue;
+                }
+                out.add(text.substring(start, i + 1));
+                start = i + 1;
+            }
+        }
+        if (start < text.length()) {
+            out.add(text.substring(start));
+        }
+        for (int i = 0; i < out.size(); i++) {
+            if (!hasLetter(out.get(i)) && out.size() > 1) {
+                int from = Math.max(0, i - 1);
+                int to = Math.min(out.size(), i + 2);
+                String all = String.join("", out.subList(from, to));
+                out.subList(from, to).clear();
+                out.add(from, all);
+                i = from;
+            }
+        }
+        return out;
+    }
+
+    /** True when {@code s} has no bracket or quotation still open: what is inside them is read together. */
+    private static boolean isClosed(CharSequence s) {
+        int open = 0;
+        int quotes = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            open += "([{\u00AB\u201C".indexOf(c) >= 0 ? 1 : ")]}\u00BB\u201D".indexOf(c) >= 0 ? -1 : 0;
+            quotes += c == '"' ? 1 : 0;
+        }
+        return open <= 0 && quotes % 2 == 0;
+    }
+
+    private static boolean hasLetter(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isLetter(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static List<String> sentenceSplit(String text) {
         List<String> out = new ArrayList<>();
         int start = 0;
@@ -642,7 +775,7 @@ final class AudioConverter {
     }
 
     /** Just after the last of {@code marks} (followed by a space) within the first {@code max} characters; -1 if none past a third. */
-    private static int lastBreak(String p, int max, String marks) {
+    static int lastBreak(String p, int max, String marks) {
         for (int i = Math.min(max, p.length() - 1); i > max / 3; i--) {
             if (marks.indexOf(p.charAt(i - 1)) >= 0 && Character.isWhitespace(p.charAt(i))) {
                 return i;

@@ -21,6 +21,7 @@ final class VoiceFilter {
 
     static final int COMPACT = 1;
     static final int PREMIUM = 2;
+    static final int NEURAL = 3;
 
     private static final String STATE_KEY = "state_voice_filter";
 
@@ -40,15 +41,6 @@ final class VoiceFilter {
         bilingual = false;
     }
 
-    VoiceFilter copy() {
-        VoiceFilter f = new VoiceFilter();
-        f.download = download;
-        f.gender = gender;
-        f.quality = quality;
-        f.bilingual = bilingual;
-        return f;
-    }
-
     boolean matches(Context context, VoiceCatalogData.VoiceSpec voice) {
         if (voice == null) {
             return false;
@@ -62,10 +54,15 @@ final class VoiceFilter {
         if (gender != ANY && !(gender == MALE ? "male" : "female").equals(VoiceListHelper.resolveVoiceGender(context, voice))) {
             return false;
         }
-        if (quality != ANY && !(quality == COMPACT ? "compact" : "premium").equals(VoiceListHelper.resolveVoiceQuality(context, voice))) {
+        if (quality != ANY && !qualityName(quality).equals(VoiceListHelper.resolveVoiceQuality(context, voice))) {
             return false;
         }
         return !bilingual || isBilingual(context, voice);
+    }
+
+    /** The quality of a filter as the voices have it. */
+    static String qualityName(int quality) {
+        return quality == COMPACT ? "compact" : quality == PREMIUM ? "premium" : NeuralVoices.QUALITY;
     }
 
     static boolean isBilingual(Context context, VoiceCatalogData.VoiceSpec voice) {
@@ -95,7 +92,7 @@ final class VoiceFilter {
             parts.add(context.getString(gender == MALE ? R.string.voice_filter_opt_male : R.string.voice_filter_opt_female));
         }
         if (quality != ANY) {
-            parts.add(quality == COMPACT ? "Compact" : "Premium");
+            parts.add(quality == COMPACT ? "Compact" : quality == PREMIUM ? "Premium" : NeuralVoices.qualityWord(context));
         }
         if (bilingual) {
             parts.add(context.getString(R.string.voice_bilingual_badge));
@@ -118,7 +115,7 @@ final class VoiceFilter {
         }
         download = v[0] >= ANY && v[0] <= NOT_DOWNLOADED ? v[0] : ANY;
         gender = v[1] >= ANY && v[1] <= FEMALE ? v[1] : ANY;
-        quality = v[2] >= ANY && v[2] <= PREMIUM ? v[2] : ANY;
+        quality = v[2] >= ANY && v[2] <= NEURAL ? v[2] : ANY;
         bilingual = v[3] == 1;
     }
 }

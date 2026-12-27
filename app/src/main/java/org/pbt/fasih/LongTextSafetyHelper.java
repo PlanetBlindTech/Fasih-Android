@@ -8,9 +8,6 @@ import java.util.Map;
 
 public final class LongTextSafetyHelper {
     private static final String TAG = "Fasih.LongText";
-    private static final int SOFT_MIN_CHARS = 300;
-    private static final int TARGET_CHUNK_CHARS = 420;
-    private static final int HARD_MAX_CHUNK_CHARS = 500;
     private static final int DIACRITIZE_DIRECT_LIMIT = 520;
     private static final int DIACRITIZE_WINDOW_MAX = 660;
 
@@ -25,23 +22,33 @@ public final class LongTextSafetyHelper {
         " لأن", " حيث", " كما", " بينما", " عندما", " التي", " الذي", " الذين"
     };
 
+    private static final java.util.regex.Pattern ARABIC_LETTER = java.util.regex.Pattern.compile("[\u0621-\u064A]");
+
     private LongTextSafetyHelper() {
     }
 
-    private static final int FIRST_CHUNK_MAX = 220;
-    private static final int FIRST_CHUNK_MIN = 100;
-    private static final int FIRST_CHUNK_TARGET = 150;
-    private static final int FIRST_CHUNK_HARD = 190;
+    /**
+     * "Longest piece of a sentence" (PieceLimit), set by the service for each request: a chunk longer than
+     * this is cut (at a word, a comma or a sentence end) into pieces of about half of it up to it; 0 gives every
+     * sentence whole, the first one too (speech can then take longer to start).
+     */
+    static volatile int pieceLimit = PieceLimit.DEFAULT;
 
     public static List<PausePunctuationHelper.ChunkPlan> splitOverlongChunks(List<PausePunctuationHelper.ChunkPlan> plans) {
         if (plans == null || plans.isEmpty()) {
             return plans;
         }
-        plans = splitLongFirstChunk(plans);
+        final int limit = pieceLimit;
+        if (limit <= 0) {
+            return plans;
+        }
+        final int hardMax = Math.max(PieceLimit.STEP, limit);
+        final int softMin = Math.max(PieceLimit.STEP, hardMax / 2);
+        final int target = (softMin + hardMax) / 2;
         boolean needsSplit = false;
         for (int i = 0; i < plans.size(); i++) {
             PausePunctuationHelper.ChunkPlan p = plans.get(i);
-            if (p != null && p.text != null && p.text.length() > HARD_MAX_CHUNK_CHARS) {
+            if (p != null && p.text != null && p.text.length() > hardMax) {
                 needsSplit = true;
                 break;
             }
@@ -53,11 +60,11 @@ public final class LongTextSafetyHelper {
         List<PausePunctuationHelper.ChunkPlan> out = new ArrayList<>(plans.size() + 4);
         for (int i = 0; i < plans.size(); i++) {
             PausePunctuationHelper.ChunkPlan p = plans.get(i);
-            if (p == null || p.text == null || p.text.length() <= HARD_MAX_CHUNK_CHARS) {
+            if (p == null || p.text == null || p.text.length() <= hardMax) {
                 out.add(p);
                 continue;
             }
-            List<String> slices = splitTextPreservingWords(p.text, SOFT_MIN_CHARS, TARGET_CHUNK_CHARS, HARD_MAX_CHUNK_CHARS);
+            List<String> slices = splitTextPreservingWords(p.text, softMin, target, hardMax);
             if (slices.size() <= 1) {
                 out.add(p);
                 continue;
@@ -84,109 +91,6 @@ public final class LongTextSafetyHelper {
             }
         }
         return out;
-    }
-
-    private static List<PausePunctuationHelper.ChunkPlan> splitLongFirstChunk(List<PausePunctuationHelper.ChunkPlan> plans) {
-        PausePunctuationHelper.ChunkPlan first = plans.get(0);
-        if (first == null || first.text == null || first.text.length() <= FIRST_CHUNK_MAX) {
-            return plans;
-        }
-        List<int[]> spans = splitSpansPreservingWords(first.text, FIRST_CHUNK_MIN, FIRST_CHUNK_TARGET, FIRST_CHUNK_HARD);
-        if (spans.size() < 2) {
-            return plans;
-        }
-        int cut = spans.get(0)[1];
-        int before = cut - 1;
-        while (before >= 0 && Character.isWhitespace(first.text.charAt(before))) {
-            before--;
-        }
-        int after = cut;
-        while (after < first.text.length() && Character.isWhitespace(first.text.charAt(after))) {
-            after++;
-        }
-        if (before < 0 || after >= first.text.length() || Character.isDigit(first.text.charAt(before))
-                || Character.isDigit(first.text.charAt(after)) || !wordChar(first.text.charAt(before))
-                || !Character.isLetter(first.text.charAt(after))) {
-            return plans;
-        }
-        String head = first.text.substring(0, cut).trim();
-        String rest = first.text.substring(cut).trim();
-        if (head.isEmpty() || rest.isEmpty() || nearNumber(head, rest)) {
-            return plans;
-        }
-        PausePunctuationHelper.ChunkPlan headPlan = new PausePunctuationHelper.ChunkPlan(head, 0, true, first.preferSecondaryEmoji);
-        PausePunctuationHelper.ChunkPlan restPlan = new PausePunctuationHelper.ChunkPlan(
-                rest, first.pauseAfterMs, first.suppressPausalEnding, first.preferSecondaryEmoji);
-        String rightHalo = headWords(rest, 5, 55);
-        String leftHalo = tailWords(head, 6, 65);
-        synchronized (LOCK) {
-            if (PLAN_CONTEXT.size() > 512) {
-                PLAN_CONTEXT.clear();
-            }
-            PLAN_CONTEXT.put(headPlan, new String[]{head, "", rightHalo});
-            if (rest.length() <= HARD_MAX_CHUNK_CHARS) {
-                PLAN_CONTEXT.put(restPlan, new String[]{rest, leftHalo, ""});
-            }
-        }
-        List<PausePunctuationHelper.ChunkPlan> out = new ArrayList<>(plans.size() + 1);
-        out.add(headPlan);
-        out.add(restPlan);
-        out.addAll(plans.subList(1, plans.size()));
-        return out;
-    }
-
-    private static final java.util.Set<String> NUMBER_WORDS = new java.util.HashSet<>(java.util.Arrays.asList(
-            "صفر", "واحد", "واحدة", "واحده", "احد", "اثنان", "اثنين", "اثنا", "اثني", "اثنتان", "اثنتين", "ثلاث", "ثلاثة",
-            "ثلاثه", "اربع", "اربعة", "اربعه", "خمس", "خمسة", "خمسه", "ست", "ستة", "سته", "سبع", "سبعة", "سبعه", "ثمان",
-            "ثماني", "ثمانية", "ثمانيه", "تسع", "تسعة", "تسعه", "عشر", "عشرة", "عشره", "عشرون", "عشرين", "مئة", "مائة",
-            "مئه", "مائه", "مئتان", "مئتين", "الف", "الفا", "الفان", "الفين", "الاف", "مليون", "ملايين", "مليار", "زائد",
-            "فاصلة", "فاصله", "نقطة", "نقطه"));
-
-    private static boolean nearNumber(String head, String rest) {
-        String[] h = head.split("\\s+");
-        String[] r = rest.split("\\s+");
-        for (int i = Math.max(0, h.length - 2); i < h.length; i++) {
-            if (numberWord(h[i])) {
-                return true;
-            }
-        }
-        for (int i = 0; i < Math.min(2, r.length); i++) {
-            if (numberWord(r[i])) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean numberWord(String word) {
-        StringBuilder b = new StringBuilder(word.length());
-        for (int i = 0; i < word.length(); i++) {
-            char c = word.charAt(i);
-            if (Character.isDigit(c)) {
-                return true;
-            }
-            if (Character.getType(c) == Character.NON_SPACING_MARK || c == '\u0640') {
-                continue;
-            }
-            if (c == '\u0623' || c == '\u0625' || c == '\u0622' || c == '\u0671') {
-                c = '\u0627';
-            }
-            if (Character.isLetter(c)) {
-                b.append(c);
-            }
-        }
-        String w = b.toString();
-        if (NUMBER_WORDS.contains(w)) {
-            return true;
-        }
-        if (w.startsWith("و") && NUMBER_WORDS.contains(w.substring(1))) {
-            return true;
-        }
-        return w.startsWith("ال") && NUMBER_WORDS.contains(w.substring(2));
-    }
-
-    private static boolean wordChar(char c) {
-        return Character.isLetter(c) || Character.getType(c) == Character.NON_SPACING_MARK;
     }
 
     public static void transferPlanContextToChunkString(PausePunctuationHelper.ChunkPlan plan, String chunkCopy) {
@@ -335,7 +239,7 @@ public final class LongTextSafetyHelper {
     }
 
     private static String diacritizeLongSlidingWindow(ArabicDiacritizer diacritizer, String text) {
-        List<int[]> spans = splitSpansPreservingWords(text, 260, 380, 420);
+        List<int[]> spans = splitSpansPreservingWords(text, 260, 380, 420, false);
         if (spans.size() <= 1) {
             return diacritizer.diacritizeSingleWindow(text);
         }
@@ -428,7 +332,7 @@ public final class LongTextSafetyHelper {
     }
 
     public static List<String> splitTextPreservingWords(String text, int minLen, int targetLen, int maxLen) {
-        List<int[]> spans = splitSpansPreservingWords(text, minLen, targetLen, maxLen);
+        List<int[]> spans = splitSpansPreservingWords(text, minLen, targetLen, maxLen, true);
         List<String> out = new ArrayList<>(spans.size());
         for (int i = 0; i < spans.size(); i++) {
             int[] sp = spans.get(i);
@@ -440,7 +344,7 @@ public final class LongTextSafetyHelper {
         return out;
     }
 
-    private static List<int[]> splitSpansPreservingWords(String text, int minLen, int targetLen, int maxLen) {
+    private static List<int[]> splitSpansPreservingWords(String text, int minLen, int targetLen, int maxLen, boolean toBeHeard) {
         List<int[]> out = new ArrayList<>();
         if (text == null) {
             return out;
@@ -467,7 +371,11 @@ public final class LongTextSafetyHelper {
             int limit = Math.min(len, pos + maxLen);
             int minCut = Math.min(limit, pos + minLen);
             int targetCut = Math.min(limit, pos + targetLen);
-            int cut = findBestBoundary(text, pos, minCut, targetCut, limit);
+            // where a reader would take a breath, not between a word and what belongs to it
+            int cut = toBeHeard && ARABIC_LETTER.matcher(text).find() ? AddonText.bestBreak(text, minCut, limit - 1) : -1;
+            if (cut <= pos) {
+                cut = findBestBoundary(text, pos, minCut, targetCut, limit);
+            }
             int end = cut;
             while (end > pos && Character.isWhitespace(text.charAt(end - 1))) {
                 end--;

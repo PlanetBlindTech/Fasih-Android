@@ -15,15 +15,12 @@
 
 package org.pbt.fasih;
 
-import android.text.TextUtils;
 
 public final class LanguageInfo {
     private String name = null;
     private String alpha2_code = null;
     private String alpha3_code = null;
-    private String alpha2_country_code = null;
     private String alpha3_country_code = null;
-    private boolean pseudoEnglish = false;
 
     void setName(String name) {
         this.name = name;
@@ -45,42 +42,15 @@ public final class LanguageInfo {
         alpha3_code = code;
     }
 
-    public String getAlpha3Code() {
-        return alpha3_code;
-    }
-
+    /** Called by the engine; the two-letter country is not used. */
     void setAlpha2CountryCode(String code) {
-        alpha2_country_code = code;
-    }
-
-    public String getAlpha2CountryCode() {
-        if (TextUtils.isEmpty(alpha2_country_code))
-            return "ZZ";
-        return alpha2_country_code;
     }
 
     void setAlpha3CountryCode(String code) {
         alpha3_country_code = code;
     }
 
-    public String getAlpha3CountryCode() {
-        if (TextUtils.isEmpty(alpha3_country_code))
-            return "ZZZ";
-        return alpha3_country_code;
-    }
-
+    /** Called by the engine; not used. */
     void setPseudoEnglish(boolean value) {
-        pseudoEnglish = value;
-    }
-
-    public boolean getPseudoEnglish() {
-        return pseudoEnglish;
-    }
-
-    public String getTag3() {
-        if (TextUtils.isEmpty(alpha3_country_code))
-            return alpha3_code;
-        else
-            return (alpha3_code + "-" + alpha3_country_code.toUpperCase());
     }
 }

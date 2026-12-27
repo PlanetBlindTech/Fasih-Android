@@ -4,7 +4,6 @@ import java.math.BigInteger;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,35 +21,6 @@ public final class ArabicTextNormalizer {
      */
     public static volatile boolean useBilingual = true;
 
-    private static final String[] UNITS = {
-        "", "وَاحِد", "إِثْنَان", "ثَلاَثَة", "أَرْبَعَة", "خَمْسَة", "سِتَّة", "سَبْعَة", "ثَمَانِيَة", "تِسْعَة", "عَشَرَة",
-        "أَحَدَ عَشَرَ", "إِثْنَا عَشَرَ", "ثَلاَثَةَ عَشَرَ", "أَرْبَعَةَ عَشَرَ", "خَمْسَةَ عَشَرَ", "سِتَّةَ عَشَرَ", "سَبْعَةَ عَشَرَ", "ثَمَانِيَةَ عَشَرَ", "تِسْعَةَ عَشَرَ"
-    };
-
-    private static final String[] TENS = {
-        "", "", "عِشْرُونَ", "ثَلاَثُونَ", "أَرْبَعُونَ", "خَمْسُونَ", "سِتُّونَ", "سَبْعُونَ", "ثَمَانُونَ", "تِسْعُونَ"
-    };
-
-    private static final String[] HUNDREDS = {
-        "", "مِئَة", "مِئَتَان", "ثَلاَثُمِئَة", "أَرْبَعُمِئَة", "خَمْسُمِئَة", "سِتُّمِئَة", "سَبْعُمِئَة", "ثَمَانُمِئَة", "تِسْعُمِئَة"
-    };
-
-    private static final String[] MONTHS = {
-        "", "يَنَايِر", "فَبْرَايِر", "مَارِس", "أَبْرِيل", "مَايُو", "يُونِيُو",
-        "يُولِيُو", "أَغُسْطُس", "سِبْتَمْبَر", "أُكْتُوبَر", "نُوفَمْبَر", "دِيسَمْبَر"
-    };
-
-    private static final String[] ORDINAL_UNITS_F = {
-        "", "الأُولَى", "الثَّانِيَة", "الثَّالِثَة", "الرَّابِعَة", "الخَامِسَة",
-        "السَّادِسَة", "السَّابِعَة", "الثَّامِنَة", "التَّاسِعَة", "العَاشِرَة"
-    };
-
-    private static final String[] ORDINAL_TENS = {
-        "", "", "العِشْرُونَ", "الثَّلاَثُونَ"
-    };
-
-    private static final Map<String, String> ABBREVIATIONS = DictionaryManager.getAbbreviations();
-    private static final Map<String, String> CURRENCIES = DictionaryManager.getCurrencies();
     private static final Map<String, String> SYMBOLS = DictionaryManager.getSymbols();
     private static final Map<String, String> DIACRITIC_NAMES = DictionaryManager.getDiacriticNames();
 
@@ -187,6 +157,30 @@ public final class ArabicTextNormalizer {
         }
     }
 
+    /**
+     * Keys that the long press of a letter offers and that had no name: the engine said them as words
+     * («لأ»), as another letter, or not at all («ژ», «ٱ»). «لا» and «لأ» are also words (a «لا» button, «لأ» in a chat):
+     * they are named only as keys, right after the letter lam (see {@link LamKeys}).
+     */
+    private static final Map<String, String> KEY_NAMES = new HashMap<>();
+    /** "؟!" and "!؟" as a whole message; the same mark repeated has its own name. */
+    private static final Pattern QUESTION_AND_WONDER = Pattern.compile("(?=.*[?\u061F])(?=.*!)[?\u061F!]{2,6}");
+    static {
+        String[] kv = {"\uFEFB", "لَام أَلِف", "\uFEFC", "لَام أَلِف", "لا", "لَام أَلِف", "لأ", "لَام وَهَمْزَة عَلَى الأَلِف", "\uFEF7", "لَام وَهَمْزَة عَلَى الأَلِف", "\uFEF8", "لَام وَهَمْزَة عَلَى الأَلِف",
+                "لإ", "لَام وَهَمْزَة تَحْتَ الأَلِف", "\uFEF9", "لَام وَهَمْزَة تَحْتَ الأَلِف", "\uFEFA", "لَام وَهَمْزَة تَحْتَ الأَلِف",
+                "لآ", "لَام وَأَلِف مَمْدُودَة", "\uFEF5", "لَام وَأَلِف مَمْدُودَة", "\uFEF6", "لَام وَأَلِف مَمْدُودَة",
+                "\u0671", "أَلِف وَصْل", "\u06A4", "فَاء بِثَلَاثِ نُقَط", "\u06A8", "قَاف بِثَلَاثِ نُقَط", "\u067E", "بَاء فَارِسِيَّة",
+                "\u0686", "جِيم فَارِسِيَّة", "\u0698", "زَاي فَارِسِيَّة", "\u06AF", "كَاف فَارِسِيَّة", "\u06A9", "كَاف", "\u06AD", "كَاف بِثَلَاثِ نُقَط",
+                "\u0763", "كَاف بِثَلَاثِ نُقَط", "\u06CC", "يَاء", "\u06C1", "هَاء", "\u06D5", "هَاء",
+                "\uFDFA", "صَلَّى اللَّهُ عَلَيْهِ وَسَلَّم", "\uFDFB", "جَلَّ جَلَالُه", "\uFDFD", "بِسْمِ اللَّهِ الرَّحْمَنِ الرَّحِيم",
+                // signs that were silent alone: the engine has no sound for them
+                "½", "نِصْف", "¼", "رُبْع", "¾", "ثَلَاثَةُ أَرْبَاع", "⅓", "ثُلْث", "⅔", "ثُلْثَان", "⅛", "ثُمْن", "²", "تَرْبِيع", "³", "تَكْعِيب",
+                "№", "رَقْم", "℃", "دَرَجَة مِئَوِيَّة", "℉", "دَرَجَة فِهْرِنْهَايْت", "\u2126", "أُوم", "\u03A9", "أُوم"};
+        for (int i = 0; i < kv.length; i += 2) {
+            KEY_NAMES.put(kv[i], kv[i + 1]);
+        }
+    }
+
     public static String getSingleCharName(String text) {
         if (text == null) return null;
 
@@ -205,6 +199,9 @@ public final class ArabicTextNormalizer {
 
         String t = foldDigits(text).trim();
         if (t.isEmpty()) return null;
+        if (LamKeys.isWord(t) && !LamKeys.active()) return null;
+        String keyName = KEY_NAMES.get(t);
+        if (keyName != null) return keyName;
 
         // 2. Direct lookup in dictionary tables
         if (CHAR_NAMES.containsKey(t)) {
@@ -220,6 +217,9 @@ public final class ArabicTextNormalizer {
         // 3. Multi-character punctuation sequences (Keyboard exploration)
         if (t.equals("...") || t.equals("..")) {
             return "عَلَامَةُ الْحَذْفِ";
+        }
+        if (QUESTION_AND_WONDER.matcher(t).matches()) {
+            return "عَلَامَةُ اسْتِفْهَامٍ وَتَعَجُّب";
         }
         if (t.equals("--") || t.equals("——")) {
             return "شَرْطَةٌ طَوِيلَةٌ";
@@ -315,6 +315,15 @@ public final class ArabicTextNormalizer {
         PF_MAP.put('ک', "ك"); PF_MAP.put('ی', "ي"); PF_MAP.put('ۀ', "ه");
     }
 
+    private static boolean joinsEmoji(String text, int at) {
+        if (at == 0 || at + 1 >= text.length()) {
+            return false;
+        }
+        char before = text.charAt(at - 1);
+        return (before == 0xFE0F || Character.isSurrogate(before) || before >= 0x2190 && before <= 0x2BFF)
+                && EmojiPipelineHelper.isEmojiBaseCodePoint(text.codePointAt(at + 1));
+    }
+
     public static String normalizePresentationForms(String text) {
         if (text == null) return null;
         StringBuilder sb = new StringBuilder();
@@ -322,6 +331,9 @@ public final class ArabicTextNormalizer {
             char c = text.charAt(i);
             if ((c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) ||
                 (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF || c == 0x00AD) {
+                if (c == 0x200D && joinsEmoji(text, i)) {
+                    sb.append(c);                          // "👨\u200D👩\u200D👧" is one emoji, a family, not three
+                }
                 continue;
             }
             if (PF_MAP.containsKey(c)) {
@@ -342,10 +354,6 @@ public final class ArabicTextNormalizer {
         String result = text.replaceAll("(?<!\u0648|\u0648\u0651)\u064B\u0627", "\u0627\u064B");
         result = result.replace("\u064B\u0649", "\u0649\u064B");
         return result;
-    }
-
-    public static String normalize(String text) {
-        return normalize(text, false);
     }
 
     public static String normalize(String text, boolean isSingleCharRequest) {
@@ -371,7 +379,7 @@ public final class ArabicTextNormalizer {
             }
             // numbers, dates, times, money, units, codes and abbreviations as Fasih 2.1 reads them
             // (after the app's own clean-up of running text)
-            text = AddonNumbers.normalize(ArabicSymbolHelper.preprocessContinuous(AddonNumbers.preMath(text)));
+            text = AddonNumbers.normalize(ArabicSymbolHelper.preprocessContinuous(AddonNumbers.preMath(RepeatedCount.drop(text))));
         } catch (Exception ignored) {
             // keep the tatweel-free text
         }
@@ -392,242 +400,6 @@ public final class ArabicTextNormalizer {
             }
         }
         return sb.toString();
-    }
-
-    private static final Pattern PAT_DATES_EXPAND = Pattern.compile("\\b(\\d{1,2})[/-](\\d{1,2})[/-](\\d{2,4})\\b");
-    private static final Pattern PAT_TIME_COLON = Pattern.compile("(?:الساعة\\s+)?(?<!\\d)(\\d{1,2}):(\\d{2})(?::(\\d{2}))?\\s*(صباحاً|صباحا|مساءً|مساء|a\\.m\\.|p\\.m\\.|am|pm|ص|م)?(?!\\d)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern PAT_TIME_SINGLE = Pattern.compile("الساعة\\s+(\\d{1,2})\\s*(صباحاً|صباحا|مساءً|مساء|a\\.m\\.|p\\.m\\.|am|pm|ص|م)?(?!\\d)", Pattern.CASE_INSENSITIVE);
-
-    private static String expandAbbreviations(String text) {
-        String arLetter = "[\\u0621-\\u064A\\u0670\\u0671]";
-        for (Map.Entry<String, String> entry : ABBREVIATIONS.entrySet()) {
-            String key = entry.getKey();
-            String val = entry.getValue();
-            String pattern = "(?!" + arLetter + ")" + Pattern.quote(key) + "(?!" + arLetter + ")";
-            text = text.replaceAll(pattern, val);
-        }
-        return text;
-    }
-
-    private static String expandDates(String text) {
-        Matcher matcher = PAT_DATES_EXPAND.matcher(text);
-        StringBuffer sb = new StringBuffer();
-        while (matcher.find()) {
-            int d = Integer.parseInt(matcher.group(1));
-            int m = Integer.parseInt(matcher.group(2));
-            int y = Integer.parseInt(matcher.group(3));
-            if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
-                if (y < 100) y += (y < 50) ? 2000 : 1900;
-                String dStr = getOrdinalDefinite(d);
-                String mStr = MONTHS[m];
-                String yStr = numberToWords(y);
-                matcher.appendReplacement(sb, dStr + " مِنْ " + mStr + " " + yStr);
-            } else {
-                matcher.appendReplacement(sb, matcher.group(0));
-            }
-        }
-        matcher.appendTail(sb);
-        return sb.toString();
-    }
-
-    private static String getOrdinalDefinite(int day) {
-        if (day >= 1 && day <= 10) {
-            return ORDINAL_UNITS_F[day];
-        }
-        if (day == 11) return "الحَادِيَةَ عَشَرَةَ";
-        if (day == 12) return "الثَّانِيَةَ عَشَرَةَ";
-        if (day >= 13 && day <= 19) {
-            return "ال" + ORDINAL_UNITS_F[day - 10].replace("ال", "") + " عَشَرَةَ";
-        }
-        if (day == 20 || day == 30) {
-            return ORDINAL_TENS[day / 10];
-        }
-        if (day > 20 && day <= 31) {
-            int u = day % 10;
-            int t = (day / 10) * 10;
-            return ORDINAL_UNITS_F[u] + " وَ" + ORDINAL_TENS[t / 10];
-        }
-        return numberToWords(day);
-    }
-
-    private static String expandTimes(String text) {
-        if (text == null) return null;
-        
-        Matcher m = PAT_TIME_COLON.matcher(text);
-        StringBuffer sb = new StringBuffer();
-        while (m.find()) {
-            int h = Integer.parseInt(m.group(1));
-            int mi = Integer.parseInt(m.group(2));
-            int sec = m.group(3) != null ? Integer.parseInt(m.group(3)) : -1;
-            String periodStr = m.group(4);
-
-            if (h < 0 || h > 23 || mi < 0 || mi > 59) {
-                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
-                continue;
-            }
-
-            String period = "";
-            if (periodStr != null) {
-                String pLower = periodStr.toLowerCase();
-                if (pLower.contains("ص") || pLower.contains("am")) {
-                    period = "صَبَاحاً";
-                } else if (pLower.contains("م") || pLower.contains("pm")) {
-                    period = "مَسَاءً";
-                }
-            }
-
-            int hh = h;
-            if (h == 0) {
-                hh = 12;
-                if (period.isEmpty()) period = "مُنْتَصَفِ اللَّيْلِ";
-            } else if (h == 12) {
-                hh = 12;
-                if (period.isEmpty()) period = "ظُهْراً";
-            } else if (h > 12) {
-                hh = h - 12;
-                if (period.isEmpty()) period = "مَسَاءً";
-            } else if (h >= 1 && h < 12) {
-                hh = h;
-                if (period.isEmpty() && m.group(1).startsWith("0")) {
-                    period = "صَبَاحاً";
-                }
-            }
-
-            String hourWord = (hh == 1) ? "الوَاحِدَةُ" : (hh >= 1 && hh <= 12 ? getOrdinalDefinite(hh) : String.valueOf(hh));
-            String base = hourWord;
-
-            String minWord = ArNorm.getDiacMinute(mi);
-            if (!minWord.isEmpty()) {
-                minWord = " " + minWord;
-            }
-
-            String secWord = "";
-            if (sec > 0) {
-                secWord = " وَ" + numberToWords(sec) + " ثَانِيَةً";
-            }
-
-            String out = base + minWord + secWord + (period.isEmpty() ? "" : (" " + period));
-            m.appendReplacement(sb, Matcher.quoteReplacement(out));
-        }
-        m.appendTail(sb);
-        text = sb.toString();
-
-        Matcher m2 = PAT_TIME_SINGLE.matcher(text);
-        StringBuffer buffer2 = new StringBuffer();
-        while (m2.find()) {
-            int h = Integer.parseInt(m2.group(1));
-            String periodStr = m2.group(2);
-
-            if (h < 1 || h > 24) {
-                m2.appendReplacement(buffer2, Matcher.quoteReplacement(m2.group(0)));
-                continue;
-            }
-
-            String period = "";
-            if (periodStr != null) {
-                String pLower = periodStr.toLowerCase();
-                if (pLower.contains("ص") || pLower.contains("am")) {
-                    period = "صَبَاحاً";
-                } else if (pLower.contains("م") || pLower.contains("pm")) {
-                    period = "مَسَاءً";
-                }
-            }
-
-            int hh = h;
-            if (h == 0 || h == 24) {
-                hh = 12;
-                if (period.isEmpty()) period = "مُنْتَصَفِ اللَّيْلِ";
-            } else if (h == 12) {
-                hh = 12;
-                if (period.isEmpty()) period = "ظُهْراً";
-            } else if (h > 12) {
-                hh = h - 12;
-                if (period.isEmpty()) period = "مَسَاءً";
-            } else {
-                hh = h;
-            }
-
-            String hourWord = (hh == 1) ? "الوَاحِدَةُ" : (hh >= 1 && hh <= 12 ? getOrdinalDefinite(hh) : String.valueOf(hh));
-            String out = hourWord + (period.isEmpty() ? "" : (" " + period));
-            m2.appendReplacement(buffer2, Matcher.quoteReplacement(out));
-        }
-        m2.appendTail(buffer2);
-        return buffer2.toString();
-    }
-
-    private static String expandCurrencies(String text) {
-        for (Map.Entry<String, String> entry : CURRENCIES.entrySet()) {
-            String sym = entry.getKey();
-            String name = entry.getValue();
-            String escaped = Pattern.quote(sym);
-
-            text = text.replaceAll("(\\d+)\\s*" + escaped, "$1 " + name);
-            if (sym.equals("$") || sym.equals("€") || sym.equals("£")) {
-                text = text.replaceAll(escaped + "\\s*(\\d+)", "$1 " + name);
-            }
-        }
-        return text;
-    }
-
-    private static String expandPercentages(String text) {
-        return text.replaceAll("(\\d+)\\s*%", "$1 بِالْمِئَة");
-    }
-
-    private static String expandMath(String text) {
-        text = text.replaceAll("(?<=\\d)\\s*\\+\\s*(?=\\d)", " زَائِد ");
-        text = text.replaceAll("(?<=\\d)\\s*-\\s*(?=\\d)", " نَاقِص ");
-        text = text.replaceAll("(?<=\\d)\\s*\\*\\s*(?=\\d)", " ضَرَب ");
-        text = text.replaceAll("(?<=\\d)\\s*/\\s*(?=\\d)", " قِسْمَة ");
-        text = text.replaceAll("(?<=\\d)\\s*=\\s*(?=\\d)", " يُسَاوِي ");
-        return text;
-    }
-
-    private static String expandSymbols(String text) {
-        for (Map.Entry<String, String> entry : SYMBOLS.entrySet()) {
-            text = text.replace(entry.getKey(), entry.getValue());
-        }
-        return text;
-    }
-
-    private static String formatPunctuationSpacing(String text) {
-        if (text == null) return null;
-        // Insert space after punctuation marks (. ! ? ، ؛ ؟ , ; :) if followed immediately by a non-whitespace character
-        return text.replaceAll("([.!?,;:\\u060C\\u061B\\u061F])([^\\s.!?,;:\\u060C\\u061B\\u061F])", "$1 $2");
-    }
-
-    private static String expandNumbers(String text) {
-        Pattern pattern = Pattern.compile("\\b\\d+\\b");
-        Matcher matcher = pattern.matcher(text);
-        StringBuffer sb = new StringBuffer();
-        while (matcher.find()) {
-            try {
-                matcher.appendReplacement(sb, LeadingZeroHelper.formatCardinalPreservingLeadingZeros(matcher.group(0)));
-            } catch (Exception e) {
-                matcher.appendReplacement(sb, matcher.group(0));
-            }
-        }
-        matcher.appendTail(sb);
-        return sb.toString();
-    }
-
-    public static String numberToWords(long number) {
-        return Num2WordsAr.cardinal(number);
-    }
-
-    private static final String HAMZA_CHARS = "أإآءؤئٱ";
-
-    public static boolean hasHamza(String word) {
-        if (word == null) return false;
-        for (int i = 0; i < word.length(); i++) {
-            if (HAMZA_CHARS.indexOf(word.charAt(i)) != -1) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isHamzaChar(char c) {
-        return HAMZA_CHARS.indexOf(c) != -1;
     }
 
     /**
@@ -694,10 +466,6 @@ public final class ArabicTextNormalizer {
 
     private static boolean isDiacritic(char c) {
         return (c >= '\u064B' && c <= '\u0655') || c == '\u0670' || c == '\u0640';
-    }
-
-    private static boolean isArabicLetter(char c) {
-        return (c >= 0x0621 && c <= 0x064A) || (c >= 0x0671 && c <= 0x06D3);
     }
 
     // Instead of failing when character/word counts differ, uses alignment
@@ -775,6 +543,18 @@ public final class ArabicTextNormalizer {
      * even if the diacritizer changed character counts slightly.
      * Always emits the ORIGINAL base character with the sanitized diacritics.
      */
+    /**
+     * The writer's marks, else the model's; a shadda typed alone keeps the vowel the model gave with it («المحوّل»), and
+     * tanween typed alone the shadda («جدًا»: everyone writes the tanween, hardly anyone the shadda under it).
+     */
+    static String writerMarks(String writer, String model) {
+        boolean shadda = model.indexOf('\u0651') >= 0;
+        if (shadda && writer.length() == 1 && isTanween(writer.charAt(0))) {
+            return "\u0651" + writer;
+        }
+        return writer.isEmpty() || writer.equals("\u0651") && shadda ? model : writer;
+    }
+
     private static String preserveExactHamzas(String oWord, String dWord) {
         java.util.List<CharWithDiac> o = parseCharsWithDiac(oWord);
         java.util.List<CharWithDiac> d = parseCharsWithDiac(dWord);
@@ -789,7 +569,7 @@ public final class ArabicTextNormalizer {
                 char base = o.get(i).baseChar;
                 String odiac = o.get(i).diacritics;
                 String ddiac = d.get(i).diacritics;
-                String chosenDiac = !odiac.isEmpty() ? odiac : ddiac;
+                String chosenDiac = writerMarks(odiac, ddiac);
                 chosenDiac = sanitizeCharVowels(base, chosenDiac);
                 sb.append(base).append(chosenDiac);
             }
@@ -808,7 +588,7 @@ public final class ArabicTextNormalizer {
                 char base = o.get(oi).baseChar;
                 String odiac = o.get(oi).diacritics;
                 String ddiac = d.get(di).diacritics;
-                String chosenDiac = !odiac.isEmpty() ? odiac : ddiac;
+                String chosenDiac = writerMarks(odiac, ddiac);
                 chosenDiac = sanitizeCharVowels(base, chosenDiac);
                 sb.append(base).append(chosenDiac);
                 oi++;
@@ -989,7 +769,8 @@ public final class ArabicTextNormalizer {
             for (int i = 0; i + 1 < n; i++) {
                 CharWithDiac cur = pairs.get(i);
                 CharWithDiac next = pairs.get(i + 1);
-                if (next.baseChar == '\u0627' && i + 1 < n - 1) {
+                // Fasih 3.1: an alif the word ends on, punctuation after it or not, is no vowel of آمَنُوا، (it became آمَنُوَا،)
+                if (next.baseChar == '\u0627' && letterAfter(pairs, i + 2)) {
                     // Preceding consonant MUST have Fatha (َ)
                     if (cur.diacritics.isEmpty() || cur.diacritics.equals("\u0652")) {
                         cur.diacritics = "\u064E";
@@ -1004,6 +785,16 @@ public final class ArabicTextNormalizer {
             outAll.append(wb);
         }
         return Normalizer.normalize(outAll.toString(), Normalizer.Form.NFC);
+    }
+
+    private static boolean letterAfter(java.util.List<CharWithDiac> pairs, int from) {
+        for (int i = from; i < pairs.size(); i++) {
+            char c = pairs.get(i).baseChar;
+            if (c >= '\u0621' && c <= '\u064A') {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Marks recognised by the -naa fix (matches the Python MARKS set exactly).
@@ -1022,6 +813,9 @@ public final class ArabicTextNormalizer {
      * preserving a shadda on the nun (as in إِنَّا) rather than dropping it.
      */
     private static String fixNaaWord(String o, String d) {
+        if (o.indexOf('\u064B') >= 0) {
+            return d;                          // «مِلْيُونًا»: tanween written there, not the pronoun «نا»
+        }
         final char NUN = '\u0646';
         final char ALIF = '\u0627';
         final char FATHA = '\u064E';
@@ -1078,19 +872,6 @@ public final class ArabicTextNormalizer {
             sb.append(fixNaaWord(oWords[i], dWords[i]));
         }
         return sb.toString();
-    }
-
-    /**
-     * Sukoonizes the last letter before a pause or sentence boundary.
-     * Special Rule: Tanween Fatha ('\u064B') is strictly EXEMPTED from removal,
-     * as it is the ONLY diacritic that is voiced and preserved at the end of a sentence.
-     * Rule 1: If the final word ends with Ta Marbuta (ة) with non-tanween-fatha,
-     * delete the Ta Marbuta and its diacritic, keeping the vowel on the preceding letter intact.
-     * Rule 2: For any other final Arabic letter with short vowels / other tanweens,
-     * strip the trailing diacritic so it is pronounced with Sukoon / paused (preserving Shadda if present).
-     */
-    public static String sukoonizeEndOfSentence(String text) {
-        return FasihPrepHelper.pausalEnding(text);
     }
 
     public static final class LatinTransliterator {
@@ -1540,12 +1321,6 @@ public final class ArabicTextNormalizer {
             matcher.appendTail(sb);
             return sb.toString();
         }
-
-        public static boolean isTransliterated(String word) {
-            if (word == null) return false;
-            String lower = word.toLowerCase(Locale.ROOT);
-            return KNOWN_NAMES.containsKey(lower) || KNOWN_NAMES.containsValue(word);
-        }
     }
 
     /**
@@ -1554,7 +1329,7 @@ public final class ArabicTextNormalizer {
      * platforms. Ported from lib_pure/num2words/lang_AR.py (Num2Word_AR).
      */
     public static final class Num2WordsAr {
-    
+
         private static final String[] ARABIC_ONES = {
             "", "وَاحِدٌ", "إِثْنَانِ", "ثَلَاثَةٌ", "أَرْبَعَةٌ", "خَمْسَةٌ", "سِتَّةٌ", "سَبْعَةٌ", "ثَمَانِيَةٌ", "تِسْعَةٌ",
             "عَشَرَةٌ", "أَحَدَ عَشَرَ", "إِثْنَا عَشَرَ", "ثَلَاثَةَ عَشَرَ", "أَرْبَعَةَ عَشَرَ", "خَمْسَةَ عَشَرَ",
@@ -1607,22 +1382,21 @@ public final class ArabicTextNormalizer {
             "نُونِيلْيُونَاتٌ", "دِيسِيلْيُونَاتٌ", "أَنْدِسِيلْيُونَاتٌ", "دُودِيسِيلْيُونَاتٌ",
             "تْرِيدِيسِيلْيُونَاتٌ", "كُوَادْرِيسِيلْيُونَاتٌ", "كُوِينْتِينِيلْيُونَاتٌ"
         };
-    
-        private BigInteger integerValue;
+
         private boolean isCurrencyNameFeminine = false;
-    
+
         private String digitFeminineStatus(int digit, int groupLevel) {
             if (groupLevel == 0 && isCurrencyNameFeminine) {
                 return ARABIC_FEMININE_ONES[digit];
             }
             return ARABIC_ONES[digit];
         }
-    
+
         private String processArabicGroup(long groupNumber, int groupLevel, BigInteger remainingNumber) {
             long tens = groupNumber % 100;
             long hundreds = groupNumber / 100;
             String retVal = "";
-    
+
             if (hundreds > 0) {
                 if (tens == 0 && hundreds == 2 && groupLevel > 0) {
                     retVal = ARABIC_APPENDED_TWOS[0];
@@ -1633,7 +1407,7 @@ public final class ArabicTextNormalizer {
                     }
                 }
             }
-    
+
             if (tens > 0) {
                 if (tens < 20) {
                     if (tens == 2 && hundreds == 0 && groupLevel > 0) {
@@ -1659,7 +1433,7 @@ public final class ArabicTextNormalizer {
             }
             return retVal;
         }
-    
+
         private String convertToArabic(BigInteger number) {
             if (number.equals(BigInteger.ZERO)) return "صِفْرٌ";
             BigInteger tempNumber = number;
@@ -1695,22 +1469,20 @@ public final class ArabicTextNormalizer {
             }
             return retVal;
         }
-    
+
         public String toCardinal(BigInteger number) {
             isCurrencyNameFeminine = false;
             String minus = "";
             if (number.compareTo(BigInteger.ZERO) < 0) { minus = "سَالِبُ "; number = number.negate(); }
-            integerValue = number;
             return (minus + convertToArabic(number).trim()).trim();
         }
-    
+
         public String toOrdinal(BigInteger number) {
             if (number.compareTo(BigInteger.valueOf(19)) <= 0 && number.compareTo(BigInteger.ZERO) >= 0) return ARABIC_ORDINAL[number.intValue()];
             isCurrencyNameFeminine = (number.compareTo(BigInteger.valueOf(100)) < 0);
-            integerValue = number;
             return convertToArabic(number).trim();
         }
-    
+
         // Convenience static wrappers matching the Python _cardinal/_ordinal usage.
         public static String cardinal(BigInteger n) { return new Num2WordsAr().toCardinal(n); }
         public static String cardinal(long n) { return cardinal(BigInteger.valueOf(n)); }
@@ -1719,7 +1491,7 @@ public final class ArabicTextNormalizer {
     }
 
     public static final class ArNorm {
-    
+
         public static String toAsciiDigits(String s) {
             if (s == null) return null;
             StringBuilder b = new StringBuilder();
@@ -1731,28 +1503,14 @@ public final class ArabicTextNormalizer {
             }
             return b.toString();
         }
-        public static String foldDigits(String s) { return s == null ? s : toAsciiDigits(s); }
-    
+
         static String cardinal(String n) { return Num2WordsAr.cardinal(new java.math.BigInteger(n)); }
         static String cardinal(long n) { return Num2WordsAr.cardinal(n); }
-    
-        private static final Map<Character, String> DIGIT_NAMES = new HashMap<>();
-        static {
-            DIGIT_NAMES.put('0', "صِفْرٌ"); DIGIT_NAMES.put('1', "وَاحِدٌ"); DIGIT_NAMES.put('2', "إِثْنَانِ");
-            DIGIT_NAMES.put('3', "ثَلَاثَةٌ"); DIGIT_NAMES.put('4', "أَرْبَعَةٌ"); DIGIT_NAMES.put('5', "خَمْسَةٌ");
-            DIGIT_NAMES.put('6', "سِتَّةٌ"); DIGIT_NAMES.put('7', "سَبْعَةٌ"); DIGIT_NAMES.put('8', "ثَمَانِيَةٌ");
-            DIGIT_NAMES.put('9', "تِسْعَةٌ");
-        }
+
         static String spellDigits(String digits) {
-            StringBuilder b = new StringBuilder();
-            for (int i = 0; i < digits.length(); i++) {
-                if (i > 0) b.append(" ");
-                char c = digits.charAt(i);
-                b.append(DIGIT_NAMES.getOrDefault(c, String.valueOf(c)));
-            }
-            return b.toString();
+            return AddonNumbers.spellDigits(digits);
         }
-    
+
         private static final Map<String, String> FEM_ORD = new HashMap<>();
         static {
             FEM_ORD.put("أَوَّلُ", "الأُولَى"); FEM_ORD.put("ثَانِي", "الثَّانِيَةُ"); FEM_ORD.put("ثَالِثٌ", "الثَّالِثَةُ");
@@ -1760,14 +1518,13 @@ public final class ArabicTextNormalizer {
             FEM_ORD.put("سَابِعٌ", "السَّابِعَةُ"); FEM_ORD.put("ثَامِنٌ", "الثَّامِنَةُ"); FEM_ORD.put("تَاسِعٌ", "التَّاسِعَةُ");
             FEM_ORD.put("عَاشِرٌ", "العَاشِرَةُ");
         }
-        static String ordinal(int n) { return ordinal(n, false); }
         static String ordinal(int n, boolean feminine) {
             String w = Num2WordsAr.ordinal(n);
             if (w == null || w.isEmpty()) return String.valueOf(n);
             if (feminine && !w.endsWith("ة") && !w.endsWith("َةُ") && !w.endsWith("َةَ")) return FEM_ORD.getOrDefault(w, w);
             return w;
         }
-    
+
         private static final String[] ORD_UNITS_M = {
             "", "الأَوَّلُ", "الثَّانِي", "الثَّالِثُ", "الرَّابِعُ", "الخَامِسُ",
             "السَّادِسُ", "السَّابِعُ", "الثَّامِنُ", "التَّاسِعُ", "العَاشِرُ"
@@ -1796,171 +1553,38 @@ public final class ArabicTextNormalizer {
             }
             return ordinal(n, feminine);
         }
-        static String ordinalDefinite(int n) { return ordinalDefinite(n, true); }
-    
-        private static final String[] MONTHS = {"", "يَنَايِرَ", "فِبْرَايِرَ", "مَارِسَ", "أَبْرِيلَ", "مَايُو", "يُونْيُو",
-            "يُولْيُو", "أُغُسْطُسَ", "سِبْتَمْبِرَ", "أُكْتُوبِرَ", "نُوفَمْبِرَ", "دِيسَمْبِرَ"};
-    
-        private static final LinkedHashMap<String, String> CURRENCY = new LinkedHashMap<>();
-        static {
-            Map<String, String> c = new HashMap<>();
-            c.put("$", "دُولَاراً"); c.put("USD", "دُولَاراً"); c.put("£", "جُنَيْهاً"); c.put("GBP", "جُنَيْهاً");
-            c.put("€", "يُورُو"); c.put("EUR", "يُورُو"); c.put("¥", "يِين");
-            c.put("ر.س", "رِيَالاً"); c.put("ريال", "رِيَالاً"); c.put("SAR", "رِيَالاً");
-            c.put("د.إ", "دِرْهَماً"); c.put("درهم", "دِرْهَماً"); c.put("AED", "دِرْهَماً");
-            c.put("ج.م", "جُنَيْهاً مِصْرِيّاً"); c.put("د.ك", "دِينَاراً كُوَيْتِيّاً"); c.put("د.ع", "دِينَاراً عِرَاقِيّاً");
-            c.put("ل.ل", "لِيرَةً لُبْنَانِيَّةً"); c.put("ل.س", "لِيرَةً سُورِيَّةً"); c.put("د.أ", "دِينَاراً أُرْدُنِيّاً");
-            c.put("ر.ق", "رِيَالاً قَطَرِيّاً"); c.put("د.ب", "دِينَاراً بَحْرَيْنِيّاً"); c.put("ر.ع", "رِيَالاً عُمَانِيّاً");
-            List<String> keys = new ArrayList<>(c.keySet());
-            keys.sort((a, b) -> Integer.compare(b.length(), a.length()));
-            for (String k : keys) CURRENCY.put(k, c.get(k));
-        }
 
-        private static final List<String[]> ABBREV = new ArrayList<>();
-        static {
-        }
-
-        private static final String AR_LETTER = "[\\u0621-\\u064A\\u0670\\u0671]";
-
-        private static final class CompiledAbbrev {
-            final Pattern pattern;
-            final String replacement;
-            CompiledAbbrev(Pattern pattern, String replacement) {
-                this.pattern = pattern;
-                this.replacement = Matcher.quoteReplacement(replacement);
+        /**
+         * The digits after the decimal point. One or two of them are read as a number («خمسة عشر فاصلة خمسة
+         * وسبعون»), as most people read a price or a length; a longer fraction, or one with a leading zero ("3.05"),
+         * stays digit by digit.
+         */
+        static String fractionWords(String frac) {
+            if (frac != null && frac.length() >= 1 && frac.length() <= 2 && frac.charAt(0) != '0'
+                    && Character.isDigit(frac.charAt(0)) && Character.isDigit(frac.charAt(frac.length() - 1))) {
+                return cardinal(frac);
             }
-        }
-        private static final List<CompiledAbbrev> COMPILED_ABBREV = new ArrayList<>();
-        static {
-            for (String[] kv : ABBREV) {
-                String esc = Pattern.quote(kv[0]);
-                String pattern = "(?<!" + AR_LETTER + ")" + esc + "(?!" + AR_LETTER + ")";
-                COMPILED_ABBREV.add(new CompiledAbbrev(Pattern.compile(pattern), kv[1]));
-            }
+            return spellDigits(frac);
         }
 
-        private static final class CompiledCurrency {
-            final String sym;
-            final String unit;
-            final Pattern patternPost;
-            final Pattern patternPre;
-            CompiledCurrency(String sym, String unit) {
-                this.sym = sym;
-                this.unit = unit;
-                this.patternPost = ArabicNumberHelper.compileCurrencyPost(sym);
-                if (sym.equals("$") || sym.equals("£") || sym.equals("€") || sym.equals("¥")) {
-                    this.patternPre = ArabicNumberHelper.compileCurrencyPre(sym);
-                } else {
-                    this.patternPre = null;
-                }
-            }
-        }
-        private static final List<CompiledCurrency> COMPILED_CURRENCIES = new ArrayList<>();
-        static {
-            for (Map.Entry<String, String> e : CURRENCY.entrySet()) {
-                COMPILED_CURRENCIES.add(new CompiledCurrency(e.getKey(), e.getValue()));
-            }
-        }
-
-        private static final Pattern PAT_DATES = Pattern.compile("\\b(\\d{1,2})[/\\-](\\d{1,2})[/\\-](\\d{2,4})\\b");
-        private static final Pattern PAT_TIME_COLON_ARNORM = Pattern.compile("(?:السَّاعَةُ\\s+|السَّاعَةَ\\s+|الساعة\\s+)?(?<!\\d)(\\d{1,2}):(\\d{2})(?::(\\d{2}))?\\s*(صباحاً|صباحا|مساءً|مساء|a\\.m\\.|p\\.m\\.|am|pm|ص\\.|م\\.|ص(?!\\w|[\\u0621-\\u064A\\u0670\\u0671])|م(?!\\w|[\\u0621-\\u064A\\u0670\\u0671]))?(?!\\d)", Pattern.CASE_INSENSITIVE);
-        private static final Pattern PAT_TIME_SINGLE_ARNORM = Pattern.compile("(?:السَّاعَةُ|السَّاعَةَ|الساعة)\\s+(\\d{1,2})\\s*(صباحاً|صباحا|مساءً|مساء|a\\.m\\.|p\\.m\\.|am|pm|ص\\.|م\\.|ص(?!\\w|[\\u0621-\\u064A\\u0670\\u0671])|م(?!\\w|[\\u0621-\\u064A\\u0670\\u0671]))?(?!\\d)", Pattern.CASE_INSENSITIVE);
-        private static final Pattern PAT_TIME_STANDALONE_ARNORM = Pattern.compile("(?<![\\d:])\\b(1[0-2]|0?[1-9])\\s*(صباحاً|صباحا|مساءً|مساء|a\\.m\\.|p\\.m\\.|am|pm|ص\\.|م\\.|ص(?!\\w|[\\u0621-\\u064A\\u0670\\u0671])|م(?!\\w|[\\u0621-\\u064A\\u0670\\u0671]))(?![\\d:])", Pattern.CASE_INSENSITIVE);
-        private static final Pattern PAT_PERCENT = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*%");
-        private static final Pattern PAT_PERMILLE = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*‰");
-        private static final Pattern PAT_MATH_PLUS = Pattern.compile("(?<=\\d)\\s*\\+\\s*(?=\\d)");
-        private static final Pattern PAT_MATH_MINUS = Pattern.compile("(?<=\\d)\\s*[-\u2212]\\s*(?=\\d)");
-        private static final Pattern PAT_MATH_MUL = Pattern.compile("(?<=\\d)\\s*[\u00D7x]\\s*(?=\\d)");
-        private static final Pattern PAT_MATH_DIV = Pattern.compile("(?<=\\d)\\s*[\u00F7/]\\s*(?=\\d)");
-        private static final Pattern PAT_MATH_EQ = Pattern.compile("(?<=\\d)\\s*=\\s*");
-        private static final Pattern PAT_PHONE = Pattern.compile("\\+?\\d[\\d\\s\\-]{6,}\\d");
-        private static final Pattern PAT_ORDINALS = Pattern.compile("الـ\\s*(\\d{1,3})");
-        private static final Pattern PAT_ROMAN = Pattern.compile("\\b(?=[IVX]+\\b)[IVX]{1,5}\\b");
-        private static final Pattern PAT_VERSION_CLEAN = Pattern.compile("(?i)(إصدار|النسخة|نسخة|تطبيق|الإصدار)\\s+[vV](\\d+)");
-        private static final Pattern PAT_VERSION_V = Pattern.compile("(?i)\\b[vV](\\d+(?:\\.\\d+)*)\\b");
-        private static final Pattern PAT_VERSION_MULTIDOT = Pattern.compile("\\b(\\d+(?:\\.\\d+)+)\\b");
-        private static final Pattern PAT_DECIMAL = Pattern.compile("(\\d+)[.,،\u066B](\\d+)");
-        private static final Pattern PAT_INTEGER = Pattern.compile("\\d+");
-        private static final Pattern PAT_MULTI_SPACE = Pattern.compile("\\s{2,}");
-    
-        private static final LinkedHashMap<String, String> SYMBOLS = new LinkedHashMap<>();
-        static {
-            SYMBOLS.put("&", "وَ"); SYMBOLS.put("@", "آت"); SYMBOLS.put("#", "رَقْم");
-            SYMBOLS.put("%", "بِالْمِئَة"); SYMBOLS.put("٪", "بِالْمِئَة"); SYMBOLS.put("‰", "بِالْأَلْف");
-            SYMBOLS.put("+", "زَائِد"); SYMBOLS.put("=", "يُسَاوِي"); SYMBOLS.put("≠", "لَا يُسَاوِي");
-            SYMBOLS.put("<", "أَصْغَرُ مِنْ"); SYMBOLS.put(">", "أَكْبَرُ مِنْ");
-            SYMBOLS.put("≤", "أَصْغَرُ أَوْ يُسَاوِي"); SYMBOLS.put("≥", "أَكْبَرُ أَوْ يُسَاوِي");
-            SYMBOLS.put("±", "زَائِدٌ أَوْ نَاقِص"); SYMBOLS.put("×", "ضَرْب"); SYMBOLS.put("÷", "قِسْمَة");
-            SYMBOLS.put("√", "جَذْر"); SYMBOLS.put("∞", "مَا لَا نِهَايَة"); SYMBOLS.put("π", "بَاي");
-            SYMBOLS.put("°", "دَرَجَة"); SYMBOLS.put("µ", "مِيكْرُو"); SYMBOLS.put("©", "حُقُوقُ النَّشْر");
-            SYMBOLS.put("®", "عَلَامَةٌ مُسَجَّلَة"); SYMBOLS.put("™", "عَلَامَةٌ تِجَارِيَّة");
-            SYMBOLS.put("§", "فِقْرَة"); SYMBOLS.put("¶", "عَلَامَةُ فِقْرَة");
-            SYMBOLS.put("†", "عَلَامَةُ إِحَالَة"); SYMBOLS.put("•", "نُقْطَةُ تَعْدَاد");
-            SYMBOLS.put("·", "نُقْطَةٌ وَسَطِيَّة");
-            SYMBOLS.put("★", "نَجْمَة"); SYMBOLS.put("☆", "نَجْمَة"); SYMBOLS.put("٭", "نَجْمَة");
-            SYMBOLS.put("→", "يُؤَدِّي إِلَى");
-            SYMBOLS.put("←", "مِنْ"); SYMBOLS.put("↔", "ذَهَابًا وَإِيَابًا"); SYMBOLS.put("⇒", "إِذَنْ");
-            SYMBOLS.put("~", "تَقْرِيبًا"); SYMBOLS.put("|", "خَطٌّ عَمُودِيّ");
-            SYMBOLS.put("﴿", "قَوْسٌ قُرْآنِيٌّ مَفْتُوح"); SYMBOLS.put("﴾", "قَوْسٌ قُرْآنِيٌّ مُغْلَق");
-            SYMBOLS.put("۞", "رُبْعُ حِزْب"); SYMBOLS.put("۩", "عَلَامَةُ سَجْدَة");
-        }
-
-        private static final String[][] ROMAN = {
-            {"XXI","21"},{"XIX","19"},{"XVIII","18"},{"XVII","17"},
-            {"XVI","16"},{"XIV","14"},{"XIII","13"},{"XII","12"},
-            {"XI","11"},{"VIII","8"},{"VII","7"},{"VI","6"},
-            {"XX","20"},{"XV","15"},{"IX","9"},{"IV","4"},
-            {"X","10"},{"V","5"},{"III","3"},{"II","2"},{"I","1"}
-        };
-    
-        private static String amountWords(String num, String unit) {
-            return ArabicNumberHelper.amountWords(num, unit);
-        }
-    
-        private static String cardinalDec(String num) {
-            String[] parts = num.split("[.,،\u066B]", 2);
-            if (parts.length == 2) {
-                return cardinalDec(parts[0], parts[1]);
-            }
-            return cardinal(num);
-        }
-
-        private static String cardinalDec(String whole, String frac) {
-            // Leading zeros of the whole part are read out ("007.5"), see LeadingZeroHelper.
-            if (frac.equals("0") || frac.equals("00")) {
-                return LeadingZeroHelper.formatCardinalPreservingLeadingZeros(whole) + " فَاصِلَة صِفْرٌ";
-            }
-            return LeadingZeroHelper.formatCardinalPreservingLeadingZeros(whole) + " فَاصِلَة " + spellDigits(frac);
-        }
-    
-        private static String xDates(String t) {
-            return NumberRoutingHelper.expandDatesArNorm(t);
-        }
-    
-        private static final String[] DIAC_ORDINAL_HOURS = {
-            "", "الوَاحِدَةُ", "الثَّانِيَةُ", "الثَّالِثَةُ", "الرَّابِعَةُ", "الخَامِسَةُ",
-            "السَّادِسَةُ", "السَّابِعَةُ", "الثَّامِنَةُ", "التَّاسِعَةُ", "العَاشِرَةُ",
-            "الحَادِيَةَ عَشْرَةَ", "الثَّانِيَةَ عَشْرَةَ"
-        };
-    
         private static final String[] DIAC_MIN_ONES_3_10 = {
             "", "", "", "ثَلَاثُ", "أَرْبَعُ", "خَمْسُ", "سِتُّ", "سَبْعُ", "ثَمَانِي", "تِسْعُ", "عَشْرُ"
         };
-    
+
         private static final String[] DIAC_MIN_TEENS = {
             "", "", "", "", "", "", "", "", "", "", "",
             "إِحْدَى عَشْرَةَ", "اثْنَتَا عَشْرَةَ", "ثَلَاثَ عَشْرَةَ", "أَرْبَعَ عَشْرَةَ",
             "خَمْسَ عَشْرَةَ", "سِتَّ عَشْرَةَ", "سَبْعَ عَشْرَةَ", "ثَمَانِيَ عَشْرَةَ", "تِسْعَ عَشْرَةَ"
         };
-    
+
         private static final String[] DIAC_MIN_TENS = {
             "", "", "عِشْرُونَ", "ثَلَاثُونَ", "أَرْبَعُونَ", "خَمْسُونَ"
         };
-    
+
         private static final String[] DIAC_MIN_COMPOUND_ONES = {
             "", "", "", "ثَلَاثٌ", "أَرْبَعٌ", "خَمْسٌ", "سِتٌّ", "سَبْعٌ", "ثَمَانٍ", "تِسْعٌ"
         };
-    
+
         public static String getDiacMinute(int mi) {
             if (mi <= 0 || mi > 59) return "";
             if (mi == 1) return "وَدَقِيقَةٌ وَاحِدَةٌ";
@@ -1971,7 +1595,7 @@ public final class ArabicTextNormalizer {
             if (mi >= 11 && mi <= 19) {
                 return "وَ" + DIAC_MIN_TEENS[mi] + " دَقِيقَةً";
             }
-            
+
             int ones = mi % 10;
             int tens = mi / 10;
             if (tens >= 2 && tens <= 5) {
@@ -1986,149 +1610,6 @@ public final class ArabicTextNormalizer {
                 }
             }
             return "";
-        }
-    
-        private static String xTimes(String t) {
-            return NumberRoutingHelper.expandTimesArNorm(t);
-        }
-
-        private static String xCurrency(String t) {
-            return ArabicCurrencyHelper.xCurrency(t);
-        }
-
-        private static String xPercent(String t) {
-            return ArabicNumberHelper.xPercent(t);
-        }
-
-        private static String xMath(String t) {
-            t = PAT_MATH_PLUS.matcher(t).replaceAll(" زَائِدٌ ");
-            t = PAT_MATH_MINUS.matcher(t).replaceAll(" نَاقِصٌ ");
-            t = PAT_MATH_MUL.matcher(t).replaceAll(" ضَرْبٌ ");
-            t = PAT_MATH_DIV.matcher(t).replaceAll(" قِسْمَةٌ ");
-            t = PAT_MATH_EQ.matcher(t).replaceAll(" يُسَاوِي ");
-            return t;
-        }
-    
-        private static String xOrdinals(String t) {
-            Matcher m = PAT_ORDINALS.matcher(t);
-            StringBuffer sb = new StringBuffer();
-            while (m.find()) m.appendReplacement(sb, Matcher.quoteReplacement(ordinalDefinite(Integer.parseInt(m.group(1)), false)));
-            m.appendTail(sb);
-            return sb.toString();
-        }
-    
-        private static String xRoman(String t) {
-            Matcher m = PAT_ROMAN.matcher(t);
-            StringBuffer sb = new StringBuffer();
-            while (m.find()) {
-                String tok = m.group(0);
-                String rep = tok;
-                for (String[] rv : ROMAN) { if (tok.equals(rv[0])) { rep = ordinalDefinite(Integer.parseInt(rv[1]), false); break; } }
-                m.appendReplacement(sb, Matcher.quoteReplacement(rep));
-            }
-            m.appendTail(sb);
-            return sb.toString();
-        }
-    
-        private static String xNumbers(String t) {
-            // 1. Group thousands separators first ("1,250,000" -> one number)
-            t = ArabicNumberHelper.replaceThousandsInNumbers(t);
-
-            // 2. Expand dotted numbers: a decimal (1.4) says "فاصلة"; a version or section number
-            //    (1.0.0, 192.168.1.1, "الإصدار 2.5", "البند 4.1") says "نقطة".
-            Matcher mv = PAT_VERSION_MULTIDOT.matcher(t);
-            StringBuffer sv = new StringBuffer();
-            while (mv.find()) {
-                String[] parts = mv.group(1).split("\\.");
-                String separator = parts.length == 2 && !ArabicCountHelper.isVersionContext(t, mv.start(), true)
-                        ? " فَاصِلَة " : " نُقْطَةٌ ";
-                StringBuilder sbv = new StringBuilder();
-                for (int i = 0; i < parts.length; i++) {
-                    if (i > 0) sbv.append(separator);
-                    sbv.append(LeadingZeroHelper.formatCardinalPreservingLeadingZeros(parts[i]));
-                }
-                mv.appendReplacement(sv, Matcher.quoteReplacement(sbv.toString()));
-            }
-            mv.appendTail(sv);
-            t = sv.toString();
-
-            // 3. Expand single-dot/comma decimal numbers (e.g. 4.7, 4.0, 14.0, 3.5, 4٫7, 4,7, ٤.٧)
-            Matcher md = PAT_DECIMAL.matcher(t);
-            StringBuffer s1 = new StringBuffer();
-            while (md.find()) md.appendReplacement(s1, Matcher.quoteReplacement(cardinalDec(md.group(1), md.group(2))));
-            md.appendTail(s1);
-            t = s1.toString();
-
-            // 4. Expand integer numbers; before a counted noun the number agrees with it
-            //    ("11 طالبة" → "إحدى عشرة طالبة", "2 ساعة" → "ساعتان").
-            Matcher mi = PAT_INTEGER.matcher(t);
-            StringBuilder s2 = new StringBuilder(t.length() + 32);
-            int last = 0;
-            while (mi.find()) {
-                if (mi.start() < last) continue;
-                s2.append(t, last, mi.start());
-                ArabicCountHelper.Counted counted = ArabicCountHelper.counted(t, mi.start(), mi.end());
-                if (counted != null) {
-                    s2.append(counted.words);
-                    last = counted.end;
-                } else {
-                    s2.append(VoiceCustomizationHelper.formatNumber(mi.group(0)));
-                    last = mi.end();
-                }
-            }
-            s2.append(t, last, t.length());
-            return s2.toString();
-        }
-
-        private static String xSymbols(String t) {
-            for (Map.Entry<String, String> e : SYMBOLS.entrySet()) {
-                if (t.contains(e.getKey())) t = t.replace(e.getKey(), " " + e.getValue() + " ");
-            }
-            return t;
-        }
-    
-        private static String xAbbrev(String t) {
-            for (CompiledAbbrev ca : COMPILED_ABBREV) {
-                t = ca.pattern.matcher(t).replaceAll(ca.replacement);
-            }
-            return t;
-        }
-    
-        public static String normalize(String text) {
-            if (text == null || text.trim().isEmpty()) return text;
-            try {
-                text = ArabicSymbolHelper.preprocessContinuous(text);
-                String t = toAsciiDigits(text);
-                t = xAbbrev(t);
-
-                boolean hasDigits = false;
-                for (int i = 0; i < t.length(); i++) {
-                    char c = t.charAt(i);
-                    if (c >= '0' && c <= '9') {
-                        hasDigits = true;
-                        break;
-                    }
-                }
-
-                if (hasDigits) {
-                    t = ArabicCountHelper.expandUnits(t);
-                    t = ArabicCountHelper.expandDurations(t);
-                    t = xDates(t);
-                    t = xTimes(t);
-                    t = xCurrency(t);
-                    t = xPercent(t);
-                    t = xMath(t);
-                    t = xOrdinals(t);
-                    t = xNumbers(t);
-                } else {
-                    t = ArabicCurrencyHelper.xStandaloneDotted(t);
-                }
-
-                t = PAT_MULTI_SPACE.matcher(t).replaceAll(" ").trim();
-                return t.isEmpty() ? text : t;
-            } catch (Exception e) {
-                return text;
-            }
         }
     }
 }

@@ -40,7 +40,7 @@ public final class DefaultDictHelper {
     }
 
     private static void write(Context context, String key, Set<String> values) {
-        prefs(context).edit().putStringSet(key, new HashSet<>(values)).commit();
+        prefs(context).edit().putStringSet(key, new HashSet<>(values)).apply();
     }
 
     public static Set<String> disabled(Context context) {

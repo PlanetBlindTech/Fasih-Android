@@ -4,8 +4,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 
-import androidx.localbroadcastmanager.content.LocalBroadcastManager;
-
 import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
@@ -22,11 +20,6 @@ public final class ConsonantRepairHelper {
     /** Extra of the config-change broadcast: the engine must reload its voice files. */
     public static final String EXTRA_RELOAD_ENGINE = "reload_engine";
 
-    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "RHVoice-RepairWorker");
-        thread.setDaemon(true);
-        return thread;
-    });
     private static final ExecutorService RELOAD_WORKER = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "RHVoice-RepairReload");
         thread.setDaemon(true);
@@ -55,10 +48,6 @@ public final class ConsonantRepairHelper {
 
     public static void updateCard(Activity activity) {
         FasihQualityHelper.updateGeneralSettingsCard(activity);
-    }
-
-    public static boolean isCompatibleVoice(String voice) {
-        return isCompatibleVoice(null, voice);
     }
 
     /**
@@ -120,23 +109,6 @@ public final class ConsonantRepairHelper {
         if (reload != null) {
             RELOAD_WORKER.execute(reload);
         }
-    }
-
-    /** Rewrites the voice files for the current settings, then asks the service to reload the engine. */
-    public static void applyAndNotify(Context context) {
-        if (context == null) {
-            return;
-        }
-        final Context appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        WORKER.execute(() -> {
-            syncIfNeeded(appContext);
-            Intent intent = new Intent(RHVoiceService.ACTION_CONFIG_CHANGE);
-            intent.putExtra(EXTRA_RELOAD_ENGINE, true);
-            try {
-                LocalBroadcastManager.getInstance(appContext).sendBroadcast(intent);
-            } catch (Throwable ignored) {
-            }
-        });
     }
 
     /**

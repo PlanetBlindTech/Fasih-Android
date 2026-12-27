@@ -10,7 +10,6 @@ import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,7 +17,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -262,7 +260,10 @@ final class BackupHelper {
     /** Only the chosen voices of the backup's settings (after its voices were imported). */
     static void restoreVoiceChoices(Context context, JSONObject settings) {
         SharedPreferences.Editor editor = prefs(context).edit();
-        for (String key : new String[]{"selected_voice", "selected_secondary_voice", "voice_for_numbers", "voice_for_emojis"}) {
+        java.util.List<String> keys = new java.util.ArrayList<>(java.util.Arrays.asList("selected_voice", "selected_secondary_voice",
+                "voice_for_numbers", "voice_for_emojis"));
+        keys.addAll(java.util.Arrays.asList(ScriptVoices.KEYS));
+        for (String key : keys) {
             JSONObject item = settings.optJSONObject(key);
             if (item != null && "s".equals(item.optString("t")) && item.opt("v") instanceof String) {
                 editor.putString(key, item.optString("v"));
@@ -275,9 +276,9 @@ final class BackupHelper {
     static void restoreDictionary(Context context, JSONObject dictionary) throws IOException {
         DictionaryManager.UserDict dict = new DictionaryManager.UserDict(context);
         JSONArray user = dictionary.optJSONArray("user");
-        dict.clearAll();
-        if (user != null && user.length() > 0) {
-            dict.importEntries(new ByteArrayInputStream(user.toString().getBytes(StandardCharsets.UTF_8)));
+        // read whole before anything is replaced: a damaged list leaves the person's own dictionary as it was
+        if (!dict.replaceAll(user)) {
+            throw new IOException("the dictionary of the backup could not be read or kept");
         }
         SharedPreferences.Editor editor = prefs(context).edit();
         editor.putStringSet(PREF_DICT_DISABLED, toSet(dictionary.optJSONArray("disabled")));
@@ -327,10 +328,5 @@ final class BackupHelper {
             LocalBroadcastManager.getInstance(context).sendBroadcast(new Intent(RHVoiceService.ACTION_CONFIG_CHANGE));
         } catch (Throwable ignored) {
         }
-    }
-
-    /** Whole voices of a backup are read from a voice list of the installed ones, Arabic first. */
-    static List<VoiceCatalog.InstalledVoice> installedVoices(Context context) {
-        return VoicePackUi.installedVoices(context);
     }
 }

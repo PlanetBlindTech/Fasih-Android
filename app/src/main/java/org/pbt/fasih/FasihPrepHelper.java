@@ -6,7 +6,6 @@ import android.preference.PreferenceManager;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -21,36 +20,20 @@ import java.util.regex.Pattern;
  * end of a sentence), and protection of Latin words while Arabic text is processed.
  */
 public final class FasihPrepHelper {
-    private static final String LAT_ALPHA = "A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F\\u1E00-\\u1EFF";
-    private static final char SHADDA = '\u0651';
     private static final Pattern PAT_COMB_ALIF_INIT = Pattern.compile("(?<![ء-يٱ])((?:[وفبكل][َِ]?)?(?:الْ?)?)ا([ً-ْٰ]*)([ٕٓٔ])");
     private static final Pattern PAT_COMB_HAMZA_STRAY = Pattern.compile("[ٕٓٔ]");
-    private static final Pattern PAT_QURAN_OR_STRAY_MARKS = Pattern.compile("[ؐ-ؚٓ-ٟۖ-ۭ]");
-    private static final Pattern PAT_SUN_LAM_SUKUN = Pattern.compile("(?<![ء-ي])((?:[وفبك][َِ]?)?(?:[اٱ]َ?ل|لِ?ل))ْ([تثدذرزسشصضطظلن])([ً-ْ]*)");
-    private static final Pattern PAT_ORPHAN_MARKS = Pattern.compile("(^|(?<=[^ء-يٱً-ْٰ]))[ً-ْٰ]+");
-    // The word is taken whole (possessive) and only from its first letter: the end test can only
-    // succeed where the word ends, so this finds the same words without retrying inside each word.
-    private static final Pattern PAT_END_WORD = Pattern.compile("(?<![ء-يٱ])([ء-يٱ][ء-يٱً-ْٰ]*+)(?=\\s*[)\\]}\"»']*(?:[.!?؟۔\\n]|[,،؛:!\\-_…]*\\s*$))");
-    private static final Pattern PAT_WAQF_TAN_FATHA = Pattern.compile("(ًا|اً|ًى|ىً|ً)$");
-    private static final Pattern PAT_WAQF_TA_MARBUTA = Pattern.compile("ة[ً-ْٰ]*$");
-    private static final Pattern PAT_WAQF_END_MARKS = Pattern.compile("[ً-ْٰ]+$");
     private static final Pattern PAT_TAN_AFTER_ALIF = Pattern.compile("اً");
     private static final Pattern PAT_ALIF_FATHA = Pattern.compile("([ب-ي])اَ");
-    private static final Pattern PAT_ALIF_HAMZA_KASRA_WRONG = Pattern.compile("إ[ً-ُْ]+");
-    private static final Pattern PAT_ALIF_HAMZA_BARE = Pattern.compile("إ(?![\\u0650])");
-    private static final Pattern PAT_INIT_ALEF_HAMZA_ABOVE_BARE = Pattern.compile("(?<![ء-يٱ])((?:الْ?)?)أ(?![ً-ْ])");
-    private static final Pattern PAT_FATHA_TAN = Pattern.compile("َ+(?=[اى]?ً)|(?<=ً)َ+");
-    private static final Pattern PAT_DUP_MARK = Pattern.compile("([ً-ْ])\\1+");
     private static final Pattern PAT_LONE_TAN_WORD = Pattern.compile("([ً-ٍ])(ا|ى)?([^ء-ي]*)$");
     private static final Pattern PAT_RESTORE_TAN_TAIL = Pattern.compile("[ً-ِ]?(ا|ى)?([^ء-يً-ْ]*)$");
     private static final Pattern PAT_ALL_AR_MARKS = Pattern.compile("[ً-ْ]");
     /**
-     * Fasih 2.2: a web address is one island with everything in it (? = & # and the rest), not cut at "=" with the
+     * A web address is one island with everything in it (? = & # and the rest), not cut at "=" with the
      * rest read in Arabic; trailing sentence punctuation stays outside.
      */
     private static final String URL_ISLAND = "(?:[A-Za-z][A-Za-z0-9+.\\-]*://|www\\.)[^\\s<>\"'\\u0600-\\u06FF]*"
             + "[^\\s<>\"'.,;:!?)\\]\\u0600-\\u06FF\\u060C\\u061F]";
-    // Fasih 2.22: the number before an island starts only where a number starts (a run such as 1,2,3,... was tried
+    // The number before an island starts only where a number starts (a run such as 1,2,3,... was tried
     // from every position); possessive loops, so a long run of numbers or English words cannot overflow the stack
     private static final Pattern PAT_LATIN_ISLAND = Pattern.compile(URL_ISLAND + "|(?:(?<![0-9])(?<![0-9][.,:])[0-9]++(?:[.,:][0-9]++)*+[ \\t]*)?[A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F\\u1E00-\\u1EFF][A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F\\u1E00-\\u1EFF0-9@._+\\-/'\\u2019&#%]*(?:[ \\t]*[.,:;!?]?[ \\t]+(?=[A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F\\u1E00-\\u1EFF0-9])(?:[0-9]++(?:[.,:][0-9]++)*+|[A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F\\u1E00-\\u1EFF][A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F\\u1E00-\\u1EFF0-9@._+\\-/'\\u2019&#%]*))*+");
     private static final Pattern PAT_SEC_NUMS = Pattern.compile("[0-9\\u0660-\\u0669]+(?:[.,:/][0-9\\u0660-\\u0669]+)*");
@@ -75,9 +58,11 @@ public final class FasihPrepHelper {
     private static final Set<String> SKIP_CP = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             // An ellipsis in running text is a pause; its name is read only on its own.
             "...",
-            // أما / إما: the diacritizer chooses correctly; the PBT entry dropped the hamza (Fasih 2.1)
-            "اما")));
-    public static final Map<String, String> FASIH_EXTRA_WORDS = new HashMap<>();
+            // أما / إما: the diacritizer chooses correctly; the PBT entry dropped the hamza
+            "اما",
+            // Fasih 3.1: the entry made it مِنْ قَبْلْ ("before") everywhere, but on screen it is mostly مِنْ قِبَلِ
+            // ("by"); the diacritizer tells them apart from the next word
+            "من قبل")));
 
     private FasihPrepHelper() {
     }
@@ -125,6 +110,9 @@ public final class FasihPrepHelper {
                 return null;
             }
             String key = cp.trim();
+            if (key.indexOf(' ') >= 0 && tts.trim().indexOf(' ') >= 0) {
+                tts = freeFirstCase(tts);
+            }
             boolean oneWord = key.indexOf(' ') < 0 && tts.trim().indexOf(' ') < 0;
             if (oneWord && PAT_DICT_AR_WORD.matcher(key).matches()) {
                 return null;
@@ -137,9 +125,41 @@ public final class FasihPrepHelper {
         return tts;
     }
 
+    private static final Pattern FIRST_WORD = Pattern.compile("^\\s*\\S+");
+    private static final Pattern END_MARKS = Pattern.compile("[\u064B-\u0652]*$");
+    /** A final ه، كم، هم، تم: the last vowel belongs to the word (رَحِمَهُ الله، عَلَيْكُمُ السَّلَام), not to the sentence. */
+    private static final Pattern OWN_FINAL = Pattern.compile("(?:\u0647|[\u0643\u0647\u062A]\u0645)$");
+
+    /**
+     * Fasih 3.1: a phrase's first word takes its case from the words before the phrase, which the entry cannot know
+     * (لوحة المفاتيح was always لَوْحَةُ, even in «مُخَطَّطَيْ لَوْحَةِ الْمَفَاتِيحِ»): its final damma or kasra is left to
+     * the diacritizer. A final fatha stays: on a first word it is mostly a built-in ending (past verbs, إِنَّ، مِنَ).
+     */
+    static String freeFirstCase(String tts) {
+        Matcher m = FIRST_WORD.matcher(tts);
+        if (!m.find()) {
+            return tts;
+        }
+        String first = m.group();
+        Matcher e = END_MARKS.matcher(first);
+        if (!e.find() || e.group().isEmpty()) {
+            return tts;
+        }
+        String bare = first.replaceAll("[\u064B-\u0652\u0670]", "");
+        boolean letters = false;
+        for (int i = 0; i < bare.length(); i++) {
+            letters |= bare.charAt(i) >= '\u0621' && bare.charAt(i) <= '\u064A';
+        }
+        // Tanween kasr on a phrase's first word is that of a noun without its ya (جَارٍ التَّحْمِيل): its own, not a case.
+        if (!letters || e.group().indexOf('\u064D') >= 0 || OWN_FINAL.matcher(bare).find()) {
+            return tts;
+        }
+        return first.substring(0, e.start()) + e.group().replaceAll("[\u064C\u064D\u064F\u0650]", "") + tts.substring(m.end());
+    }
+
     /** Fasih 2.1's own words: ones the diacritizer misreads at the edge of a phrase or when they stand alone. */
     private static final String[][] FASIH_WORDS = {
-            {"ثم", "ثُمّ"}, {"زر", "زِرّ"}, {"ملف", "مِلَفّ"}, {"ملفات", "مِلَفَّات"}, {"مربع", "مُرَبَّع"},
+            {"ثم", "ثُمَّ"}, {"زر", "زِرّ"}, {"ملف", "مِلَفّ"}, {"ملفات", "مِلَفَّات"}, {"مربع", "مُرَبَّع"},
             {"مربعات", "مُرَبَّعَات"}, {"مجلد", "مُجَلَّد"}, {"مجلدات", "مُجَلَّدَات"}, {"لديك", "لَدَيْكَ"},
             {"سياسة", "سِيَاسَة"}, {"محمي", "مَحْمِيّ"}, {"معطل", "مُعَطَّل"}, {"مفعل", "مُفَعَّل"}, {"محدد", "مُحَدَّد"}};
 
@@ -223,10 +243,6 @@ public final class FasihPrepHelper {
         }
     }
 
-    public static Pattern buildFlexibleRegexFasih(String key) {
-        return buildFlexibleRegexFasih(key, false);
-    }
-
     /**
      * As {@link #buildFlexibleRegexFasih(String)}; with {@code capsExact}, a Latin key written in capitals (AI, HA,
      * APK) is an abbreviation and matches capitals only, so the words ai (French j'ai), ha and la are read as words
@@ -251,7 +267,7 @@ public final class FasihPrepHelper {
             arabic = true;
         } else {
             if (Character.isLetterOrDigit(first) || first == '_') {
-                // 2.2: not inside a word joined by an apostrophe either (the "ai" of j'ai, the "s" of it's)
+                // Not inside a word joined by an apostrophe either (the "ai" of j'ai, the "s" of it's)
                 sb.append("(?<![a-zA-Z0-9_\\u00C0-\\u024F'\\u2019])");
             }
             arabic = false;
@@ -332,6 +348,10 @@ public final class FasihPrepHelper {
             } catch (Throwable ignored) {
             }
         }
+        if (diacritizer != null && diacritizer.isStillLoading() && diacritizer.barqMeanwhile() == null
+                && !ConvertSettings.converting()) {
+            return ArabicSymbolHelper.fixPostDiacritizerNumbers(text);   // a cold start: spoken as written rather than late
+        }
         // A final ى read with a kasra before it is a ya written the Egyptian way ("فى" for "في"); for speech
         // only: the diacritization screen keeps the letters as written.
         return kasraAlifMaqsura(diacritizeChunkCore(diacritizer, text));
@@ -341,17 +361,25 @@ public final class FasihPrepHelper {
      * The diacritization step itself, whatever the reading settings say (the diacritization screen uses it):
      * the model's marks merged with the writer's own, then the add-on's corrections.
      */
+    /**
+     * A shadda typed without a vowel («المحوّل», «عطّل», common in modern writing) is kept out of the model's sight: given
+     * it, the model left the letter without a vowel. {@link ArabicDiacritizer#mergeUserDiacritics} puts it back.
+     */
+    private static final Pattern LONE_SHADDA = Pattern.compile("(?<![\u064B-\u0650\u0652])\u0651(?![\u064B-\u0650\u0652\u0670])");
+
     static String diacritizeChunkCore(ArabicDiacritizer diacritizer, String text) {
         if (text == null) {
             return null;
         }
-        if (text.trim().length() > 2 && diacritizer != null && !SpeechRequests.isStale()) {
+        if (text.trim().length() > 1 && diacritizer != null && !SpeechRequests.isStale()) {
             try {
                 String input = tanweenPre(text);
                 List<String> loneTanween = new ArrayList<>();
-                String diacritized = diacritizer.diacritizeWhole(stripLoneTanween(input, loneTanween));
+                String diacritized = diacritizer.diacritizeWhole(LONE_SHADDA.matcher(stripLoneTanween(input, loneTanween)).replaceAll(""));
                 if (diacritized != null && !diacritized.trim().isEmpty()) {
-                    String merged = ArabicDiacritizer.mergeUserDiacritics(input, restoreTanween(diacritized, loneTanween));
+                    String restored = restoreTanween(diacritized, loneTanween);
+                    String merged = WriterMarks.apply(input, restored,
+                            ArabicDiacritizer.mergeUserDiacritics(input, restored), diacritizer::keepingMarks);
                     String fixed = cleanCombiningHamzas(ArabicTextNormalizer.restoreHamza(input, merged));
                     // The name of God with its shadda and long aa (the add-on's _fix_allah_diacritics).
                     fixed = AllahNameHelper.fix(fixed);
@@ -404,18 +432,6 @@ public final class FasihPrepHelper {
         return false;
     }
 
-    /** Gives إ its kasra and a word-initial أ a fatha when they have none. */
-    public static String ensureHamzaVowels(String text) {
-        if (text == null || text.isEmpty()) {
-            return text;
-        }
-        if (text.indexOf('\u0625') >= 0) {
-            text = PAT_ALIF_HAMZA_KASRA_WRONG.matcher(text).replaceAll("إِ");
-            text = PAT_ALIF_HAMZA_BARE.matcher(text).replaceAll("إِ");
-        }
-        return text.indexOf('\u0623') >= 0 ? PAT_INIT_ALEF_HAMZA_ABOVE_BARE.matcher(text).replaceAll("$1أَ") : text;
-    }
-
     /**
      * When a one-word Arabic key is read as several words, the reading's parts are joined back
      * into one word except before "ال" and Latin words: "عبدالله" → "عبد الله" is kept apart,
@@ -447,42 +463,9 @@ public final class FasihPrepHelper {
         return out.toString();
     }
 
-    /** Kept for callers of the add-on's interface; diacritization is not rejected. */
-    public static boolean isMalformedDiacritization(String text) {
-        return false;
-    }
-
     /** ar_prep.mark_wasl: hamzat al-wasl in connected speech, after the add-on's clean-up of the marks. */
     public static String markWasl(String text) {
         return text == null || text.isEmpty() ? text : AddonText.markWasl(text);
-    }
-
-    /**
-     * Clean-up before speech: Quranic and stray marks, tatweel, the shadda of a sun letter after
-     * "al" (الشَّمس), marks without a letter, and hamza vowels.
-     */
-    public static String normalizePrep(String text) {
-        if (text == null || text.isEmpty()) {
-            return text;
-        }
-        String out = PAT_QURAN_OR_STRAY_MARKS.matcher(cleanCombiningHamzas(text)).replaceAll("");
-        if (out.indexOf('\u0640') >= 0) {
-            out = out.replace("\u0640", "");
-        }
-        Matcher m = PAT_SUN_LAM_SUKUN.matcher(out);
-        if (m.find()) {
-            StringBuffer buffer = new StringBuffer();
-            do {
-                String marks = m.group(3);
-                if (marks.indexOf(SHADDA) < 0) {
-                    marks = SHADDA + marks;
-                }
-                m.appendReplacement(buffer, Matcher.quoteReplacement(m.group(1) + m.group(2) + marks));
-            } while (m.find());
-            m.appendTail(buffer);
-            out = buffer.toString();
-        }
-        return ensureHamzaVowels(PAT_ORPHAN_MARKS.matcher(out).replaceAll(""));
     }
 
     /**
@@ -524,7 +507,7 @@ public final class FasihPrepHelper {
             // characters read one by one: numbers and names as the normalizer reads them, without the diacritizer
             String normalized = ArabicTextNormalizer.normalize(text2, true);
             if (ArabicTextNormalizer.isPreDiacritizedSpelling(normalized)) {
-                return markWasl(AddonText.alifMarks(AddonText.alifFatha(normalized)));
+                return markWasl(AddonText.hiddenA(AddonText.alifMarks(AddonText.alifFatha(normalized))));
             }
             return arabicCore(context instanceof RHVoiceService ? (RHVoiceService) context : null, normalized, false,
                     pauseSukoon, true);
@@ -560,59 +543,96 @@ public final class FasihPrepHelper {
 
     private static final Pattern LONE_MARKED_LETTER = Pattern.compile("\\s*[\u0621-\u064A][\u064B-\u0652\u0670]+\\s*");
 
-    /** Fasih 2.2, proofreading: the mushaf's pause signs are pauses, and a verse number is read apart. */
-    private static final Pattern PROOF_VERSE_END = Pattern.compile("\u06DD\\s*([0-9\u0660-\u0669\u06F0-\u06F9]+)");
-    private static final Pattern PROOF_PAUSE_SIGNS = Pattern.compile("[\u06D6\u06D9\u06DB\u06DC]");
-
     private static String arabicCoreProtected(RHVoiceService service, String text, boolean diacritize, boolean pausal,
                                               boolean atEnd) {
-        // Fasih 2.2, proofreading (off unless chosen): the writer's harakat exactly as written, for checking a vowelled
+        NeuralVoices.TinyReading reading = null;
+        try {
+            reading = NeuralVoices.reading(service, VoiceSelectorHelper.resolveVoice(service, null));
+        } catch (Throwable ignored) {
+        }
+        if (reading == null) {
+            return arabicCoreRead(service, text, diacritize, pausal, atEnd, true);
+        }
+        String given = arabicCoreRead(service, text, diacritize && reading.diacritize(), pausal, atEnd, !reading.keepsLetters());
+        try {
+            return step(given, reading.fit(text, given, pausal && !fullCaseEndings(service)));
+        } catch (Throwable t) {
+            return given;
+        }
+    }
+
+    private static String join(String text, boolean join) {
+        return join ? AddonText.markWasl(text) : text;
+    }
+
+    /** {@code join}: words are written as they join in speech (فِ ٱلبيت). */
+    private static String arabicCoreRead(RHVoiceService service, String text, boolean diacritize, boolean pausal,
+                                         boolean atEnd, boolean join) {
+        // (off unless chosen) the writer's harakat exactly as written, for checking a vowelled
         // text (a lesson, a poem, the Qur'an): no fixed words, no phrase breaks, no light case and no pausal ending
         final boolean proofing = PronunciationRules.on(PronunciationRules.PROOFREADING);
-        if (proofing) {
-            text = PROOF_VERSE_END.matcher(text).replaceAll("\u060C $1\u060C");
-            text = PROOF_PAUSE_SIGNS.matcher(text).replaceAll("\u060C");
-        }
-        String out = step(text, AddonText.uthmani(text));
+        // the request itself went through it already; what is left here comes from an entry of a dictionary
+        String out = AddonText.MUSHAF_MARKS.matcher(text).find() ? step(text, AddonText.uthmani(text)) : text;
         try {
             out = step(out, ArabicTextNormalizer.normalize(
                     AddonText.splitAbd(ArabicTextNormalizer.normalizePresentationForms(out)), false));
         } catch (Throwable ignored) {
         }
+        if (!LONE_MARKED_LETTER.matcher(out).matches()) {
+            out = step(out, AddonText.loosePrefix(AddonText.nameLoneLetters(out), atEnd));
+        }
         try {
             if (ArabicTextNormalizer.isPreDiacritizedSpelling(out)) {
-                return step(out, AddonText.markWasl(AddonText.alifMarks(AddonText.alifFatha(out))));
+                return step(out, join(AddonText.hiddenA(AddonText.alifMarks(AddonText.alifFatha(out))), join));
             }
         } catch (Throwable ignored) {
         }
         out = step(out, AddonText.tanweenPre(out));
         String[] authored = AddonText.authoredTokens(out);
+        // whether a word before a pause loses its vowel here: the person's choice, and that of the mark after this chunk
+        final boolean sukoonAtPause = PronunciationRules.on(PronunciationRules.PAUSE_SUKOON)
+                && !PausePunctuationHelper.isSuppressSukunActive();
         // a fully vowelled text (the Qur'an, poetry, school books) keeps the case endings its author wrote
-        boolean vowelled = AddonText.isVowelled(out);
+        boolean vowelled = AddonText.isWriterVowelled(out);
         if (diacritize && service != null) {
             try {
-                out = step(out, service.diacritizeArabicChunk(out));
+                // Fasih 3.1: a word its writer vowelled in full is read as written; the diacritizer is only for the
+                // others (it made مُبِينٌ into مُبِيَّنٌ)
+                out = step(out, AddonText.keepWritten(out, step(out, service.diacritizeArabicChunk(out)),
+                        !sukoonAtPause && !proofing));
             } catch (Throwable ignored) {
             }
         }
         try {
             out = step(out, AddonText.tanweenPost(out));
+            out = step(out, NumberGrammar.countedNoun(out));
             if (diacritize && !vowelled && !proofing) {
                 out = step(out, AddonText.fixedWords(out, authored));
-                out = step(out, AddonText.phraseBreaks(out, VoiceCatalog.isBilingualVoice(service,
-                        VoiceSelectorHelper.resolveVoice(service, null))));
+                out = step(out, AddonText.labels(out));
+                String voice = VoiceSelectorHelper.resolveVoice(service, null);
+                out = step(out, AddonText.phraseBreaks(out, VoiceCatalog.isBilingualVoice(service, voice) && !NeuralVoices.isTiny(voice)));
             }
             boolean fullCase = fullCaseEndings(service);
-            if (!fullCase && !vowelled && !proofing) {
-                out = step(out, AddonText.lightCase(out));
+            boolean sukoonAll = PronunciationRules.ENDINGS_SUKOON.equals(PronunciationRules.choice(PronunciationRules.ENDINGS));
+            if ((!fullCase || sukoonAll) && !vowelled && !proofing) {
+                if (!fullCase) {
+                    out = step(out, AddonText.lightCase(out, sukoonAtPause));
+                }
+                if (sukoonAll) {
+                    String voice = VoiceSelectorHelper.resolveVoice(service, null);
+                    out = step(out, AddonText.sukoonAll(out, pausal && !PronunciationRules.keepsVowelAtAMark()
+                            && !LONE_MARKED_LETTER.matcher(out).matches(), NeuralVoices.isPhonon(voice) || NeuralVoices.isTiny(voice)));
+                }
+                out = out.replace("أَحَد عَشَر", "أَحَدَ عَشَر");           // the first word of the number 11
             }
-            // Fasih 2.2: Full case endings is chosen to hear every final vowel, the last word's included; and one
-            // letter with its marks said on its own (بَّ, a grapheme being inspected) keeps the marks the writer gave it
-            if (pausal && !fullCase && !proofing && !LONE_MARKED_LETTER.matcher(out).matches()
+            // Case endings in the middle of a sentence leave the last word to its own rule (sukoon at a pause), as
+            // Fasih 1.0 read; one letter with its marks said on its own (بَّ, a grapheme being inspected) keeps the
+            // marks the writer gave it
+            if (pausal && !proofing && !LONE_MARKED_LETTER.matcher(out).matches()
                     && !PausePunctuationHelper.isSuppressSukunActive()) {
                 out = step(out, AddonText.tanweenPost(AddonText.pausalEnding(out, atEnd)));
             }
-            return step(out, AddonText.markWasl(out));
+            return step(out, join(AddonText.hiddenA(out), join));
         } catch (Throwable t) {
             return out;
         }
@@ -620,7 +640,7 @@ public final class FasihPrepHelper {
 
     /**
      * A character named on its own (cursor movement, spelling): the name in its pausal form (شَدَّة, not شَدَّةٌ).
-     * With Khaled a lone alif is «أَلِفٌ» (Fasih 2.1).
+     * With Khaled a lone alif is «أَلِفٌ»; the engine itself says it well with Khaled Premium.
      */
     public static String singleCharName(Context context, String character, String name) {
         if (character != null && character.trim().equals("\u0627") && isKhaled(context)) {
@@ -632,7 +652,11 @@ public final class FasihPrepHelper {
     private static boolean isKhaled(Context context) {
         try {
             String voice = VoiceSelectorHelper.resolveVoice(context, null);
-            return voice != null && voice.toLowerCase(Locale.ROOT).startsWith("khaled");
+            if (voice == null) {
+                return false;
+            }
+            String name = voice.toLowerCase(Locale.ROOT);
+            return name.startsWith("khaled") && !name.contains("premium");
         } catch (Throwable t) {
             return false;
         }
@@ -643,22 +667,12 @@ public final class FasihPrepHelper {
         return after != null && !after.trim().isEmpty() ? after : before;
     }
 
-    /** The add-on's "Full case endings (classical reading)", off by default: case endings only where a phrase ends. */
+    /** Case endings in the middle of a sentence, on by default as in Fasih 1.0; off reads them only where a phrase ends. */
     static boolean fullCaseEndings(Context context) {
         if (context == null) {
             return false;
         }
-        return PronunciationRules.on(PronunciationRules.FULL_CASE);
-    }
-
-    private static boolean containsArabicBlock(String text) {
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c >= '\u0600' && c <= '\u06FF') {
-                return true;
-            }
-        }
-        return false;
+        return !PronunciationRules.ENDINGS_LIGHT.equals(PronunciationRules.choice(PronunciationRules.ENDINGS));
     }
 
     /**
@@ -770,11 +784,6 @@ public final class FasihPrepHelper {
         return out.toString();
     }
 
-    /** Kept for callers of the add-on's interface; words are not rejected. */
-    public static String rejectMalformedWords(String original, String diacritized) {
-        return diacritized;
-    }
-
     /** Puts back the tanween {@link #stripLoneTanween} took out ("index:mark" entries). */
     public static String restoreTanween(String text, List<String> removed) {
         if (text == null || removed == null || removed.isEmpty()) {
@@ -848,27 +857,5 @@ public final class FasihPrepHelper {
     /** "اً" → "ًا" before diacritization. */
     public static String tanweenPre(String text) {
         return text == null || text.isEmpty() ? text : PAT_TAN_AFTER_ALIF.matcher(text).replaceAll("\u064Bا");
-    }
-
-    /** The pausal form of a word: tanween fatha stays, ة loses its marks, other end marks go (shadda stays). */
-    private static String pausalWord(String word) {
-        if (PAT_WAQF_TAN_FATHA.matcher(word).find()) {
-            return word;
-        }
-        if (PAT_WAQF_TA_MARBUTA.matcher(word).find()) {
-            return PAT_WAQF_TA_MARBUTA.matcher(word).replaceAll("ة");
-        }
-        Matcher m = PAT_WAQF_END_MARKS.matcher(word);
-        if (!m.find()) {
-            return word;
-        }
-        String marks = m.group();
-        StringBuilder kept = new StringBuilder(marks.length());
-        for (int i = 0; i < marks.length(); i++) {
-            if (marks.charAt(i) == SHADDA) {
-                kept.append(SHADDA);
-            }
-        }
-        return word.substring(0, m.start()) + kept;
     }
 }

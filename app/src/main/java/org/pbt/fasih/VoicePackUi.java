@@ -21,7 +21,6 @@ import androidx.core.content.FileProvider;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -49,10 +48,8 @@ final class VoicePackUi {
         final AlertDialog dialog;
         final ProgressBar bar;
         final TextView status;
-        final AtomicBoolean cancelled;
 
         Busy(Activity activity, int messageRes, boolean determinate, AtomicBoolean cancelled) {
-            this.cancelled = cancelled;
             LinearLayout box = new LinearLayout(activity);
             box.setOrientation(LinearLayout.VERTICAL);
             int pad = (int) (20 * activity.getResources().getDisplayMetrics().density);
@@ -155,28 +152,28 @@ final class VoicePackUi {
                 all.add(voice);
             }
         }
-        // the downloaded Cadence voice packages, each one item ("Arabic Cadence voice package")
-        for (String language : new String[]{CadencePackage.ARABIC, CadencePackage.ENGLISH}) {
-            if (CadencePackage.isInstalled(context, language)) {
-                all.add(cadencePackageItem(context, language));
+        // the voices that come outside the engine's folders: the Cadence packages, the neural voices
+        for (VoicePackage p : VoicePackage.all()) {
+            if (p.isInstalled(context)) {
+                all.add(p.asItem(context));
             }
         }
+        for (AddedVoices.Voice v : AddedVoices.all()) {
+            all.add(VoicePackage.ofAdded(v).asItem(context));
+        }
         return all;
-    }
-
-    /** A Cadence voice package as an item of the export, backup and pack lists. */
-    static VoiceCatalog.InstalledVoice cadencePackageItem(Context context, String language) {
-        String name = VoicePackageActivity.packageName(context, language);
-        String id = CadencePackage.id(language);
-        return new VoiceCatalog.InstalledVoice(id, id, language, CadencePackage.ARABIC.equals(language), name, name, id);
     }
 
     static VoiceCatalog.InstalledVoice installedVoiceOf(Context context, VoiceCatalogData.VoiceSpec spec) {
         if (spec == null) {
             return null;
         }
+        NeuralVoices.Spec neural = NeuralVoices.find(spec.id);
+        if (neural != null && neural.added != null) {
+            return VoicePackage.ofAdded(neural.added).asItem(context);
+        }
         for (VoiceCatalog.InstalledVoice voice : installedVoices(context)) {
-            if (voice.folderId.equalsIgnoreCase(spec.id)) {
+            if (voice.folderId.equalsIgnoreCase(neural != null ? NeuralPackage.id(neural.pack) : spec.id)) {
                 return voice;
             }
         }
@@ -222,8 +219,9 @@ final class VoicePackUi {
                              final boolean[] checked, int titleRes, int positiveRes, final boolean needOne,
                              final Chosen done) {
         CharSequence[] labels = new CharSequence[voices.size()];
+        java.util.Map<String, VoiceCatalogData.VoiceSpec> specs = VoicePackHelper.specsById(activity);
         for (int i = 0; i < voices.size(); i++) {
-            labels[i] = VoiceSelectorHelper.pickerLabel(activity, voices.get(i));
+            labels[i] = VoiceSelectorHelper.pickerLabel(activity, voices.get(i), specs);
         }
         final AlertDialog[] shown = new AlertDialog[1];
         // The title, then "Select all" above the list (a screen reader reaches it before the voices).
@@ -274,6 +272,7 @@ final class VoicePackUi {
             updateChooserButtons(shown[0], all, checked, needOne);
             all.announceForAccessibility(activity.getString(tick ? R.string.all_selected : R.string.all_deselected));
         });
+        shown[0].setTitle(titleRes);        // the window's name, which a screen reader says as it opens
         shown[0].setOnShowListener(d -> updateChooserButtons(shown[0], all, checked, needOne));
         shown[0].show();
     }
@@ -318,9 +317,9 @@ final class VoicePackUi {
     private static List<VoiceCatalog.InstalledVoice> pendingSave;
 
     private static String packFileName(Context app, List<VoiceCatalog.InstalledVoice> voices) {
-        if (voices.size() == 1 && CadencePackage.languageOfId(voices.get(0).folderId) != null) {
-            // "Cadence Arabic", "Cadence English": the engine, then the language, in every interface language
-            return "Cadence " + CadencePackage.languageOfId(voices.get(0).folderId);
+        VoicePackage first = VoicePackage.of(voices.get(0).folderId);
+        if (first != null && (voices.size() == 1 || first.added() != null && isWithItsPackages(voices, first.added()))) {
+            return first.fileName();
         }
         if (voices.size() == 1) {
             String[] nq = VoicePackHelper.nameAndQuality(app, voices.get(0));
@@ -330,11 +329,48 @@ final class VoicePackUi {
         return "Fasih Voices";
     }
 
-    /** Export: "Save to device" (the system's "save as" screen) or "Share". */
+    /** Whether the rest of the list is nothing but the packages of the languages that the voice, its first, speaks. */
+    private static boolean isWithItsPackages(List<VoiceCatalog.InstalledVoice> voices, AddedVoices.Voice added) {
+        for (VoiceCatalog.InstalledVoice item : voices.subList(1, voices.size())) {
+            boolean its = false;
+            for (String code : added.languages) {
+                its |= NeuralPackage.id(NeuralPackage.phononPack(code)).equals(item.folderId);
+            }
+            if (!its) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Export: "Save to device" (the system's "save as" screen) or "Share". A voice the person added goes alone or with the
+     * packages that speak it, as chosen first.
+     */
     static void export(final Activity activity, final List<VoiceCatalog.InstalledVoice> voices) {
         if (!alive(activity) || voices == null || voices.isEmpty()) {
             return;
         }
+        VoicePackage only = voices.size() == 1 ? VoicePackage.of(voices.get(0).folderId) : null;
+        if (only == null || only.added() == null || !only.added().anyLanguageHere(activity)) {
+            exportThese(activity, voices);
+            return;
+        }
+        final List<VoiceCatalog.InstalledVoice> with = new ArrayList<>(voices);
+        for (String code : only.added().languages) {
+            VoicePackage p = VoicePackage.of(NeuralPackage.id(NeuralPackage.phononPack(code)));
+            if (p != null && p.isInstalled(activity)) {
+                with.add(p.asItem(activity));
+            }
+        }
+        new MaterialAlertDialogBuilder(activity)
+                .setTitle(R.string.added_voice_export_content)
+                .setItems(new CharSequence[]{activity.getString(R.string.added_voice_export_alone),
+                        activity.getString(R.string.added_voice_export_with)}, (d, which) -> exportThese(activity, which == 0 ? voices : with))
+                .show();
+    }
+
+    private static void exportThese(final Activity activity, final List<VoiceCatalog.InstalledVoice> voices) {
         CharSequence[] choices = {
                 activity.getString(R.string.voice_pack_save_device),
                 activity.getString(R.string.voice_pack_share)
@@ -421,7 +457,7 @@ final class VoicePackUi {
     }
 
     /** "wt" empties a file that already existed; a few providers only know "w". */
-    private static java.io.OutputStream openForWriting(Context context, Uri uri) throws java.io.IOException {
+    static java.io.OutputStream openForWriting(Context context, Uri uri) throws java.io.IOException {
         try {
             return context.getContentResolver().openOutputStream(uri, "wt");
         } catch (IllegalArgumentException | java.io.FileNotFoundException e) {
@@ -439,7 +475,7 @@ final class VoicePackUi {
         return false;
     }
 
-    private static void deleteQuietly(Context context, Uri uri) {
+    static void deleteQuietly(Context context, Uri uri) {
         try {
             android.provider.DocumentsContract.deleteDocument(context.getContentResolver(), uri);
         } catch (Throwable ignored) {
@@ -513,6 +549,10 @@ final class VoicePackUi {
         WORKER.execute(() -> {
             VoicePackHelper.Analysis analysis = null;
             int error = 0;
+            if (looksRaw(app, uri)) {
+                openRaw(activity, busy, cancelled, () -> app.getContentResolver().openInputStream(uri), null, done);
+                return;
+            }
             try {
                 analysis = VoicePackHelper.analyze(app, uri, cancelled, busy::progress);
             } catch (VoicePackHelper.PackException e) {
@@ -543,6 +583,101 @@ final class VoicePackUi {
         });
     }
 
+    /** Whether the file is a Phonon voice as Gradium gives it, not a pack. */
+    private static boolean looksRaw(Context app, Uri uri) {
+        byte[] head = new byte[16];
+        int n = 0;
+        try (java.io.InputStream in = app.getContentResolver().openInputStream(uri)) {
+            for (int r; in != null && n < head.length && (r = in.read(head, n, head.length - n)) > 0; ) {
+                n += r;
+            }
+        } catch (Throwable t) {
+            return false;
+        }
+        return AddedVoices.looksLikeOne(head, n);
+    }
+
+    private interface Source {
+        java.io.InputStream open() throws java.io.IOException;
+    }
+
+    /** Reads a Phonon voice (on the worker's thread) and opens the screen that asks for its name and languages. */
+    private static void openRaw(final Activity activity, final Busy busy, final AtomicBoolean cancelled, Source source,
+                                final VoicePackHelper.Analysis analysis, final Done done) {
+        final Context app = activity.getApplicationContext();
+        Intent screen = null;
+        AddedVoices.Voice known = null;
+        boolean valid = false;
+        try {
+            java.io.InputStream in = source.open();
+            if (in != null && NeuralEngine.isSupported()) {
+                float[] frames = AddedVoices.read(in);
+                valid = true;
+                known = AddedVoices.get(AddedVoices.keyOf(frames));
+                screen = known != null ? null : AddedVoiceActivity.forFile(app, frames);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.VoicePack", "Not a Phonon voice", t);
+        }
+        busy.close();
+        final Intent next = screen;
+        final AddedVoices.Voice here = known;
+        final boolean good = valid;
+        MAIN.post(() -> {
+            if (cancelled.get()) {
+                finish(analysis, done, 0);
+                return;
+            }
+            finish(analysis, null, 0);
+            if (next != null && alive(activity)) {
+                activity.startActivity(next);
+                if (done != null) {
+                    done.onDone(0);
+                }
+                return;
+            }
+            if (here != null) {
+                showAdded(activity, here, done);
+                return;
+            }
+            message(activity, activity.getString(!NeuralEngine.isSupported() ? R.string.voice_pack_incompatible
+                            : good ? R.string.voice_pack_no_space : R.string.added_voice_invalid), () -> {
+                        if (done != null) {
+                            done.onDone(0);
+                        }
+                    });
+        });
+    }
+
+    /**
+     * A voice that is here already: under which name and in which languages, for it is only in the lists of those; and the
+     * way to change or delete it, wherever it is.
+     */
+    private static void showAdded(final Activity activity, final AddedVoices.Voice voice, final Done done) {
+        if (!alive(activity)) {
+            if (done != null) {
+                done.onDone(0);
+            }
+            return;
+        }
+        final Context app = activity.getApplicationContext();
+        new MaterialAlertDialogBuilder(activity)
+                .setMessage(activity.getString(R.string.added_voice_exists, voice.name, voice.languageNames(activity)))
+                .setPositiveButton(R.string.added_voice_edit, (d, w) -> activity.startActivity(AddedVoiceActivity.forVoice(activity, voice)))
+                .setNeutralButton(R.string.voice_action_delete, (d, w) -> WORKER.execute(() -> {
+                    final boolean ok = AddedVoices.delete(app, voice.key);
+                    MAIN.post(() -> android.widget.Toast.makeText(app, ok ? R.string.voice_deleted_toast : R.string.voice_pack_failed,
+                            android.widget.Toast.LENGTH_LONG).show());
+                }))
+                .setNegativeButton(R.string.cancel, null)
+                .setOnDismissListener(d -> {
+                    if (done != null) {
+                        done.onDone(0);
+                    }
+                })
+                .show();
+    }
+
     private static void finish(VoicePackHelper.Analysis analysis, Done done, int installed) {
         if (analysis != null) {
             WORKER.execute(analysis::release);
@@ -558,7 +693,14 @@ final class VoicePackUi {
             return;
         }
         if (analysis.voices.isEmpty()) {
-            if (!analysis.languages.isEmpty()) {
+            if (analysis.rawVoice != null) {
+                final AtomicBoolean cancelled = new AtomicBoolean(false);
+                final Busy busy = new Busy(activity, R.string.voice_pack_reading, false, cancelled);
+                WORKER.execute(() -> openRaw(activity, busy, cancelled, () -> {
+                    // a zip keeps only its larger files for later; a voice's is small, and is here
+                    return new java.io.FileInputStream(analysis.rawVoice);
+                }, analysis, done));
+            } else if (!analysis.languages.isEmpty()) {
                 installLanguages(activity, analysis, mode, done);
             } else {
                 finish(analysis, null, 0);
@@ -586,6 +728,12 @@ final class VoicePackUi {
         }
         if (usable.isEmpty()) {
             finish(analysis, null, 0);
+            VoicePackage single = analysis.voices.size() == 1 && same == 1 ? analysis.voices.get(0).pack : null;
+            AddedVoices.Voice added = single == null || single.added() == null || mode != MODE_IMPORT ? null : AddedVoices.get(single.added().key);
+            if (added != null) {
+                showAdded(activity, added, done);
+                return;
+            }
             String text;
             if (same > 0) {
                 text = activity.getString(analysis.voices.size() == 1
@@ -605,7 +753,9 @@ final class VoicePackUi {
         }
         if (usable.size() == 1 && analysis.voices.size() == 1) {
             final VoicePackHelper.Candidate only = usable.get(0);
-            if (only.status == VoicePackHelper.DIFFERENT) {
+            if (only.pack != null && only.pack.added() != null && mode == MODE_IMPORT) {
+                confirmAdded(activity, analysis, only, usable, done);
+            } else if (only.status == VoicePackHelper.DIFFERENT) {
                 new MaterialAlertDialogBuilder(activity)
                         .setMessage(activity.getString(R.string.voice_pack_exists_message,
                                 VoicePackHelper.label(activity, VoicePackHelper.shownName(activity, only), only.quality, only.dirLang)))
@@ -662,6 +812,66 @@ final class VoicePackUi {
         enableWhenChosen(shown[0], checked);
     }
 
+    /**
+     * A voice another Fasih exported: what it is, its sample, and "Import"; nothing is to be typed. When a voice here has
+     * its name: "Replace" or "Keep both".
+     */
+    private static void confirmAdded(final Activity activity, final VoicePackHelper.Analysis analysis, final VoicePackHelper.Candidate c,
+                                     final List<VoicePackHelper.Candidate> usable, final Done done) {
+        final AddedVoices.Voice voice = c.pack.added();
+        final AddedVoices.Voice other = AddedVoices.named(voice.name, voice.key);
+        final File sample = AddedVoices.sampleIn(c.root, voice);
+        String separator = activity.getString(R.string.voice_label_separator);
+        String about = voice.name + separator + activity.getString(voice.female ? R.string.cadence_female : R.string.cadence_male)
+                + separator + voice.languageNames(activity);
+        final android.media.MediaPlayer[] player = {null};
+        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(activity)
+                .setTitle(R.string.added_voice_title)
+                .setMessage(other == null ? about : about + "\n" + activity.getString(R.string.added_voice_same_name))
+                .setNegativeButton(R.string.cancel, null)
+                .setOnDismissListener(d -> {
+                    AddedVoiceActivity.stop(player[0]);
+                    player[0] = null;
+                    if (!installStarted(analysis)) {
+                        finish(analysis, done, 0);
+                    }
+                });
+        if (other != null) {
+            b.setPositiveButton(R.string.voice_pack_replace_btn, (d, w) -> {
+                c.replaces = other.key;
+                installChosen(activity, analysis, usable, MODE_IMPORT, done);
+            });
+            b.setNeutralButton(R.string.added_voice_keep_both, (d, w) -> installChosen(activity, analysis, usable, MODE_IMPORT, done));
+        } else {
+            b.setPositiveButton(R.string.voice_pack_import_btn, (d, w) -> installChosen(activity, analysis, usable, MODE_IMPORT, done));
+            if (sample != null) {
+                b.setNeutralButton(R.string.voice_action_listen_sample, null);
+            }
+        }
+        final AlertDialog dialog = b.show();
+        if (other == null && sample != null) {
+            // set here so that listening does not close the window
+            final android.widget.Button listen = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+            final Runnable stop = () -> {
+                AddedVoiceActivity.stop(player[0]);
+                player[0] = null;
+                listen.setText(R.string.voice_action_listen_sample);
+            };
+            listen.setOnClickListener(v -> {
+                if (player[0] != null) {
+                    stop.run();
+                    return;
+                }
+                try {
+                    player[0] = AddedVoiceActivity.start(sample, stop);
+                    listen.setText(R.string.voice_action_stop_sample);
+                } catch (Throwable t) {
+                    toast(activity, activity.getString(R.string.added_voice_no_sample));
+                }
+            });
+        }
+    }
+
     private static final java.util.Set<File> STARTED = java.util.Collections.synchronizedSet(new java.util.HashSet<File>());
 
     private static boolean installStarted(VoicePackHelper.Analysis analysis) {
@@ -696,24 +906,33 @@ final class VoicePackUi {
             }
         };
         WORKER.execute(() -> {
-            int installed = 0;
             int failure = 0;
             try {
-                installed = VoicePackHelper.install(app, analysis, chosen, cancelled, busy::progress, steps);
+                VoicePackHelper.install(app, analysis, chosen, cancelled, busy::progress, steps);
             } catch (VoicePackHelper.PackException e) {
                 failure = e.kind == VoicePackHelper.PackException.SPACE ? 1 : 2;
             } catch (Throwable t) {
                 failure = 2;
             }
             busy.close();
-            final int count = installed;
+            final int count = analysis.installed;
+            final int leftOut = analysis.failed;
             final String missingLanguage = analysis.failedLanguage;
             final int kind = failure != 0 ? failure : count == 0 && !cancelled.get() && missingLanguage == null ? 2 : 0;
             MAIN.post(() -> {
                 STARTED.remove(analysis.stage);
                 finish(analysis, null, count);
-                if (kind != 0) {
-                    message(activity, activity.getString(kind == 1 ? R.string.voice_pack_no_space : R.string.voice_pack_failed), () -> {
+                if (kind != 0 || leftOut > 0 && count > 0) {
+                    // What was put in place before (or beside) the failure is said too.
+                    String text = activity.getString(kind == 1 ? R.string.voice_pack_no_space : R.string.voice_pack_failed);
+                    if (count > 0) {
+                        text = activity.getString(R.string.voice_pack_imported_many, count) + "\n" + text;
+                    }
+                    if (missingLanguage != null) {
+                        text += "\n" + activity.getString(mode == MODE_IMPORT ? R.string.voice_pack_language_failed
+                                : R.string.restore_language_failed, languageName(app, missingLanguage));
+                    }
+                    message(activity, text, () -> {
                         if (done != null) {
                             done.onDone(count);
                         }
@@ -724,10 +943,21 @@ final class VoicePackUi {
                     // a backup's voices: the backup window says the backup was restored
                     String text = mode == MODE_RESTORE_PACK ? activity.getString(R.string.restore_voices_done)
                             : count == 1
-                            ? VoicePackHelper.importedMessage(activity, chosen.get(0))
+                            ? VoicePackHelper.importedMessage(activity, analysis.lastInstalled != null ? analysis.lastInstalled : chosen.get(0))
                             : activity.getString(R.string.voice_pack_imported_many, count);
                     toast(activity, text);
                     announce(activity, text);
+                }
+                final AddedVoices.Voice added = count == 1 && mode == MODE_IMPORT && analysis.lastInstalled != null
+                        && analysis.lastInstalled.pack != null && analysis.lastInstalled.pack.added() != null
+                        ? AddedVoices.get(analysis.lastInstalled.pack.added().key) : null;
+                if (added != null && !cancelled.get()) {
+                    AddedVoiceActivity.offerPackages(activity, added, () -> {
+                        if (done != null) {
+                            done.onDone(count);
+                        }
+                    });
+                    return;
                 }
                 if (missingLanguage != null && !cancelled.get()) {
                     message(activity, activity.getString(mode == MODE_IMPORT ? R.string.voice_pack_language_failed

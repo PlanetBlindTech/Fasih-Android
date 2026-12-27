@@ -195,12 +195,23 @@ abstract class AudioFileWriter {
                 f.setInteger(MediaFormat.KEY_BIT_RATE, 32000);
             }
             f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384);
-            codec = MediaCodec.createEncoderByType(mime);
-            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             int container = M4A.equals(format) ? MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
                     : (Build.VERSION.SDK_INT >= 29 ? MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG : MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            muxer = new MediaMuxer(file.getAbsolutePath(), container);
-            codec.start();
+            MediaCodec c = MediaCodec.createEncoderByType(mime);
+            MediaMuxer m = null;
+            try {
+                c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                m = new MediaMuxer(file.getAbsolutePath(), container);
+                c.start();
+            } catch (IOException | RuntimeException e) {
+                c.release();                              // a phone has few encoders: none may stay taken
+                if (m != null) {
+                    m.release();
+                }
+                throw e;
+            }
+            codec = c;
+            muxer = m;
         }
 
         @Override

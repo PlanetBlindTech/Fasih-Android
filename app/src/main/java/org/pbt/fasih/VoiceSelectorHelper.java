@@ -4,21 +4,11 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.Handler;
-import android.os.Looper;
 import android.preference.PreferenceManager;
-import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
 import android.text.TextUtils;
 import android.view.View;
-import android.widget.TextView;
-import androidx.annotation.NonNull;
-import androidx.core.view.AccessibilityDelegateCompat;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -42,68 +32,62 @@ public final class VoiceSelectorHelper {
     /** The last primary voice that is not bilingual: it comes back when a foreign voice is chosen. */
     private static final String PREF_LAST_REGULAR_PRIMARY = "last_regular_primary_voice";
 
-    private static WeakReference<TextToSpeech> lastTts = new WeakReference<>(null);
-
     /** Primary voice of the request being spoken, when an app chose it explicitly; otherwise null. */
     private static volatile String requestPrimaryVoice;
 
     private VoiceSelectorHelper() {
     }
 
-    public static final class SecondaryVoiceEntry {
-        public final String engineName;
-        public final String displayName;
-
-        SecondaryVoiceEntry(String engineName, String displayName) {
-            this.engineName = engineName;
-            this.displayName = displayName;
-        }
-    }
-
-    private static List<SecondaryVoiceEntry> getInstalledSecondaryVoices(Context context) {
-        List<SecondaryVoiceEntry> entries = new ArrayList<>();
+    private static List<String> getInstalledSecondaryVoices(Context context) {
+        List<String> names = new ArrayList<>();
         if (VoiceCatalog.getDataDir(context) == null) {
-            entries.add(new SecondaryVoiceEntry(DEFAULT_SECONDARY, "BDL (English)"));
-            return entries;
+            names.add(DEFAULT_SECONDARY);
+            return names;
         }
         for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledSecondaryVoices(context)) {
-            entries.add(new SecondaryVoiceEntry(voice.engineName, voice.displayName));
+            names.add(voice.engineName);
         }
-        return entries;
+        return names;
     }
 
     public static String resolveSecondaryVoice(Context context) {
+        String voice = findSecondaryVoice(context);
+        BilingualSegmenter.setSecondaryVoice(voice);
+        return voice;
+    }
+
+    private static String findSecondaryVoice(Context context) {
         if (context == null) {
             return DEFAULT_SECONDARY;
         }
         try {
-            List<SecondaryVoiceEntry> installed = getInstalledSecondaryVoices(context);
+            List<String> installed = getInstalledSecondaryVoices(context);
             if (installed.isEmpty()) {
                 return "";
             }
             ConvertSettings own = ConvertSettings.active();
             if (own != null && own.secondary != null) {
-                for (SecondaryVoiceEntry entry : installed) {
-                    if (entry.engineName.equalsIgnoreCase(own.secondary.trim())) {
-                        return entry.engineName;
+                for (String name : installed) {
+                    if (name.equalsIgnoreCase(own.secondary.trim())) {
+                        return name;
                     }
                 }
             }
             String saved = PreferenceManager.getDefaultSharedPreferences(context)
                     .getString(PREF_SECONDARY_VOICE, DEFAULT_SECONDARY);
             if (saved != null && !saved.trim().isEmpty()) {
-                for (SecondaryVoiceEntry entry : installed) {
-                    if (entry.engineName.equalsIgnoreCase(saved.trim())) {
-                        return entry.engineName;
+                for (String name : installed) {
+                    if (name.equalsIgnoreCase(saved.trim())) {
+                        return name;
                     }
                 }
             }
-            for (SecondaryVoiceEntry entry : installed) {
-                if (DEFAULT_SECONDARY.equalsIgnoreCase(entry.engineName)) {
-                    return entry.engineName;
+            for (String name : installed) {
+                if (DEFAULT_SECONDARY.equalsIgnoreCase(name)) {
+                    return name;
                 }
             }
-            return installed.get(0).engineName;
+            return installed.get(0);
         } catch (Throwable t) {
             return DEFAULT_SECONDARY;
         }
@@ -135,6 +119,12 @@ public final class VoiceSelectorHelper {
         return null;
     }
 
+    /** The installed Persian or Urdu voice that {@code name} refers to, or null: a main voice that reads by its own rules. */
+    private static String ownRuled(Context context, String name) {
+        NeuralVoices.Spec s = NeuralVoices.find(name);
+        return s != null && s.ownRules() && NeuralEngine.isSupported() && NeuralPackage.isInstalled(context, s.pack) ? s.id : null;
+    }
+
     private static String matchKnownArabicFallback(String name) {
         if (name == null || name.trim().isEmpty()) {
             return null;
@@ -153,7 +143,10 @@ public final class VoiceSelectorHelper {
         ConvertSettings own = ConvertSettings.active();
         if (own != null && context != null) {
             try {
-                String match = matchInstalledArabic(VoiceCatalog.getInstalledArabicVoices(context), own.primary);
+                String match = ownRuled(context, own.primary);
+                if (match == null) {
+                    match = matchInstalledArabic(VoiceCatalog.getInstalledArabicVoices(context), own.primary);
+                }
                 if (match != null) {
                     return match;
                 }
@@ -165,7 +158,10 @@ public final class VoiceSelectorHelper {
                 List<VoiceCatalog.InstalledVoice> installed = VoiceCatalog.getInstalledArabicVoices(context);
                 if (!installed.isEmpty()) {
                     String saved = PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_PRIMARY_VOICE, null);
-                    String match = matchInstalledArabic(installed, saved);
+                    String match = ownRuled(context, saved);
+                    if (match == null) {
+                        match = matchInstalledArabic(installed, saved);
+                    }
                     return match != null ? match : installed.get(0).engineName;
                 }
             } catch (Throwable ignored) {
@@ -211,15 +207,6 @@ public final class VoiceSelectorHelper {
         return fallback != null ? fallback : DEFAULT_PRIMARY;
     }
 
-    /**
-     * The installed non-Arabic voice that {@code requested} names, or null: it reads the whole text on its own.
-     * A name that only came from a language request (the latest voice of that language) does not take
-     * text with Arabic letters: that text goes the usual way, to the user's Arabic voice.
-     */
-    public static String requestedSecondaryVoice(Context context, String requested, String text) {
-        return requestedSecondaryVoice(context, requested, text, NO_UID);
-    }
-
     /** As {@link #requestedSecondaryVoice(Context, String, String)} for the app with {@code callerUid}. */
     public static String requestedSecondaryVoice(Context context, String requested, String text, int callerUid) {
         if (context == null || requested == null || requested.trim().isEmpty()) {
@@ -230,6 +217,9 @@ public final class VoiceSelectorHelper {
             if (voice == null) {
                 return null;
             }
+            if (hasArabicLetters(text) && NeuralVoices.hasOwnRules(voice.engineName)) {
+                return voice.engineName;                // a text in Persian or Urdu, for an app that says so: Arabic's rules are not theirs
+            }
             if (hasArabicLetters(text) && (isScreenReader(context, callerUid)
                     || !isExternalChoice(context, voice.engineName, callerUid))) {
                 return null;
@@ -237,10 +227,40 @@ public final class VoiceSelectorHelper {
             if (isScreenReader(context, callerUid) && bilingualPrimaryTakes(context, voice, callerUid)) {
                 return null;
             }
+            // A phone or a screen reader in another language asks for that language's default voice (the
+            // English one on an English phone). That is no choice of the user's: the text goes to the secondary voice
+            // chosen in Fasih, as on an Arabic phone. Only a voice the screen reader itself was set to by name, or one
+            // another app chose, reads the text.
+            // With no secondary voice ever chosen in Fasih there is nothing to follow: the voice asked for reads the text.
+            if (isScreenReader(context, callerUid)) {
+                if (!screenReaderChose(context, voice, callerUid) && !keepsLanguageDefault(context, text)) {
+                    return null;
+                }
+            } else if (!isExternalChoice(context, voice.engineName, callerUid) && isLanguageDefault(context, voice)
+                    && !keepsLanguageDefault(context, text)) {
+                return null;
+            }
+            if (voice.engineName.equalsIgnoreCase(resolveSecondaryVoice(context))) {
+                return null;                            // the user's own secondary voice: the usual path reads it
+            }
             return voice.engineName;
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    /**
+     * True when the voice asked for as a language's default is to read {@code text}: no secondary voice was ever
+     * chosen in Fasih, so BDL would only be Fasih's own default and not what the person set or was used to hear.
+     * A number alone still goes to the voice chosen for the numbers, and nothing changes with bilingual reading off.
+     */
+    private static boolean keepsLanguageDefault(Context context, String text) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        if (prefs.contains(PREF_SECONDARY_VOICE) || ConvertSettings.active() != null || !BilingualHelper.isBilingual(context)) {
+            return false;
+        }
+        return !LoneNumber.isAlone(text) || VoiceCustomizationHelper.CONTEXT_AUTO.equalsIgnoreCase(
+                prefs.getString(VoiceCustomizationHelper.PREF_NUMBERS_VOICE, VoiceCustomizationHelper.CONTEXT_AUTO));
     }
 
     private static boolean hasArabicLetters(String text) {
@@ -254,11 +274,6 @@ public final class VoiceSelectorHelper {
             }
         }
         return false;
-    }
-
-    /** True when the app that is speaking chose this Arabic voice by name (not the user's default for the language). */
-    public static boolean isExplicitArabicRequest(Context context, String requested) {
-        return isExplicitArabicRequest(context, requested, NO_UID);
     }
 
     /**
@@ -389,6 +404,15 @@ public final class VoiceSelectorHelper {
         return screenReaderUids.contains(uid);
     }
 
+    /** As {@link #isScreenReader}; before Android 7, which does not tell the app, true while a screen reader is on. */
+    static boolean isFromScreenReader(Context context, int uid) {
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            return isScreenReader(context, uid);
+        }
+        isScreenReader(context, Integer.MAX_VALUE);       // brings the list up to date
+        return !screenReaderUids.isEmpty();
+    }
+
     private static String choiceKey(String engineName, int uid) {
         String name = engineName.toLowerCase(java.util.Locale.ROOT);
         return uid == NO_UID ? name : name + "@" + uid;
@@ -463,6 +487,12 @@ public final class VoiceSelectorHelper {
         return chosen == null || !chosen.contains(choiceKey(voice.engineName, uid));
     }
 
+    private static boolean screenReaderChose(Context context, VoiceCatalog.InstalledVoice voice, int uid) {
+        Set<String> chosen = PreferenceManager.getDefaultSharedPreferences(context)
+                .getStringSet(PREF_SCREEN_READER_CHOICES, null);
+        return chosen != null && chosen.contains(choiceKey(voice.engineName, uid));
+    }
+
     private static boolean isExternalChoice(Context context, String voice, int uid) {
         Set<String> choices = PreferenceManager.getDefaultSharedPreferences(context)
                 .getStringSet(PREF_EXTERNAL_CHOICES, null);
@@ -476,42 +506,11 @@ public final class VoiceSelectorHelper {
 
     // Voice pickers on the main screen
 
+    /** Fills the voice buttons of the main screen as things stand. */
     public static void updateSecondaryVisibility(Activity activity) {
-        if (activity == null) {
-            return;
+        if (activity != null) {
+            bindPickers(activity);
         }
-        bindPickers(activity, lastTts.get());
-    }
-
-    public static void setup(Activity activity, View primaryButton, TextToSpeech tts) {
-        if (activity == null || primaryButton == null) {
-            return;
-        }
-        if (tts != null) {
-            lastTts = new WeakReference<>(tts);
-        }
-        bindPickers(activity, tts);
-    }
-
-    public static void onTtsReady(final Activity activity, final TextToSpeech tts) {
-        if (activity == null) {
-            return;
-        }
-        if (tts != null) {
-            lastTts = new WeakReference<>(tts);
-        }
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
-            @Override
-            public void run() {
-                if (activity.isFinishing()) {
-                    return;
-                }
-                bindPickers(activity, tts);
-                if (tts != null) {
-                    updateVoice(tts, activity);
-                }
-            }
-        });
     }
 
     /** One choice of a voice button's list: the engine name and the label shown. */
@@ -535,17 +534,30 @@ public final class VoiceSelectorHelper {
     }
 
     static String pickerLabel(Context context, VoiceCatalog.InstalledVoice voice) {
-        if (CadencePackage.languageOfId(voice.folderId) != null) {
+        return pickerLabel(context, voice, null);
+    }
+
+    /** {@code specs}: {@link VoicePackHelper#specsById} when many voices are named, or null. */
+    static String pickerLabel(Context context, VoiceCatalog.InstalledVoice voice,
+                              java.util.Map<String, VoiceCatalogData.VoiceSpec> specs) {
+        if (VoicePackage.isId(voice.folderId)) {
             return voice.displayName;
         }
-        String[] nameQuality = VoicePackHelper.nameAndQuality(context, voice);
+        NeuralVoices.Spec tiny = NeuralVoices.find(voice.engineName);
+        if (tiny != null && tiny.tiny != null) {
+            String of = TinyWords.languageInList(context, tiny.tiny);
+            return NeuralVoices.tinyLabel(context, tiny, true) + (of.isEmpty() ? "" : context.getString(R.string.voice_label_separator) + of);
+        }
+        String[] nameQuality = VoicePackHelper.nameAndQuality(context, voice, specs);
         String name = voice.isArabic ? VoicePackHelper.baseName(voice.displayName) : nameQuality[0];
         if (TextUtils.isEmpty(name)) {
             name = voice.engineName;
         }
         String quality = "premium".equalsIgnoreCase(nameQuality[1]) ? "Premium"
                 : "compact".equalsIgnoreCase(nameQuality[1]) ? "Compact"
-                : CadenceVoices.isCadenceQuality(nameQuality[1]) ? CadenceVoices.LABEL : null;
+                : CadenceVoices.isCadenceQuality(nameQuality[1]) ? CadenceVoices.LABEL
+                : NeuralVoices.PHONON.equals(nameQuality[1]) ? NeuralVoices.PHONON
+                : NeuralVoices.QUALITY.equals(nameQuality[1]) ? NeuralVoices.qualityWord(context) : null;
         // A voice that reads Arabic and English itself: "بسّام، Premium، ثنائي اللغة (عربي، إنجليزي)".
         String language = isBilingualInstalled(context, voice) ? context.getString(R.string.voice_bilingual_label)
                 : VoiceCatalog.getLocalizedLanguageName(context, voice.langDirName);
@@ -557,26 +569,31 @@ public final class VoiceSelectorHelper {
         if (!TextUtils.isEmpty(language)) {
             label.append(separator).append(language);
         }
+        NeuralVoices.Spec neural = NeuralVoices.find(voice.engineName);
+        String place = neural != null ? NeuralVoices.placeName(context, neural) : "";
+        if (!place.isEmpty()) {
+            label.append(separator).append(place);         // "Everly، Phonon، الإنجليزية، الولايات المتحدة"
+        }
         return label.toString();
     }
 
-    private static List<Choice> primaryChoices(Context context) {
+    private static List<Choice> primaryChoices(Context context, java.util.Map<String, VoiceCatalogData.VoiceSpec> specs) {
         List<Choice> out = new ArrayList<>();
-        for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledArabicVoices(context)) {
-            out.add(new Choice(voice.engineName, pickerLabel(context, voice)));
+        for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledMainVoices(context)) {
+            out.add(new Choice(voice.engineName, pickerLabel(context, voice, specs)));
         }
         return out;
     }
 
     /** The non-Arabic voices; a bilingual voice is never a secondary voice (it reads its English itself). */
-    private static List<Choice> secondaryChoices(Context context) {
+    private static List<Choice> secondaryChoices(Context context, java.util.Map<String, VoiceCatalogData.VoiceSpec> specs) {
         List<Choice> out = new ArrayList<>();
         if (VoiceCatalog.getDataDir(context) == null) {
             out.add(new Choice(DEFAULT_SECONDARY, "BDL"));
             return out;
         }
         for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledSecondaryVoices(context)) {
-            out.add(new Choice(voice.engineName, pickerLabel(context, voice)));
+            out.add(new Choice(voice.engineName, pickerLabel(context, voice, specs)));
         }
         return out;
     }
@@ -591,9 +608,10 @@ public final class VoiceSelectorHelper {
     }
 
     /** Fills both voice buttons and shows the secondary one only when it is used. */
-    private static void bindPickers(final Activity activity, final TextToSpeech tts) {
-        final List<Choice> primary = primaryChoices(activity);
-        final List<Choice> secondary = secondaryChoices(activity);
+    private static void bindPickers(final Activity activity) {
+        java.util.Map<String, VoiceCatalogData.VoiceSpec> specs = VoicePackHelper.specsById(activity);
+        final List<Choice> primary = primaryChoices(activity, specs);
+        final List<Choice> secondary = secondaryChoices(activity, specs);
         String primaryVoice = getDefaultPrimaryVoice(activity);
         // A bilingual primary voice (Bassam) reads the foreign text itself: there is no secondary voice to choose.
         boolean showSecondary = !VoiceCatalog.isBilingualVoice(activity, primaryVoice)
@@ -608,17 +626,14 @@ public final class VoiceSelectorHelper {
         bindButton(activity, R.id.btn_primary_voice, R.id.tv_primary_voice_label, R.id.tv_primary_voice_value,
                 primaryTitle, primary, p >= 0 ? p : 0, position -> {
                     saveChoice(activity, PREF_PRIMARY_VOICE, primary.get(position).engineName);
-                    bindPickers(activity, tts);
-                    if (tts != null) {
-                        updateVoice(tts, activity);
-                    }
+                    bindPickers(activity);
                 });
         if (showSecondary) {
             int s2 = indexOf(secondary, resolveSecondaryVoice(activity));
             bindButton(activity, R.id.btn_secondary_voice, R.id.tv_secondary_voice_label, R.id.tv_secondary_voice_value,
                     R.string.select_secondary_voice_title, secondary, s2 >= 0 ? s2 : 0, position -> {
                         saveChoice(activity, PREF_SECONDARY_VOICE, secondary.get(position).engineName);
-                        bindPickers(activity, tts);
+                        bindPickers(activity);
                     });
         }
     }
@@ -628,8 +643,9 @@ public final class VoiceSelectorHelper {
      * but a choice changes only the convert page's settings.
      */
     static void bindConvertPickers(final Activity activity, final ConvertSettings settings) {
-        final List<Choice> primary = primaryChoices(activity);
-        final List<Choice> secondary = secondaryChoices(activity);
+        java.util.Map<String, VoiceCatalogData.VoiceSpec> specs = VoicePackHelper.specsById(activity);
+        final List<Choice> primary = primaryChoices(activity, specs);
+        final List<Choice> secondary = secondaryChoices(activity, specs);
         int p = indexOf(primary, settings.primary);
         if (p < 0) {
             p = Math.max(0, indexOf(primary, getDefaultPrimaryVoice(activity)));
@@ -735,27 +751,6 @@ public final class VoiceSelectorHelper {
                 }
                 editor.apply();
                 LocalBroadcastManager.getInstance(context).sendBroadcast(new Intent(RHVoiceService.ACTION_CONFIG_CHANGE));
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** Points the main screen's own TextToSpeech instance at the default primary voice. */
-    public static void updateVoice(TextToSpeech tts, Context context) {
-        if (tts == null || context == null) {
-            return;
-        }
-        try {
-            String wanted = getDefaultPrimaryVoice(context);
-            Set<Voice> voices = tts.getVoices();
-            if (voices == null) {
-                return;
-            }
-            for (Voice voice : voices) {
-                if (wanted.equalsIgnoreCase(voice.getName())) {
-                    tts.setVoice(voice);
-                    return;
-                }
             }
         } catch (Throwable ignored) {
         }

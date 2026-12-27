@@ -412,6 +412,15 @@ final class LatinTextNormalizer {
         MONEY.put("£", pound);
         MONEY.put("¥", yen);
         MONEY.put("R$", real);
+        // the signs that were dropped beside an amount
+        MONEY.put("\u20AA", noun(words("shekel", "séquel", "shekel", "shekel"), words("shekels", "séqueles", "shekels", "shekels")));
+        MONEY.put("\u20BA", noun(words("Turkish lira", "lira turca", "lira turca", "livre turque"),
+                words("Turkish lira", "liras turcas", "liras turcas", "livres turques"), FEM_ES_PT_FR));
+        MONEY.put("\u20B9", noun(words("rupee", "rupia", "rupia", "roupie"), words("rupees", "rupias", "rupias", "roupies"), FEM_ES_PT_FR));
+        MONEY.put("\u20BD", noun(words("ruble", "rublo", "rublo", "rouble"), words("rubles", "rublos", "rublos", "roubles")));
+        MONEY.put("\u20BF", noun(words("bitcoin", "bitcoin", "bitcoin", "bitcoin"), words("bitcoins", "bitcoins", "bitcoins", "bitcoins")));
+        MONEY.put("\uFDFC", noun(words("rial", "rial", "rial", "rial"), words("rials", "riales", "riais", "rials")));
+        MONEY.put("\u00A2", cent);
         MONEY_MINOR.put("$", cent);
         MONEY_MINOR.put("US$", cent);
         MONEY_MINOR.put("€", euroCent);
@@ -427,13 +436,13 @@ final class LatinTextNormalizer {
             set("mil", "milhão", "milhões", "bilhão", "bilhões", "trilhão", "trilhões"),
             set("mille", "million", "millions", "milliard", "milliards"));
     private static final Pattern MONEY_BEFORE = Pattern.compile(
-            "(?<![\\p{L}\\d$])(US\\$|R\\$|\\$|€|£|¥)[ \\u00A0]?" + AMOUNT
+            "(?<![\\p{L}\\d$])(US\\$|R\\$|\\$|€|£|¥|[\u20AA\u20BA\u20B9\u20BD\u20BF\uFDFC])[ \\u00A0]?" + AMOUNT
                     + "(?:[ \\u00A0]?(K|k|M|B|bn)(?![\\p{L}\\d]))?"
                     + "(?:[ \\u00A0]+(thousand|million|billion|trillion|mil millones|mil|millón|millones|billón|billones"
                     + "|milhão|milhões|bilhão|bilhões|trilhão|trilhões|mille|millions|million|milliards|milliard)(?![\\p{L}]))?"
                     + "(?![\\d]|[.,]\\d|[ \\u00A0]\\d|[ \\u00A0]?(?:€|\\$|£))");
     private static final Pattern MONEY_AFTER = Pattern.compile(
-            "(?<![\\p{L}\\d.,$€£¥])(?<!\\d[ \\u00A0])" + AMOUNT + "[ \\u00A0]?(€|\\$|£|¥)(?![\\p{L}\\d])");
+            "(?<![\\p{L}\\d.,$€£¥\u20AA\u20BA\u20B9\u20BD\u20BF\uFDFC])(?<!\\d[ \\u00A0])" + AMOUNT + "[ \\u00A0]?(€|\\$|£|¥|[\u20AA\u20BA\u20B9\u20BD\u20BF\uFDFC\u00A2])(?![\\p{L}\\d])");
     private static final String[] AND_MONEY = {" and ", " con ", " e ", " et "};
     private static final String[][] SCALE = {
             {"thousand", "million", "billion"}};
@@ -486,7 +495,11 @@ final class LatinTextNormalizer {
     }
 
     private static String currencies(String text, int lang) {
-        if (text.indexOf('$') < 0 && text.indexOf('€') < 0 && text.indexOf('£') < 0 && text.indexOf('¥') < 0) {
+        boolean any = false;
+        for (int i = 0; i < text.length() && !any; i++) {
+            any = "$€£¥\u20AA\u20BA\u20B9\u20BD\u20BF\uFDFC\u00A2".indexOf(text.charAt(i)) >= 0;
+        }
+        if (!any) {
             return text;
         }
         String t = replace(MONEY_BEFORE, text, m -> moneyWords(m.group(2), m.group(1), m.group(3), m.group(4), lang));

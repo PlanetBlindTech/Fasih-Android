@@ -22,10 +22,23 @@ Java_org_pbt_fasih_RawiNative_nativeVocabSize(JNIEnv *env, jclass clazz, jlong h
     return (jint)rawi_vocab_size((const rawi *)(intptr_t)handle);
 }
 
-/* Returns 0, or a negative error (see rawi_run; -4: the arrays are shorter than n). conf may be null. */
+JNIEXPORT jint JNICALL
+Java_org_pbt_fasih_RawiNative_nativeStops(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    return (jint)rawi_stops();
+}
+
+JNIEXPORT void JNICALL
+Java_org_pbt_fasih_RawiNative_nativeStop(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    rawi_stop();
+}
+
+/* Returns 0, 1 when it was stopped, or a negative error (see rawi_run_until; -4: the arrays are shorter than n). conf may
+ * be null. */
 JNIEXPORT jint JNICALL
 Java_org_pbt_fasih_RawiNative_nativeRun(JNIEnv *env, jclass clazz, jlong handle, jlongArray ids, jint n,
-                                        jintArray cls, jfloatArray conf) {
+                                        jintArray cls, jfloatArray conf, jint stops) {
     (void)clazz;
     rawi *m = (rawi *)(intptr_t)handle;
     if (!m || !ids || !cls || n < 0) return -1;
@@ -37,7 +50,7 @@ Java_org_pbt_fasih_RawiNative_nativeRun(JNIEnv *env, jclass clazz, jlong handle,
     jfloat *cf = conf ? (*env)->GetFloatArrayElements(env, conf, NULL) : NULL;
     int rc = -3;
     if (in && out && (!conf || cf)) {
-        rc = rawi_run(m, (const int64_t *)in, (uint32_t)n, (int32_t *)out, (float *)cf);
+        rc = rawi_run_until(m, (const int64_t *)in, (uint32_t)n, (int32_t *)out, (float *)cf, (int32_t)stops);
     }
     if (cf) (*env)->ReleaseFloatArrayElements(env, conf, cf, rc == 0 ? 0 : JNI_ABORT);
     if (out) (*env)->ReleaseIntArrayElements(env, cls, out, rc == 0 ? 0 : JNI_ABORT);

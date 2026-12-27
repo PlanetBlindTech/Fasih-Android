@@ -40,6 +40,13 @@ final class StoreUpdates {
     /** The installer was opened to ask for the "install unknown apps" permission. */
     private static boolean sAwaitingPermissionReturn;
 
+    // The update being downloaded (set on the main thread): one at a time, whatever happens to the screen meanwhile.
+    private static volatile AtomicBoolean sDownloading;
+    private static int sPercent;
+    private static AlertDialog sProgressDialog;
+    private static ProgressBar sProgressBar;
+    private static TextView sProgressText;
+
     private interface DownloadProgress {
         void onProgress(int percent);
     }
@@ -73,6 +80,9 @@ final class StoreUpdates {
 
     /** Opens the installer for an APK that finished downloading, or after the permission screen. */
     static void onResume(final Activity activity) {
+        if (sDownloading != null && (sProgressDialog == null || !sProgressDialog.isShowing())) {
+            showProgress(activity);         // the screen was made again (the phone was turned): its window comes back
+        }
         final File apk = sPendingApkFile;
         if (sLaunchInstallerOnResume && apk != null && apk.isFile()) {
             sLaunchInstallerOnResume = false;
@@ -104,16 +114,60 @@ final class StoreUpdates {
         if (!UpdateHelper.isActivityUsable(activity)) {
             return;
         }
+        if (sDownloading != null) {
+            showProgress(activity);
+            return;
+        }
         final File updatesDir = new File(activity.getApplicationContext().getFilesDir(), "updates");
         if (!updatesDir.exists()) {
             updatesDir.mkdirs();
         }
         final File apk = new File(updatesDir, "update_" + info.versionCode + ".apk");
-        if (apk.isFile() && isDownloadedApkValid(apk, info)) {
-            launchPackageInstaller(activity, apk);
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        sDownloading = cancelled;
+        sPercent = -1;
+        showProgress(activity);
+
+        final File partFile = new File(updatesDir, "update_" + info.versionCode + ".apk." + System.currentTimeMillis() + ".part");
+        new Thread(() -> {
+            // One downloaded before is used again (checked here: its SHA-256 takes a while).
+            final boolean ok = apk.isFile() && isDownloadedApkValid(apk, info) || downloadApk(info, updatesDir, apk, partFile, cancelled,
+                    percent -> UpdateHelper.MAIN_HANDLER.post(() -> {
+                        if (sDownloading == cancelled) {
+                            sPercent = percent;
+                            updateProgress();
+                        }
+                    }));
+            UpdateHelper.MAIN_HANDLER.post(() -> {
+                if (sDownloading == cancelled) {
+                    sDownloading = null;
+                    dismissProgress();
+                }
+                if (cancelled.get()) {
+                    return;
+                }
+                Activity current = UpdateHelper.sActivityRef.get();
+                boolean usable = UpdateHelper.isActivityUsable(current);
+                if (!ok || !apk.isFile()) {
+                    if (usable) {
+                        UpdateHelper.showMessageDialog(current, current.getString(R.string.update_download_failed));
+                    }
+                } else if (usable && UpdateHelper.sIsResumed) {
+                    launchPackageInstaller(current, apk);
+                } else {
+                    sPendingApkFile = apk;
+                    sLaunchInstallerOnResume = true;
+                }
+            });
+        }, "Fasih-UpdateDownload").start();
+    }
+
+    /** The window with the progress of the running download, and "Cancel". */
+    private static void showProgress(Activity activity) {
+        final AtomicBoolean cancelled = sDownloading;
+        if (cancelled == null || !UpdateHelper.isActivityUsable(activity)) {
             return;
         }
-        final AtomicBoolean cancelled = new AtomicBoolean(false);
         UpdateHelper.dismissActiveDialog();
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -137,41 +191,40 @@ final class StoreUpdates {
                 .setCancelable(false)
                 .setNegativeButton(R.string.update_cancel_btn, (d, which) -> {
                     cancelled.set(true);
-                    d.dismiss();
+                    if (sDownloading == cancelled) {
+                        sDownloading = null;
+                    }
+                    dismissProgress();
                 })
                 .create();
+        sProgressDialog = dialog;
+        sProgressBar = bar;
+        sProgressText = percentText;
+        updateProgress();
         UpdateHelper.setActiveDialog(dialog);
         dialog.show();
+    }
 
-        final File partFile = new File(updatesDir, "update_" + info.versionCode + ".apk.part");
-        new Thread(() -> {
-            final boolean ok = downloadApk(info, updatesDir, apk, partFile, cancelled,
-                    percent -> UpdateHelper.MAIN_HANDLER.post(() -> {
-                        if (!cancelled.get() && dialog.isShowing()) {
-                            bar.setIndeterminate(false);
-                            bar.setProgress(percent);
-                            percentText.setText(percent + "%");
-                        }
-                    }));
-            UpdateHelper.MAIN_HANDLER.post(() -> {
-                if (cancelled.get()) {
-                    return;
-                }
-                UpdateHelper.dismissActiveDialog();
-                Activity current = UpdateHelper.sActivityRef.get();
-                if (!UpdateHelper.isActivityUsable(current)) {
-                    return;
-                }
-                if (!ok || !apk.isFile()) {
-                    UpdateHelper.showMessageDialog(current, current.getString(R.string.update_download_failed));
-                } else if (UpdateHelper.sIsResumed) {
-                    launchPackageInstaller(current, apk);
-                } else {
-                    sPendingApkFile = apk;
-                    sLaunchInstallerOnResume = true;
-                }
-            });
-        }, "Fasih-UpdateDownload").start();
+    private static void updateProgress() {
+        if (sPercent >= 0 && sProgressBar != null) {
+            sProgressBar.setIndeterminate(false);
+            sProgressBar.setProgress(sPercent);
+            sProgressText.setText(sPercent + "%");
+        }
+    }
+
+    private static void dismissProgress() {
+        AlertDialog dialog = sProgressDialog;
+        sProgressDialog = null;
+        sProgressBar = null;
+        sProgressText = null;
+        if (dialog != null) {
+            try {
+                dialog.dismiss();
+            } catch (Throwable ignored) {
+                // its screen is gone
+            }
+        }
     }
 
     /**
@@ -365,7 +418,7 @@ final class StoreUpdates {
                 }
                 String name = file.getName();
                 if (name.endsWith(".part")) {
-                    if (sPendingApkFile == null) {
+                    if (sPendingApkFile == null && sDownloading == null) {
                         file.delete();
                     }
                 } else if (name.endsWith(".apk")) {

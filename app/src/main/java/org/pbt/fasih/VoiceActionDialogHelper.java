@@ -58,7 +58,12 @@ public final class VoiceActionDialogHelper {
                 labels.add(activity.getString(isPlaying ? STR_STOP_SAMPLE : STR_LISTEN_SAMPLE));
                 actionIds.add(VoiceListHelper.ACTION_ID_SAMPLE);
             }
-            boolean removable = installed && !CadenceVoices.isCadence(voice);
+            boolean own = VoiceListHelper.addedOf(voice) != null;
+            boolean removable = own || installed && !CadenceVoices.isCadence(voice);
+            if (own) {
+                labels.add(activity.getString(R.string.added_voice_edit));
+                actionIds.add(VoiceListHelper.ACTION_ID_EDIT);
+            }
             if (removable) {
                 labels.add(activity.getString(STR_DELETE));
                 actionIds.add(VoiceListHelper.ACTION_ID_DELETE);

@@ -1,0 +1,294 @@
+diff -Nru a/src/core/data_only_language.cpp b/src/core/data_only_language.cpp
+--- a/src/core/data_only_language.cpp	2026-12-23 19:36:31.575925214 +0300
++++ b/src/core/data_only_language.cpp	2026-12-23 19:39:50.854026350 +0300
+@@ -23,7 +23,10 @@
+ #include "core/item.hpp"
+ #include "core/io.hpp"
+ #include "core/data_only_language.hpp"
++#include "core/english_forms.hpp"
+ #include <cstring>
++#include <algorithm>
++#include <numeric>
+ 
+ namespace RHVoice
+ {
+@@ -218,8 +221,40 @@
+     return c_g2p_fst->translate(split_result.begin(), split_result.end(), std::back_inserter(output));
+   }
+ 
++  bool data_only_language::has_english_lexicon() const
++  {
++    return lex_fst&&!en_lex_fst&&info.get_alpha2_code()=="en";
++  }
++
++  // Fasih Android: the 's of a word ("that's", "John's", "PC's") is a sound at the end of that word; it was read as the
++  // letter's name after it ("that ess")
++  void data_only_language::decode_as_word(item& token,const std::string& token_name) const
++  {
++    if(has_english_lexicon()&&token.has_prev()&&token.prev().has_children()
++       &&(!token.has_next()||token.next().get("pos").as<std::string>()=="sym"))
++      {
++        const std::vector<utf8::uint32_t> cp=fasih_codepoints(token_name);
++        if(cp.size()==2&&fasih_apostrophe(cp[0])&&(cp[1]=='s'||cp[1]=='S'))
++          {
++            token.prev().last_child().set("possessive",true);
++            return;
++          }
++      }
++    language::decode_as_word(token,token_name);
++  }
++
+   std::vector<std::string> data_only_language::get_word_transcription(const item& word) const
+   {
++    if(!has_english_lexicon()||!word.has_feature("possessive"))
++      return get_plain_transcription(word);
++    std::vector<std::string> p=get_plain_transcription(word);
++    const auto none=[](const std::string&,std::vector<std::string>&){ return false; };
++    english_forms<decltype(none)>::add_s(p);
++    return p;
++  }
++
++  std::vector<std::string> data_only_language::get_plain_transcription(const item& word) const
++  {
+     std::vector<std::string> transcription;
+     std::string name=word.get("name").as<std::string>();
+     if(en_lex_fst && is_latin_word(name))
+@@ -231,6 +266,16 @@
+       }
+         if(word.has_feature("lseq"))
+       {
++        // Fasih Android: the s of PCs, PDFs is the plural's, not a letter
++        const std::string cname=has_english_lexicon()&&word.has_feature("cname")?word.get("cname").as<std::string>():std::string();
++        if(cname.size()>=3&&cname.back()=='s'&&std::all_of(cname.begin(),cname.end()-1,[](char c){ return c>='A'&&c<='Z'; }))
++          {
++            name.pop_back();
++            lseq_fst.translate(str::utf8_string_begin(name),str::utf8_string_end(name),std::back_inserter(transcription));
++            const auto none=[](const std::string&,std::vector<std::string>&){ return false; };
++            english_forms<decltype(none)>::add_s(transcription);
++            return transcription;
++          }
+         lseq_fst.translate(str::utf8_string_begin(name),str::utf8_string_end(name),std::back_inserter(transcription));
+         return transcription;
+       }
+@@ -252,6 +297,23 @@
+ 	if(lex_fst!=nullptr) {
+ 	  if(lex_fst->translate(g2p_input.begin(), g2p_input.end(), std::back_inserter(tmp)))
+ 	    return tmp;
++	  if(has_english_lexicon()) {
++	    // Fasih Android: a word made from one the lexicon has (recents, hashtags, organised)
++	    const auto lookup=[this](const std::string& w,std::vector<std::string>& out)
++	      { return lex_fst->translate(str::utf8_string_begin(w),str::utf8_string_end(w),std::back_inserter(out)); };
++	    const english_forms<decltype(lookup)> forms(lookup);
++	    const std::string w=std::accumulate(g2p_input.begin(),g2p_input.end(),std::string());
++	    tmp.clear();
++	    if(forms.derive(w,tmp))
++	      return tmp;
++	    tmp.clear();
++	    if(english_forms<decltype(lookup)>::plural_s(w)) {
++	      g2p_fst.translate(g2p_input.begin(),g2p_input.end()-1,std::back_inserter(tmp));
++	      english_forms<decltype(lookup)>::add_s(tmp);
++	      if(!tmp.empty())
++	        return tmp;
++	    }
++	  }
+ 	  if(try_compound(g2p_input, tmp)) {
+ 	    return tmp;
+ 	  }
+diff -Nru a/src/include/core/data_only_language.hpp b/src/include/core/data_only_language.hpp
+--- a/src/include/core/data_only_language.hpp	2026-12-23 19:36:31.579061123 +0300
++++ b/src/include/core/data_only_language.hpp	2026-12-23 19:38:23.644886057 +0300
+@@ -65,8 +65,12 @@
+ 
+     std::vector<std::string> get_word_transcription(const item& word) const;
+   private:
++    std::vector<std::string> get_plain_transcription(const item& word) const;
+ 
+     void before_g2p(utterance& u) const;
++    // Fasih Android: English with a lexicon of its own (Arthur's British English)
++    bool has_english_lexicon() const;
++    void decode_as_word(item& token,const std::string& token_name) const;
+     bool try_compound(const std::vector<std::string>& input, std::vector<std::string>& output) const;
+ 
+     const data_only_language_info& info;
+diff -Nru a/src/include/core/english_forms.hpp b/src/include/core/english_forms.hpp
+--- a/src/include/core/english_forms.hpp	1970-01-01 02:00:00.000000000 +0200
++++ b/src/include/core/english_forms.hpp	2026-12-23 19:38:23.646780038 +0300
+@@ -0,0 +1,178 @@
++#ifndef RHVOICE_ENGLISH_FORMS_HPP
++#define RHVOICE_ENGLISH_FORMS_HPP
++
++#include <initializer_list>
++#include <string>
++#include <vector>
++
++namespace RHVoice
++{
++  // Fasih Android: how a word missing from an English lexicon is said when the lexicon has the word it is made from.
++  // The British lexicon (Arthur) lacks many plurals, past forms and British spellings; its letter rules then read
++  // "recents" as "reckents", though it knows "recent". Phones are those of the lexicon, with their stress digits.
++  // Lookup: bool(const std::string& word,std::vector<std::string>& phones), true when the lexicon has the word.
++  template<class Lookup> class english_forms
++  {
++  public:
++    typedef std::vector<std::string> phones;
++
++    explicit english_forms(const Lookup& lookup_):
++      lookup(lookup_)
++    {
++    }
++
++    // false when no rule applies
++    bool derive(const std::string& w,phones& out) const
++    {
++      // didn't, hasn't: the verb and "nt"; written without the apostrophe too
++      for(const char* v: {"did","does","is","was","were","has","have","had","could","would","should","must","might","need","are"})
++        if((w==std::string(v)+"n't"||w==std::string(v)+"nt")&&(known(std::string(v)+"n't",out)||known(v,out)))
++          {
++            if(base(out.back())!="t"||out.size()<2||base(out[out.size()-2])!="n") { out.push_back("ax"); out.push_back("n"); out.push_back("t"); }
++            return true;
++          }
++      for(char c: w)
++        if((c<'a'||c>'z')) return false;
++      return variant(w,out)||form(w,out,0);
++    }
++
++    // the plural, possessive or third person ending after the given phones
++    static void add_s(phones& p)
++    {
++      if(p.empty()) return;
++      const std::string q=base(p.back());
++      if(one_of(q,{"s","z","sh","zh","ch","jh"})) { p.push_back("ih0"); p.push_back("z"); }
++      else p.push_back(one_of(q,{"p","t","k","f","th"})?"s":"z");
++    }
++
++    // an s that ends a plural or a verb rather than the word itself (glass, virus, basis)
++    static bool plural_s(const std::string& w)
++    {
++      return w.size()>=4&&w.back()=='s'&&!ends(w,"ss")&&!ends(w,"us")&&!ends(w,"sis");
++    }
++
++  private:
++    const Lookup& lookup;
++
++    static bool ends(const std::string& w,const char* s)
++    {
++      const std::string e(s);
++      return w.size()>=e.size()&&w.compare(w.size()-e.size(),e.size(),e)==0;
++    }
++
++    static bool one_of(const std::string& x,std::initializer_list<const char*> l)
++    {
++      for(const char* a: l) if(x==a) return true;
++      return false;
++    }
++
++    static std::string base(std::string p)
++    {
++      while(p.size()>1&&p.back()>='0'&&p.back()<='2') p.pop_back();
++      return p;
++    }
++
++    // r is heard between a word that ends in it and a vowel (share, sharing)
++    static void link(const std::string& b,phones& p)
++    {
++      if((ends(b,"r")||ends(b,"re"))&&!p.empty()&&one_of(base(p.back()),{"ax","er","ea","ia","ao","aa","ua"})) p.push_back("r");
++    }
++
++    bool known(const std::string& w,phones& out) const
++    {
++      out.clear();
++      return lookup(w,out)&&!out.empty();
++    }
++
++    // British spelling to the lexicon's (organise, flavour, offence, litre, analyse)
++    bool variant(const std::string& w,phones& out) const
++    {
++      static const char* const pairs[][2]={
++        {"isation","ization"},{"isations","izations"},{"isational","izational"},{"ise","ize"},{"ises","izes"},{"ised","ized"},{"ising","izing"},{"iser","izer"},{"isers","izers"},
++        {"yse","yze"},{"ysed","yzed"},{"ysing","yzing"},{"our","or"},{"ours","ors"},{"oured","ored"},{"ouring","oring"},{"oural","oral"},{"ourite","orite"},{"ourites","orites"},{"ourful","orful"},{"ourable","orable"},{"ourless","orless"},
++        {"ence","ense"},{"ences","enses"},{"tre","ter"},{"tres","ters"},{"bre","ber"},{"elled","eled"},{"elling","eling"},{"ellor","elor"},{"ellors","elors"},{"ller","ler"},{"llers","lers"},{"alled","aled"},{"alling","aling"},{"ogue","og"},{"ogues","ogs"}};
++      if(w.size()>=5)
++        for(const auto& p: pairs)
++          if(ends(w,p[0])&&w.size()>=std::string(p[0]).size()+2&&known(w.substr(0,w.size()-std::string(p[0]).size())+p[1],out)) return true;
++      return false;
++    }
++
++    bool look(const std::string& b,phones& out,int depth) const
++    {
++      if(b.size()<3) return false;
++      return known(b,out)||variant(b,out)||(depth<2&&form(b,out,depth+1));
++    }
++
++    // the words a form in -ed, -ing or -er may come from, the likelier first
++    static std::vector<std::string> stems(const std::string& b)
++    {
++      const size_t n=b.size();
++      if(n<2) return {};
++      if(n>3&&b[n-1]==b[n-2])
++        {
++          const std::string single=b.substr(0,n-1);
++          if(std::string("aeiouylsz").find(b[n-1])==std::string::npos) return {single,b};
++          return {b,single};
++        }
++      if(b[n-1]=='w'||b[n-1]=='x'||b[n-1]=='y'||ends(b,"ck")||ends(b,"sh")||ends(b,"ch")) return {b,b+"e"};
++      return {b+"e",b};
++    }
++
++    bool form(const std::string& w,phones& out,int depth) const
++    {
++      const size_t n=w.size();
++      if(plural_s(w))
++        {
++          std::vector<std::string> c;
++          if(n>4&&ends(w,"ies")) c.push_back(w.substr(0,n-3)+"y");
++          c.push_back(w.substr(0,n-1));
++          if(ends(w,"ses")||ends(w,"xes")||ends(w,"zes")||ends(w,"ches")||ends(w,"shes")||ends(w,"oes")) c.push_back(w.substr(0,n-2));
++          for(const auto& b: c) if(look(b,out,depth)) { add_s(out); return true; }
++        }
++      if(n>=5&&ends(w,"ed"))
++        {
++          std::vector<std::string> c=stems(w.substr(0,n-2));
++          if(ends(w,"ied")) c.insert(c.begin(),w.substr(0,n-3)+"y");
++          for(const auto& b: c)
++            if(look(b,out,2))
++              {
++                const std::string q=base(out.back());
++                if(q=="t"||q=="d") { out.push_back("ih0"); out.push_back("d"); }
++                else out.push_back(one_of(q,{"p","k","f","th","s","sh","ch"})?"t":"d");
++                return true;
++              }
++        }
++      if(n>=6&&ends(w,"ing"))
++        for(const auto& b: stems(w.substr(0,n-3)))
++          if(look(b,out,2)) { link(b,out); out.push_back("ih0"); out.push_back("ng"); return true; }
++      if(n>=6&&ends(w,"ly")&&look(w.substr(0,n-2),out,depth))
++        {
++          const size_t m=out.size();
++          if(ends(w,"ically")&&m>2&&base(out[m-2])=="ax") { out.resize(m-2); out.push_back("l"); }
++          else if(ends(w,"edly")&&m>2&&out.back()=="d"&&base(out[m-2])!="ih") { out.back()="ih0"; out.push_back("d"); }
++          if(out.back()=="l") out.pop_back();
++          out.push_back("l"); out.push_back("ih0");
++          return true;
++        }
++      if(n>=7&&ends(w,"ness"))
++        {
++          std::vector<std::string> c(1,w.substr(0,n-4));
++          if(w[n-5]=='i') c.insert(c.begin(),w.substr(0,n-5)+"y");
++          for(const auto& b: c)
++            if(look(b,out,depth)) { out.push_back("n"); out.push_back("ax"); out.push_back("s"); return true; }
++        }
++      if(n>=6&&w.compare(0,2,"un")==0&&look(w.substr(2),out,depth))
++        {
++          const std::string q=base(out.front());
++          out.insert(out.begin(),(q=="k"||q=="g")?"ng":"n");
++          out.insert(out.begin(),"ah0");
++          return true;
++        }
++      if(n>=6&&ends(w,"er"))
++        for(const auto& b: stems(w.substr(0,n-2)))
++          if(look(b,out,2)) { link(b,out); out.push_back("ax"); return true; }
++      return false;
++    }
++  };
++}
++#endif

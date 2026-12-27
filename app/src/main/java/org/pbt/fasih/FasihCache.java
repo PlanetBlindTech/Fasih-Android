@@ -89,7 +89,13 @@ public final class FasihCache {
         }
     }
 
-    private static String catalogKey(Context context) {
+    /** Changes with every {@link #invalidate}: what was worked out from the voices' files before may no longer hold. */
+    static int generation() {
+        return sGeneration;
+    }
+
+    /** Which catalog file is there now. */
+    static String catalogKey(Context context) {
         try {
             File f = new File(new File(context.getFilesDir(), "cache"), UnitsPackageHelper.UNIFIED_CACHE_FILE);
             if (!f.isFile()) {
@@ -379,8 +385,8 @@ public final class FasihCache {
     }
 
     /**
-     * The voices advertised to Android. While the bundled Zayd voice is still being copied on
-     * first launch its folder is not valid yet; advertising it keeps an Arabic voice in the list
+     * The voices advertised to Android. While the bundled voices (Zayd and the English BDL) are still being
+     * copied on first launch their folders are not valid yet; advertising them keeps an Arabic voice in the list
      * (and TextToSpeech.setLanguage() from failing with LANG_NOT_SUPPORTED) during that window.
      */
     public static List<Voice> androidVoices(Context context, List<Voice> fromCatalog) {
@@ -394,10 +400,23 @@ public final class FasihCache {
             if (context != null && bundledZaydAvailable(context)) {
                 out.add(0, new Voice(VoiceCatalog.BUNDLED_ZAYD_SYSTEM_NAME, new Locale("ar"), Voice.QUALITY_HIGH,
                         Voice.LATENCY_NORMAL, false, new HashSet<String>()));
+                if (!hasVoice(out, VoiceCatalog.BUNDLED_ENGLISH_NAME)) {
+                    out.add(new Voice(VoiceCatalog.BUNDLED_ENGLISH_NAME, Locale.US, Voice.QUALITY_HIGH,
+                            Voice.LATENCY_NORMAL, false, new HashSet<String>()));
+                }
             }
         } catch (Throwable ignored) {
         }
         return out;
+    }
+
+    private static boolean hasVoice(List<Voice> voices, String name) {
+        for (Voice voice : voices) {
+            if (name.equalsIgnoreCase(voice.getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static int validVoiceName(Context context, String name, int fromCatalog) {
@@ -406,7 +425,8 @@ public final class FasihCache {
         }
         try {
             if (context != null && name != null
-                    && ("zayd".equalsIgnoreCase(name.trim()) || VoiceCatalog.BUNDLED_ZAYD_SYSTEM_NAME.equalsIgnoreCase(name.trim()))
+                    && ("zayd".equalsIgnoreCase(name.trim()) || VoiceCatalog.BUNDLED_ZAYD_SYSTEM_NAME.equalsIgnoreCase(name.trim())
+                    || VoiceCatalog.BUNDLED_ENGLISH_NAME.equalsIgnoreCase(name.trim()))
                     && CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) == 0
                     && bundledZaydAvailable(context)) {
                 return 0;
@@ -415,5 +435,4 @@ public final class FasihCache {
         }
         return fromCatalog;
     }
-
 }

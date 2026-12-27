@@ -3,6 +3,7 @@ package org.pbt.fasih;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
@@ -29,7 +30,7 @@ public final class NumberRoutingHelper {
     private static final char PRIVATE_USE_LAST = '';
 
     private static final String AUTO = "context_auto";
-    private static final String HOUR_LABEL = "السَّاعَةُ ";
+    static final String HOUR_LABEL = "السَّاعَةُ ";
     private static final String AND = " وَ";
     private static final String OF = " مِنْ ";
     private static final String MORNING = "صَبَاحًا";
@@ -87,7 +88,6 @@ public final class NumberRoutingHelper {
     private static final Pattern PAT_PERCENT_SAFE = Pattern.compile(NOT_AFTER_NUMBER + AMOUNT + "\\s*%");
     private static final Pattern PAT_PERMILLE_SAFE = Pattern.compile(NOT_AFTER_NUMBER + AMOUNT + "\\s*‰");
     private static final Pattern PAT_PERCENT_ARABIC = Pattern.compile(NOT_AFTER_NUMBER + AMOUNT + "\\s*٪");
-    private static final Pattern PAT_VERSION_V = Pattern.compile("(?i)\\b[vV](\\d+(?:\\.\\d+)*)\\b");
     /** Version-like numbers: 1.2.3 */
     private static final Pattern PAT_MULTIDOT = Pattern.compile("\\b(\\d+(?:\\.\\d+){2,})\\b");
     /** "الـ5" */
@@ -105,8 +105,15 @@ public final class NumberRoutingHelper {
         public final String text;
         public final String voice;
         public final boolean isArabic;
+        /** Not a number but a text in letters of its own, for the voice chosen for these ({@link ScriptVoices}). */
+        final boolean script;
 
         public NumberSlot(String text, String voice, boolean isArabic) {
+            this(text, voice, isArabic, false);
+        }
+
+        NumberSlot(String text, String voice, boolean isArabic, boolean script) {
+            this.script = script;
             this.text = text == null ? "" : text;
             this.voice = voice;
             this.isArabic = isArabic;
@@ -132,6 +139,12 @@ public final class NumberRoutingHelper {
     public static char allocateSlot(String text, String voice, boolean isArabic) {
         int slot = (NEXT_SLOT.getAndIncrement() & Integer.MAX_VALUE) % SLOT_COUNT;
         SLOTS.put(slot, new NumberSlot(text, voice, isArabic));
+        return (char) (SLOT_BASE + slot);
+    }
+
+    static char allocateScriptSlot(String text, String voice) {
+        int slot = (NEXT_SLOT.getAndIncrement() & Integer.MAX_VALUE) % SLOT_COUNT;
+        SLOTS.put(slot, new NumberSlot(text, voice, false, true));
         return (char) (SLOT_BASE + slot);
     }
 
@@ -271,6 +284,19 @@ public final class NumberRoutingHelper {
      * @param diacritize      diacritize the written-out numbers
      * @param pausalEnding    use a pausal ending on a number that ends the text
      */
+    /**
+     * An English (Latin) text, with no Arabic letter in it, keeps its numbers in English even when a
+     * separate Arabic voice reads numbers: "wait 4 seconds", "45%" are read by the voice of that text, not by the
+     * Arabic number voice. A text without letters ("50%") counts as English when the text around it is.
+     */
+    public static boolean latinContext(String text) {
+        if (text == null || BilingualSegmenter.hasArabic(text)) {
+            return false;
+        }
+        return BilingualSegmenter.hasLatin(text)
+                || BilingualSegmenter.getContextScript() == BilingualSegmenter.SCRIPT_SECONDARY;
+    }
+
     public static String routeNumbers(RHVoiceService service, String text, String voice,
                                       boolean voiceIsArabic, boolean diacritize, boolean pausalEnding) {
         if (text == null || text.isEmpty() || voice == null || voice.isEmpty() || AUTO.equalsIgnoreCase(voice)) {
@@ -634,8 +660,13 @@ public final class NumberRoutingHelper {
                             : match.amountRaw.replace(',', '.').replace('،', '.').replace('٫', '.');
                     int dot = amount.indexOf('.');
                     String whole = dot < 0 ? amount : amount.substring(0, dot);
-                    sb.append(allocateSlot(piece(ArabicTextNormalizer.ArNorm.cardinal(whole), false), voice, true));
-                    sb.append(' ').append(match.unitArabic);
+                    String[] noun = AddonNumbers.moneyNoun(whole, match.unitArabic, digits, match.start);
+                    if (noun != null && noun[0] != null) {
+                        sb.append(allocateSlot(piece(noun[0], false), voice, true));
+                    } else {
+                        sb.append(allocateSlot(piece(ArabicTextNormalizer.ArNorm.cardinal(whole), false), voice, true));
+                        sb.append(' ').append(noun != null ? noun[1] : match.unitArabic);
+                    }
                     if (dot >= 0) {
                         String fraction = amount.substring(dot + 1);
                         if (!fraction.isEmpty() && !isAllZeros(fraction)) {
@@ -768,168 +799,12 @@ public final class NumberRoutingHelper {
 
     // Date and time expansion for the Arabic normalizer
 
-    /** Writes out dates (2024-01-15, 15/01/2024, 15.01.2024) in Arabic. */
-    public static String expandDatesArNorm(String text) {
-        if (text == null) {
-            return null;
-        }
-        Matcher m = PAT_DATE_YMD.matcher(text);
-        StringBuffer sb = new StringBuffer();
-        while (m.find()) {
-            int year = Integer.parseInt(m.group(1));
-            int month = Integer.parseInt(m.group(3));
-            int day = Integer.parseInt(m.group(4));
-            String words = isValidDayMonth(day, month) ? dateWordsArNorm(day, month, year) : m.group(0);
-            m.appendReplacement(sb, Matcher.quoteReplacement(words));
-        }
-        m.appendTail(sb);
-
-        m = PAT_DATE_DMY_SLASH.matcher(sb.toString());
-        sb = new StringBuffer();
-        while (m.find()) {
-            int day = Integer.parseInt(m.group(1));
-            int month = Integer.parseInt(m.group(3));
-            int year = Integer.parseInt(m.group(4));
-            String words;
-            if (isValidDayMonth(day, month)) {
-                if (year < 100) {
-                    year += year < 50 ? 2000 : 1900;
-                }
-                words = dateWordsArNorm(day, month, year);
-            } else {
-                words = m.group(0);
-            }
-            m.appendReplacement(sb, Matcher.quoteReplacement(words));
-        }
-        m.appendTail(sb);
-
-        m = PAT_DATE_DMY_DOT.matcher(sb.toString());
-        sb = new StringBuffer();
-        while (m.find()) {
-            int day = Integer.parseInt(m.group(1));
-            int month = Integer.parseInt(m.group(2));
-            int year = Integer.parseInt(m.group(3));
-            String words = isValidDayMonth(day, month) ? dateWordsArNorm(day, month, year) : m.group(0);
-            m.appendReplacement(sb, Matcher.quoteReplacement(words));
-        }
-        m.appendTail(sb);
-        return sb.toString();
-    }
-
-    private static boolean isValidDayMonth(int day, int month) {
-        return day >= 1 && day <= 31 && month >= 1 && month <= 12;
-    }
-
-    private static String dateWordsArNorm(int day, int month, int year) {
-        return ArabicTextNormalizer.ArNorm.ordinalDefinite(day, false) + OF + MONTHS[month] + " "
-                + ArabicTextNormalizer.ArNorm.cardinal(year);
-    }
-
-    /** Writes out times (10:30 م, الساعة 5, 7pm) in Arabic. */
-    public static String expandTimesArNorm(String text) {
-        if (text == null) {
-            return null;
-        }
-        Matcher m = PAT_TIME_COLON.matcher(text);
-        StringBuffer sb = new StringBuffer();
-        while (m.find()) {
-            int hour = Integer.parseInt(m.group(2));
-            int minute = Integer.parseInt(m.group(3));
-            int second = m.group(4) != null ? Integer.parseInt(m.group(4)) : -1;
-            String words;
-            if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second > 59) {
-                words = m.group(0);
-            } else {
-                String label = m.group(1) == null ? "" : HOUR_LABEL;
-                String suffix = classifyArabicTimeSuffix(m.group(5));
-                if (hour == 0) {
-                    if (suffix.isEmpty()) {
-                        suffix = MIDNIGHT;
-                    }
-                    hour = 12;
-                } else if (hour == 12) {
-                    if (suffix.isEmpty()) {
-                        suffix = NOON;
-                    }
-                } else if (hour > 12) {
-                    hour -= 12;
-                    if (suffix.isEmpty()) {
-                        suffix = EVENING;
-                    }
-                } else if (suffix.isEmpty() && m.group(2).startsWith("0")) {
-                    suffix = MORNING;
-                }
-                StringBuilder out = new StringBuilder();
-                out.append(label).append(hourWordsArNorm(hour));
-                String minuteWords = ArabicTextNormalizer.ArNorm.getDiacMinute(minute);
-                if (!minuteWords.isEmpty()) {
-                    out.append(' ').append(minuteWords);
-                }
-                String secondWords = second > 0 ? ArabicCountHelper.clockSeconds(second) : null;
-                if (secondWords != null) {
-                    out.append(' ').append(secondWords);
-                }
-                if (!suffix.isEmpty()) {
-                    out.append(' ').append(suffix);
-                }
-                words = out.toString();
-            }
-            m.appendReplacement(sb, Matcher.quoteReplacement(words));
-        }
-        m.appendTail(sb);
-
-        m = PAT_TIME_SINGLE.matcher(sb.toString());
-        sb = new StringBuffer();
-        while (m.find()) {
-            int hour = Integer.parseInt(m.group(2));
-            String words;
-            if (hour < 1 || hour > 24) {
-                words = m.group(0);
-            } else {
-                String suffix = classifyArabicTimeSuffix(m.group(3));
-                if (hour == 24) {
-                    if (suffix.isEmpty()) {
-                        suffix = MIDNIGHT;
-                    }
-                    hour = 12;
-                } else if (hour == 12) {
-                    if (suffix.isEmpty()) {
-                        suffix = NOON;
-                    }
-                } else if (hour > 12) {
-                    hour -= 12;
-                    if (suffix.isEmpty()) {
-                        suffix = EVENING;
-                    }
-                }
-                words = HOUR_LABEL + hourWordsArNorm(hour) + (suffix.isEmpty() ? "" : " " + suffix);
-            }
-            m.appendReplacement(sb, Matcher.quoteReplacement(words));
-        }
-        m.appendTail(sb);
-
-        m = PAT_TIME_STANDALONE.matcher(sb.toString());
-        sb = new StringBuffer();
-        while (m.find()) {
-            int hour = Integer.parseInt(m.group(1));
-            String suffix = classifyArabicTimeSuffix(m.group(2));
-            String words = hourWordsArNorm(hour) + (suffix.isEmpty() ? "" : " " + suffix);
-            m.appendReplacement(sb, Matcher.quoteReplacement(words));
-        }
-        m.appendTail(sb);
-        return sb.toString();
-    }
-
-    private static String hourWordsArNorm(int hour) {
-        return hour >= 1 && hour <= 12 ? DIAC_ORDINAL_HOURS[hour] : String.valueOf(hour);
-    }
-
     /** "ص", "صباحا", "am" → morning; "م", "مساء", "pm" → evening; otherwise "". */
     private static String classifyArabicTimeSuffix(String suffix) {
         if (suffix == null || suffix.isEmpty()) {
             return "";
         }
-        String lower = suffix.toLowerCase();
+        String lower = suffix.toLowerCase(Locale.ROOT);
         if (lower.contains("ص") || lower.contains("am") || lower.contains("a.m")) {
             return MORNING;
         }
@@ -971,7 +846,7 @@ public final class NumberRoutingHelper {
         if ("0".equals(fraction) || "00".equals(fraction)) {
             return whole + DECIMAL_ZERO;
         }
-        return whole + DECIMAL_COMMA + ArabicTextNormalizer.ArNorm.spellDigits(fraction);
+        return whole + DECIMAL_COMMA + ArabicTextNormalizer.ArNorm.fractionWords(fraction);
     }
 
     /** Amount for a foreign voice: ASCII digits, "." as decimal point, "," only for thousands. */

@@ -1,0 +1,11 @@
+--- a/src/hts_engine/HTS_pstream.c
++++ b/src/hts_engine/HTS_pstream.c
+@@ -425,7 +425,7 @@
+ 															prev_first_bound = TRUE;
+ 											 }
+                      	 for (shift = pst->win_l_width[k]; shift <= pst->win_r_width[k]; shift++)
+-                        	if ( pst->msd_flag[frame + shift] != TRUE) {
++                        	if ((int) frame + shift < 0 || (int) pss->total_frame <= (int) frame + shift || pst->msd_flag[frame + shift] != TRUE) {
+                           	prev_msd_bound = TRUE;
+                            	break;
+                         	}

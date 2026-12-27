@@ -72,6 +72,25 @@ int main(int argc, char** argv) {
     assert(barq_get_weight(eng, 0) == w0);
     barq_set_restore_spelling(eng, 1);
 
+    /* Orthography style_flags + per-call BarqOptions API */
+    assert(barq_get_style_flags(eng) == BARQ_STYLE_DEFAULT);
+    BarqOptions opts;
+    opts.struct_size = (uint32_t)sizeof(BarqOptions);
+    opts.opt_flags = BARQ_OPT_RESTORE_SPELLING;
+    opts.style_flags = BARQ_STYLE_LUNAR_SUKUN_FORCE | BARQ_STYLE_HAMZA_I_KASRA;
+    size_t ex_len = 0;
+    char* out_ex = barq_diacritize_ex(eng, sample, strlen(sample), &opts, &ex_len);
+    assert(out_ex != NULL && ex_len > 0 && strlen(out_ex) == ex_len);
+
+    char ex_buf[512];
+    size_t ex_into_len = 0;
+    assert(barq_diacritize_into_ex(eng, sample, strlen(sample), &opts, ex_buf, sizeof(ex_buf), &ex_into_len) == 1);
+    assert(ex_into_len == ex_len && strcmp(ex_buf, out_ex) == 0);
+    barq_free_str(out_ex);
+
+    /* Default engine style_flags unchanged after per-call *_ex */
+    assert(barq_get_style_flags(eng) == BARQ_STYLE_DEFAULT);
+
     barq_free_str(out1);
     tashkeel_free_str(out2);
     barq_destroy(eng);

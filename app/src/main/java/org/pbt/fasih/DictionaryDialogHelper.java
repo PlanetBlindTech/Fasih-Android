@@ -81,7 +81,7 @@ public final class DictionaryDialogHelper {
         if (spinner == null) {
             return;
         }
-        String[] labels = {
+        final String[] labels = {
                 context.getString(R.string.dict_type_replace),
                 context.getString(R.string.dict_regex),
                 context.getString(R.string.dict_type_ignore)};
@@ -90,10 +90,18 @@ public final class DictionaryDialogHelper {
         spinner.setAdapter(adapter);
         applyType(originalLayout, replacementLayout, help, type);
         spinner.setSelection(type, false);
+        // the list says its own name with what is chosen; the text above it is only for the eye
+        final String title = context.getString(R.string.dict_entry_type) + " ";
+        spinner.setContentDescription(title + labels[type]);
+        final View label = dialogView.findViewById(R.id.tv_entry_type_label);
+        if (label != null) {
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 applyType(originalLayout, replacementLayout, help, position);
+                spinner.setContentDescription(title + labels[position]);
                 if (remember) {
                     try {
                         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);

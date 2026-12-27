@@ -6,13 +6,11 @@ import android.content.SharedPreferences;
 import android.preference.PreferenceManager;
 import android.view.View;
 import android.widget.CompoundButton;
-import android.widget.Spinner;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 
 /**
  * Binds the "text preprocessing and diacritization settings" screen: diacritization and its model,
- * the punctuation level, emojis, the voices for numbers and emojis, and "use custom pronunciation
- * rules" with the entry to those rules.
+ * the punctuation level, emojis, and "use custom pronunciation rules" with the entry to those rules.
  */
 public final class PreprocessingSettingsHelper {
 
@@ -66,12 +64,7 @@ public final class PreprocessingSettingsHelper {
         Runnable changed = () -> notifyChange(activity);
         // the general level; each voice keeps its own while "independent settings for each voice" is on
         PunctuationLevelSetting.bind(activity, SymbolReadingHelper.PREF_LEVEL, changed);
-        SettingsBinder.bindSwitch(activity, R.id.switch_read_emojis, prefs, DictionaryManager.PREF_READ_EMOJIS, true,
-                () -> {
-                    VoiceCustomizationHelper.updateVoiceCards(activity);
-                    notifyChange(activity);
-                });
-        VoiceCustomizationHelper.setupVoiceCards(activity);
+        SettingsBinder.bindSwitch(activity, R.id.switch_read_emojis, prefs, DictionaryManager.PREF_READ_EMOJIS, true, changed);
 
         CompoundButton custom = activity.findViewById(R.id.switch_custom_rules);
         if (custom != null) {
@@ -80,7 +73,7 @@ public final class PreprocessingSettingsHelper {
             custom.setContentDescription(activity.getString(R.string.custom_rules_title) + ". "
                     + activity.getString(R.string.custom_rules_summary));
             custom.setOnCheckedChangeListener((button, checked) -> {
-                prefs.edit().putBoolean(PronunciationRules.PREF_CUSTOM, checked).commit();
+                prefs.edit().putBoolean(PronunciationRules.PREF_CUSTOM, checked).apply();
                 PronunciationRules.reload(activity);
                 updateUi(activity);
                 notifyChange(activity);
@@ -95,8 +88,7 @@ public final class PreprocessingSettingsHelper {
 
     /**
      * The model card only while diacritization is on, the punctuation level only while the voices
-     * do not each have their own, the emoji voice only while emojis are read, and the entry to the
-     * rules only while the custom rules are used.
+     * do not each have their own, and the entry to the rules only while the custom rules are used.
      */
     public static void updateUi(Activity activity) {
         if (activity == null) {
@@ -122,7 +114,6 @@ public final class PreprocessingSettingsHelper {
         if (punctuation != null) {
             punctuation.setVisibility(VoiceSettings.isEnabled(activity) ? View.GONE : View.VISIBLE);
         }
-        VoiceCustomizationHelper.updateVoiceCards(activity);
         View rules = activity.findViewById(R.id.btn_pronunciation_rules);
         if (rules != null) {
             rules.setVisibility(PronunciationRules.isCustom(PreferenceManager.getDefaultSharedPreferences(activity))

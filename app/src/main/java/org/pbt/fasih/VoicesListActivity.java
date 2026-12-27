@@ -28,6 +28,8 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
     private volatile boolean destroyed = false;
     private TextView emptyFilterView;
     private TextView filterButton;
+    /** What the search box holds, or "". */
+    private String query = "";
     private final VoiceFilter filter = new VoiceFilter();
     private String langId;
     private VoiceCatalogData.LanguageSpec languageSpec;
@@ -35,8 +37,8 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private VoiceManagerHelper.VoiceSampleController sampleController;
     private final List<VoiceCatalogData.VoiceSpec> voices = new ArrayList<>();
-    /** The Cadence voice package is shown as the first row (its own row type, without actions). */
-    private boolean showPackage;
+    /** The voice packages shown as the first rows (a row type of their own). */
+    private final List<VoicePackage> packages = new ArrayList<>();
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -85,6 +87,8 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
             });
         }
         this.emptyFilterView = (TextView) findViewById(R.id.vm_filter_empty);
+        androidx.core.view.ViewCompat.setAccessibilityLiveRegion(this.emptyFilterView,
+                androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE);
 
         this.sampleController = new VoiceManagerHelper.VoiceSampleController(this, this);
         this.listView = (ListView) findViewById(R.id.vm_list);
@@ -92,8 +96,50 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         if (this.listView != null) {
             this.listView.setAdapter(this.adapter);
         }
-        updateFilterButtonLabel();
-        loadLanguageAndVoices();
+        updateFilterButtonLabel();        // the list itself is filled in onResume
+    }
+
+    /** "Search", as in the dictionary: what is found shows at once while typing. */
+    @Override
+    public boolean onCreateOptionsMenu(android.view.Menu menu) {
+        getMenuInflater().inflate(R.menu.voices_list, menu);
+        android.view.MenuItem item = menu.findItem(R.id.action_search);
+        androidx.appcompat.widget.SearchView box = (androidx.appcompat.widget.SearchView) item.getActionView();
+        box.setQueryHint(getString(R.string.voice_search_hint));
+        box.setOnQueryTextListener(new androidx.appcompat.widget.SearchView.OnQueryTextListener() {
+            @Override
+            public boolean onQueryTextSubmit(String text) {
+                box.clearFocus();       // the keyboard goes, the results stay
+                return true;
+            }
+
+            @Override
+            public boolean onQueryTextChange(String text) {
+                search(text);
+                return true;
+            }
+        });
+        item.setOnActionExpandListener(new android.view.MenuItem.OnActionExpandListener() {
+            @Override
+            public boolean onMenuItemActionExpand(android.view.MenuItem i) {
+                return true;
+            }
+
+            @Override
+            public boolean onMenuItemActionCollapse(android.view.MenuItem i) {
+                search("");
+                return true;
+            }
+        });
+        return true;
+    }
+
+    private void search(String text) {
+        String now = text == null ? "" : text.trim();
+        if (!now.equals(this.query)) {
+            this.query = now;
+            applyActiveFilter();
+        }
     }
 
     @Override
@@ -108,7 +154,8 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
     public void onResume() {
         super.onResume();
         VoiceDownloadService.addListener(this);
-        CadencePackage.addListener(this.packageListener);
+        VoicePackage.addListener(this.packageListener);
+        AssetExtractor.whenReady(this, this::loadLanguageAndVoices);
         loadLanguageAndVoices();
         CatalogAutoRefreshHelper.refreshOnResume(this, new Runnable() {
             @Override
@@ -123,7 +170,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
     @Override
     public void onPause() {
         VoiceDownloadService.removeListener(this);
-        CadencePackage.removeListener(this.packageListener);
+        VoicePackage.removeListener(this.packageListener);
         if (this.sampleController != null) {
             this.sampleController.stop();
         }
@@ -142,20 +189,23 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
     }
 
     @Override
-    public void onSampleStateChanged(String voiceId, boolean playing) {
+    public void onSampleStateChanged(String voiceId, boolean failed) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             final String vId = voiceId;
-            final boolean p = playing;
+            final boolean f = failed;
             this.mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    onSampleStateChanged(vId, p);
+                    onSampleStateChanged(vId, f);
                 }
             });
             return;
         }
         if (!this.destroyed && !isFinishing() && !isDestroyed() && this.adapter != null) {
             this.adapter.notifyDataSetChanged();
+            if (failed) {
+                Toast.makeText(this, R.string.voice_sample_failed, Toast.LENGTH_LONG).show();
+            }
         }
     }
 
@@ -242,9 +292,12 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
             }
         }
         // A group the list cannot use is not offered.
-        boolean bothQualities = VoiceListHelper.hasCompactAndPremiumQualities(this, this.allVoices);
+        boolean bothQualities = qualitiesInList() > 1;
         quality.setVisibility(bothQualities ? View.VISIBLE : View.GONE);
         view.findViewById(R.id.tv_filter_quality_title).setVisibility(bothQualities ? View.VISIBLE : View.GONE);
+        view.findViewById(R.id.rb_quality_compact).setVisibility(hasQuality(VoiceFilter.COMPACT) ? View.VISIBLE : View.GONE);
+        view.findViewById(R.id.rb_quality_premium).setVisibility(hasQuality(VoiceFilter.PREMIUM) ? View.VISIBLE : View.GONE);
+        view.findViewById(R.id.rb_quality_neural).setVisibility(hasQuality(VoiceFilter.NEURAL) ? View.VISIBLE : View.GONE);
         boolean anyBilingual = VoiceFilter.anyBilingual(this, this.allVoices);
         bilingual.setVisibility(anyBilingual ? View.VISIBLE : View.GONE);
 
@@ -253,7 +306,8 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         gender.check(this.filter.gender == VoiceFilter.MALE ? R.id.rb_gender_male
                 : this.filter.gender == VoiceFilter.FEMALE ? R.id.rb_gender_female : R.id.rb_gender_all);
         quality.check(this.filter.quality == VoiceFilter.COMPACT ? R.id.rb_quality_compact
-                : this.filter.quality == VoiceFilter.PREMIUM ? R.id.rb_quality_premium : R.id.rb_quality_all);
+                : this.filter.quality == VoiceFilter.PREMIUM ? R.id.rb_quality_premium
+                : this.filter.quality == VoiceFilter.NEURAL ? R.id.rb_quality_neural : R.id.rb_quality_all);
         bilingual.setChecked(this.filter.bilingual);
 
         new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
@@ -268,7 +322,8 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                     this.filter.gender = g == R.id.rb_gender_male ? VoiceFilter.MALE
                             : g == R.id.rb_gender_female ? VoiceFilter.FEMALE : VoiceFilter.ANY;
                     this.filter.quality = !bothQualities ? VoiceFilter.ANY : q == R.id.rb_quality_compact ? VoiceFilter.COMPACT
-                            : q == R.id.rb_quality_premium ? VoiceFilter.PREMIUM : VoiceFilter.ANY;
+                            : q == R.id.rb_quality_premium ? VoiceFilter.PREMIUM
+                            : q == R.id.rb_quality_neural ? VoiceFilter.NEURAL : VoiceFilter.ANY;
                     this.filter.bilingual = anyBilingual && bilingual.isChecked();
                     applyActiveFilter();
                 })
@@ -283,14 +338,23 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         this.voices.clear();
         for (int i = 0; i < this.allVoices.size(); i++) {
             VoiceCatalogData.VoiceSpec v = this.allVoices.get(i);
-            if (this.filter.matches(this, v)) {
+            if (this.filter.matches(this, v) && VoiceSearch.matches(this, this.query, v)) {
                 this.voices.add(v);
             }
         }
         updateFilterButtonLabel();
-        this.showPackage = packageMatchesFilter();
-        boolean isEmpty = this.voices.isEmpty() && !this.showPackage;
+        this.packages.clear();
+        boolean tiny = false;
+        for (VoicePackage p : VoicePackage.rowsOf(this.langId)) {
+            // one row stands for all the Tiny Voca packages, but a search finds each of them
+            if (packageMatchesFilter(p) && !(p.isTiny() && tiny) && VoiceSearch.matches(this, this.query, p)) {
+                this.packages.add(p);
+                tiny |= p.isTiny() && this.query.isEmpty();
+            }
+        }
+        boolean isEmpty = this.voices.isEmpty() && this.packages.isEmpty();
         if (this.emptyFilterView != null) {
+            this.emptyFilterView.setText(this.query.isEmpty() ? R.string.voice_filter_empty : R.string.voice_search_empty);
             this.emptyFilterView.setVisibility(isEmpty ? View.VISIBLE : View.GONE);
         }
         if (this.listView != null) {
@@ -301,29 +365,62 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         }
     }
 
-    /**
-     * The row of this language's Cadence package: shown when no filter on quality, gender or bilingual voices is
-     * set, and the download filter matches its state.
-     */
-    private boolean packageMatchesFilter() {
-        String language = CadencePackage.language(this.langId);
-        if (language == null || !CadenceVoices.offersPackage(this.langId) || this.filter.quality != VoiceFilter.ANY
-                || this.filter.gender != VoiceFilter.ANY || this.filter.bilingual) {
-            return false;
-        }
-        if (this.filter.download == VoiceFilter.ANY) {
+    private boolean hasQuality(int quality) {
+        if (VoiceListHelper.hasQuality(this, this.allVoices, VoiceFilter.qualityName(quality))) {
             return true;
         }
-        return (this.filter.download == VoiceFilter.DOWNLOADED) == CadencePackage.isInstalled(this, language);
+        for (VoicePackage p : VoicePackage.rowsOf(this.langId)) {
+            if (VoiceFilter.qualityName(quality).equals(p.quality())) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    private void bindPackageRow(View row) {
-        final String language = CadencePackage.language(this.langId);
-        String name = VoicePackageActivity.packageName(this, language);
+    /** How many of the qualities the filter knows (Compact, Premium, neural) this list has. */
+    private int qualitiesInList() {
+        return (hasQuality(VoiceFilter.COMPACT) ? 1 : 0) + (hasQuality(VoiceFilter.PREMIUM) ? 1 : 0)
+                + (hasQuality(VoiceFilter.NEURAL) ? 1 : 0);
+    }
+
+    /**
+     * Whether a package's row is shown: when no filter on gender or bilingual voices is set, and those on quality and
+     * download match it.
+     */
+    private boolean packageMatchesFilter(VoicePackage p) {
+        if (this.filter.gender != VoiceFilter.ANY || this.filter.bilingual || (this.filter.quality != VoiceFilter.ANY
+                && !VoiceFilter.qualityName(this.filter.quality).equals(p.quality()))) {
+            return false;
+        }
+        return this.filter.download == VoiceFilter.ANY
+                || (this.filter.download == VoiceFilter.DOWNLOADED) == p.isInstalled(this);
+    }
+
+    /** "أصوات Tiny Voca، انقر لعرض التفاصيل": their packages are on a screen of their own, or the only one opens. */
+    private void bindTinyRow(View row) {
+        TextView title = row.findViewById(R.id.vm_item_title);
+        title.setText(R.string.tiny_engine);
+        TextView details = row.findViewById(R.id.vm_item_subtitle);
+        details.setVisibility(View.VISIBLE);
+        details.setText(R.string.cadence_tap_details);
+        row.setTag(null);
+        row.setContentDescription(getString(R.string.tiny_engine) + getString(R.string.voice_label_separator) + getString(R.string.cadence_tap_details));
+        row.setOnClickListener(v -> startActivity(TinyVocaActivity.intent(this, this.langId)));
+        row.setOnLongClickListener(null);
+        row.setLongClickable(false);
+        androidx.core.view.ViewCompat.setAccessibilityDelegate(row, null);
+    }
+
+    private void bindPackageRow(View row, final VoicePackage pack) {
+        if (pack.isTiny() && this.query.isEmpty()) {
+            bindTinyRow(row);
+            return;
+        }
+        String name = pack.fullName(this);
         String separator = getString(R.string.voice_label_separator);
-        String state = CadencePackage.isDownloading(language)
-                ? getString(R.string.cadence_row_downloading, CadencePackage.progress(language))
-                : getString(CadencePackage.isInstalled(this, language)
+        String state = pack.isDownloading()
+                ? getString(R.string.cadence_row_downloading, pack.progress())
+                : getString(pack.isInstalled(this)
                         ? R.string.cadence_state_downloaded : R.string.cadence_state_not_downloaded);
         String details = state + separator + getString(R.string.cadence_tap_details);
         TextView titleTv = (TextView) row.findViewById(R.id.vm_item_title);
@@ -335,13 +432,13 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
             subTv.setVisibility(View.VISIBLE);
             subTv.setText(details);
         }
-        row.setTag(CadencePackage.id(language));
+        row.setTag(pack.id());
         row.setContentDescription(name + separator + details);
-        row.setOnClickListener(v -> startActivity(VoicePackageActivity.intent(this, language)));
+        row.setOnClickListener(v -> startActivity(VoicePackageActivity.intent(this, pack)));
         // the package's actions, as on a voice: long press (and TalkBack's actions)
         row.setLongClickable(true);
         row.setOnLongClickListener(v -> {
-            showPackageActions(language);
+            showPackageActions(pack);
             return true;
         });
         // The same actions in TalkBack's actions menu, each by its own name.
@@ -354,7 +451,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                 info.setLongClickable(false);
                 info.removeAction(androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK);
                 List<String> labels = new ArrayList<>();
-                packageActions(language, labels, new ArrayList<>());
+                packageActions(pack, labels, new ArrayList<>());
                 for (int i = 0; i < labels.size() && i < PACKAGE_ACTION_IDS.length; i++) {
                     info.addAction(new androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                             PACKAGE_ACTION_IDS[i], labels.get(i)));
@@ -364,7 +461,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
             @Override
             public boolean performAccessibilityAction(View host, int action, Bundle args) {
                 List<Runnable> actions = new ArrayList<>();
-                packageActions(language, new ArrayList<>(), actions);
+                packageActions(pack, new ArrayList<>(), actions);
                 for (int i = 0; i < actions.size() && i < PACKAGE_ACTION_IDS.length; i++) {
                     if (action == PACKAGE_ACTION_IDS[i]) {
                         actions.get(i).run();
@@ -379,30 +476,29 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
     private static final int[] PACKAGE_ACTION_IDS = {R.id.action_cadence_package_1, R.id.action_cadence_package_2};
 
     /**
-     * The Cadence package's actions from the list: "Download the package" (or "Cancel the download" while it
+     * A package's actions from the list: "Download the package" (or "Cancel the download" while it
      * downloads), or, once downloaded, "Delete the package" and "Export the package".
      */
-    private void showPackageActions(final String language) {
+    private void showPackageActions(final VoicePackage pack) {
         final List<String> labels = new ArrayList<>();
         final List<Runnable> actions = new ArrayList<>();
-        packageActions(language, labels, actions);
+        packageActions(pack, labels, actions);
         new AlertDialog.Builder(this)
-                .setTitle(VoicePackageActivity.packageName(this, language))
+                .setTitle(pack.fullName(this))
                 .setItems(labels.toArray(new CharSequence[0]), (d, which) -> actions.get(which).run())
                 .show();
     }
 
     /** The package's actions as they stand now (the same for the long press and for TalkBack's actions). */
-    private void packageActions(final String language, List<String> labels, List<Runnable> actions) {
-        if (CadencePackage.isDownloading(language)) {
+    private void packageActions(final VoicePackage pack, List<String> labels, List<Runnable> actions) {
+        if (pack.isDownloading()) {
             labels.add(getString(R.string.cadence_cancel_download));
-            actions.add(() -> CadencePackage.cancel(language));
-        } else if (CadencePackage.isInstalled(this, language)) {
+            actions.add(() -> pack.cancel());
+        } else if (pack.isInstalled(this)) {
             labels.add(getString(R.string.cadence_delete));
-            actions.add(() -> confirmPackageDelete(language));
+            actions.add(() -> confirmPackageDelete(pack));
             labels.add(getString(R.string.cadence_export));
-            actions.add(() -> VoicePackUi.export(this, java.util.Collections.singletonList(
-                    VoicePackUi.cadencePackageItem(this, language))));
+            actions.add(() -> VoicePackUi.export(this, java.util.Collections.singletonList(pack.asItem(this))));
         } else {
             labels.add(getString(R.string.cadence_download));
             actions.add(() -> {
@@ -410,47 +506,62 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                     Toast.makeText(this, R.string.voice_internet_required, Toast.LENGTH_SHORT).show();
                     return;
                 }
-                CadencePackage.download(this, language);
-                refreshPackageRow();
+                pack.download(this);
+                refreshPackageRow(pack);
             });
         }
     }
 
-    private void confirmPackageDelete(final String language) {
+    private void confirmPackageDelete(final VoicePackage pack) {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.cadence_delete)
-                .setMessage(getString(R.string.cadence_delete_message, VoicePackageActivity.packageName(this, language)))
+                .setMessage(pack.deleteQuestion(this))
                 .setPositiveButton(R.string.cadence_delete, (d, w) -> {
-                    CadencePackage.delete(this, language);
-                    Toast.makeText(this, R.string.cadence_deleted, Toast.LENGTH_SHORT).show();
-                    loadLanguageAndVoices();
+                    // Off the main thread: it waits for a voice that is loading or speaking.
+                    new Thread(() -> {
+                        pack.delete(getApplicationContext());
+                        runOnUiThread(() -> {
+                            Toast.makeText(getApplicationContext(), R.string.cadence_deleted, Toast.LENGTH_SHORT).show();
+                            if (!isFinishing() && !isDestroyed()) {
+                                loadLanguageAndVoices();
+                            }
+                        });
+                    }, "Fasih-Delete").start();
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show();
     }
 
-    /** The package row again, in place (keeps TalkBack where it is). */
-    private void refreshPackageRow() {
-        if (this.listView == null || !this.showPackage || this.listView.getFirstVisiblePosition() != 0) {
-            return;
-        }
-        View row = this.listView.getChildAt(0);
-        if (row != null && CadencePackage.id(CadencePackage.language(this.langId)).equals(row.getTag())) {
-            bindPackageRow(row);
+    /** A package's row again, in place (keeps TalkBack where it is). */
+    private void refreshPackageRow(VoicePackage pack) {
+        for (int i = 0; this.listView != null && i < this.listView.getChildCount(); i++) {
+            View row = this.listView.getChildAt(i);
+            if (row != null && pack.id().equals(row.getTag())) {
+                bindPackageRow(row, pack);
+                return;
+            }
         }
     }
 
-    private final CadencePackage.Listener packageListener = new CadencePackage.Listener() {
+    private final VoicePackage.Listener packageListener = new VoicePackage.Listener() {
         @Override
-        public void onProgress(String language, int percent) {
-            if (language.equals(CadencePackage.language(VoicesListActivity.this.langId))) {
-                refreshPackageRow();
+        public boolean follows(String packageId) {
+            VoicePackage pack = VoicePackage.of(packageId);
+            return pack != null && pack.language().equalsIgnoreCase(VoicesListActivity.this.langId);
+        }
+
+        @Override
+        public void onProgress(String packageId, int percent) {
+            VoicePackage pack = VoicePackage.of(packageId);
+            if (pack != null) {
+                refreshPackageRow(pack);
             }
         }
 
         @Override
-        public void onFinished(String language, boolean installed, int failure) {
-            if (!language.equals(CadencePackage.language(VoicesListActivity.this.langId))) {
+        public void onFinished(String packageId, boolean installed, int failure) {
+            VoicePackage pack = VoicePackage.of(packageId);
+            if (pack == null || !pack.language().equalsIgnoreCase(VoicesListActivity.this.langId)) {
                 return;
             }
             if (installed) {
@@ -486,7 +597,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         CadenceVoices.adjustList(this.langId, this.allVoices);
         VoiceListHelper.sortInstalledVoicesFirst(this, this.allVoices);
         // Filters the list can no longer use (a quality or bilingual voices gone) are cleared.
-        if (this.filter.quality != VoiceFilter.ANY && !VoiceListHelper.hasCompactAndPremiumQualities(this, this.allVoices)) {
+        if (this.filter.quality != VoiceFilter.ANY && (qualitiesInList() < 2 || !hasQuality(this.filter.quality))) {
             this.filter.quality = VoiceFilter.ANY;
         }
         if (this.filter.bilingual && !VoiceFilter.anyBilingual(this, this.allVoices)) {
@@ -543,6 +654,11 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         if (voice == null || CadenceVoices.isCadence(voice)) {
             return;
         }
+        AddedVoices.Voice added = VoiceListHelper.addedOf(voice);
+        if (added != null) {
+            AddedVoiceActivity.offerPackages(this, added, () -> { });
+            return;
+        }
         if (this.sampleController != null) {
             this.sampleController.stop();
         }
@@ -570,7 +686,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         if (voice == null || this.languageSpec == null) {
             return;
         }
-        if (this.languageSpec != null && this.languageSpec.isArabic) {
+        if (this.languageSpec != null && this.languageSpec.isArabic && !NeuralVoices.isNeural(voice)) {
             if (CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(this)) <= 1) {
                 new AlertDialog.Builder(this)
                         .setMessage(R.string.voice_delete_last_arabic_error)
@@ -579,21 +695,39 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                 return;
             }
         }
+        AddedVoices.Voice added = VoiceListHelper.addedOf(voice);
+        String question = getString(R.string.voice_delete_dialog_msg, displayName);
+        if (added != null && added.languages.size() > 1) {
+            question += "\n" + getString(R.string.added_voice_delete_all, added.languageNames(this));
+        }
         new AlertDialog.Builder(this)
                 .setTitle(R.string.voice_delete_dialog_title)
-                .setMessage(getString(R.string.voice_delete_dialog_msg, displayName))
+                .setMessage(question)
                 .setPositiveButton(R.string.voice_action_delete, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        int res = VoiceManagerHelper.deleteVoice(VoicesListActivity.this, VoicesListActivity.this.languageSpec, voice);
-                        if (res == 1) {
+                        final VoiceCatalogData.LanguageSpec language = VoicesListActivity.this.languageSpec;
+                        new Thread(() -> {
+                            int res = VoiceManagerHelper.deleteVoice(getApplicationContext(), language, voice);
+                            runOnUiThread(() -> deleted(res));
+                        }, "Fasih-Delete").start();
+                    }
+
+                    private void deleted(int res) {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (res == VoiceManagerHelper.DELETE_ERR_LAST_ARABIC) {
                             new AlertDialog.Builder(VoicesListActivity.this)
                                     .setMessage(R.string.voice_delete_last_arabic_error)
                                     .setPositiveButton(R.string.ok, null)
                                     .show();
-                        } else if (res == 0) {
+                        } else if (res == VoiceManagerHelper.DELETE_OK) {
                             Toast.makeText(VoicesListActivity.this, R.string.voice_deleted_toast, Toast.LENGTH_SHORT).show();
                             onVoiceDeleted();
+                        } else {
+                            Toast.makeText(VoicesListActivity.this, R.string.voice_pack_failed, Toast.LENGTH_LONG).show();
+                            onVoiceDeleted();       // the list as it is now: some of its files may be gone
                         }
                     }
                 })
@@ -608,7 +742,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         }
 
         private int offset() {
-            return VoicesListActivity.this.showPackage ? 1 : 0;
+            return VoicesListActivity.this.packages.size();
         }
 
         @Override
@@ -623,7 +757,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
 
         @Override
         public Object getItem(int position) {
-            return position < offset() ? CadencePackage.id(CadencePackage.language(VoicesListActivity.this.langId))
+            return position < offset() ? VoicesListActivity.this.packages.get(position).id()
                     : VoicesListActivity.this.voices.get(position - offset());
         }
 
@@ -639,7 +773,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                         .inflate(R.layout.item_voice_card, parent, false);
             }
             if (position < offset()) {
-                bindPackageRow(convertView);
+                bindPackageRow(convertView, VoicesListActivity.this.packages.get(position));
                 return convertView;
             }
             VoiceCatalogData.VoiceSpec voice = VoicesListActivity.this.voices.get(position - offset());
@@ -657,7 +791,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
             if (shown.isEmpty() || name.toLowerCase(java.util.Locale.ROOT).contains(shown.toLowerCase(java.util.Locale.ROOT))) {
                 return name;
             }
-            return name + " (" + shown + ")";
+            return name + getString(R.string.voice_label_separator) + shown;
         }
 
         void bindRow(View row, final VoiceCatalogData.VoiceSpec voice) {
@@ -681,8 +815,12 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                 }
                 locName = label.append(separator).append(getString(R.string.voice_bilingual_label)).toString();
             } else {
-                locName = withQuality(locName, voice);
+                AddedVoices.Voice added = VoiceListHelper.addedOf(voice);
+                locName = added != null ? added.name + getString(R.string.voice_label_separator) + NeuralVoices.PHONON
+                        + getString(R.string.voice_label_separator) + getString(R.string.added_voice_mark)
+                        : withQuality(VoicePackHelper.listName(VoicesListActivity.this, locName), voice);
             }
+            final boolean own = VoiceListHelper.addedOf(voice) != null;
             final String displayName = locName;
             final VoiceDownloadService.TaskInfo active = VoiceDownloadService.getActiveTask(voice.id);
             final boolean installed = VoiceCatalog.isVoiceInstalled(VoicesListActivity.this, voice);
@@ -708,7 +846,8 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
             } else {
                 int stateRes;
                 if (!installed) {
-                    stateRes = R.string.voice_state_not_downloaded;
+                    stateRes = own ? NeuralPackage.isInstalled(VoicesListActivity.this, NeuralVoices.find(voice.id).pack)
+                            ? R.string.added_voice_state_connect : R.string.added_voice_state_needs : R.string.voice_state_not_downloaded;
                 } else if (updateAvail) {
                     stateRes = R.string.voice_state_update_available;
                 } else {
@@ -781,7 +920,12 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                                 VoicesListActivity.this.getString(
                                         isPlaying ? R.string.voice_action_stop_sample : R.string.voice_action_listen_sample)));
                     }
-                    boolean removable = installed && !CadenceVoices.isCadence(voice);
+                    boolean removable = own || installed && !CadenceVoices.isCadence(voice);
+                    if (own) {
+                        info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                                VoiceListHelper.ACTION_ID_EDIT,
+                                VoicesListActivity.this.getString(R.string.added_voice_edit)));
+                    }
                     if (removable) {
                         info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
                                 VoiceListHelper.ACTION_ID_DELETE,
@@ -797,7 +941,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
                                 VoiceListHelper.ACTION_ID_EXPORT,
                                 VoicesListActivity.this.getString(R.string.voice_action_export)));
                     }
-                    VoiceActionDialogHelper.configureLongClickA11y(info, canUse || updateAvail || canSample || installed);
+                    VoiceActionDialogHelper.configureLongClickA11y(info, canUse || updateAvail || canSample || installed || own);
                 }
 
                 @Override

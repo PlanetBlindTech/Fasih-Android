@@ -437,13 +437,15 @@ final class RegexRuleHelper {
             final int first = from;
             final AtomicInteger current = new AtomicInteger(first);
             final List<List<RegexMatch>> partial = Collections.synchronizedList(new ArrayList<List<RegexMatch>>());
+            final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
             Future<?> future = executor().submit(() -> {
+                started.countDown();
                 for (int r = first; r < count; r++) {
                     current.set(r);
                     UserDictEngine.CompiledUserRule rule = rules.get(r);
                     List<RegexMatch> found = new ArrayList<>();
-                    if (rule.pattern != null && !SUSPENDED.contains(rule.original)) {
-                        Matcher matcher = rule.pattern.matcher(text);
+                    if (rule.pattern() != null && !SUSPENDED.contains(rule.original)) {
+                        Matcher matcher = rule.pattern().matcher(text);
                         while (matcher.find()) {
                             if (matcher.end() > matcher.start()) {
                                 found.add(new RegexMatch(matcher.start(), matcher.end(),
@@ -456,6 +458,9 @@ final class RegexRuleHelper {
                 current.set(count);
             });
             try {
+                // the time starts with the matching: on a slow cold start the thread itself was late, and an innocent
+                // entry was switched off for it
+                started.await(5, TimeUnit.SECONDS);
                 future.get(MATCH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 copyInto(results, partial, first);
                 return results;

@@ -22,7 +22,6 @@ import java.util.regex.Pattern;
  * with a voice is not delayed by loading it.
  */
 public final class ArabicSymbolHelper {
-    private static final String DIGITS = "0-9\\u0660-\\u0669\\u06F0-\\u06F9";
     private static final Pattern PAT_INVISIBLE = Pattern.compile("[\\u00AD\\u061C\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF]+");
     private static final Pattern PAT_WEIRD_SPACES = Pattern.compile("[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]+");
     private static final Pattern PAT_DECORATIVE = Pattern.compile("[~\\u301C\\uFF5E\\u0640\\uFD3E\\uFD3F\\u06DD\\u06DE\\u06E9^`|\\u00A6\\u2022\\u2023\\u2043\\u204C\\u204D\\u2219\\u2500-\\u25FF\\u2605\\u2606\\u2610-\\u2612\\u2720-\\u2757\\u2765-\\u2767\\u2794-\\u27BE]");
@@ -136,19 +135,6 @@ public final class ArabicSymbolHelper {
         return PAT_MULTI_SPACE.matcher(PAT_STRAY_ZWJ_VS.matcher(text).replaceAll("")).replaceAll(" ");
     }
 
-    public static boolean containsLatin(String text) {
-        if (text == null) {
-            return false;
-        }
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     public static String preprocessContinuous(String text) {
         return preprocessContinuous(text, true);
     }
@@ -205,6 +191,24 @@ public final class ArabicSymbolHelper {
         }
     }
 
+    /** {@code voice} was freed (see {@link TTSEngine#releaseVoice}): it is to be loaded ahead again when it is chosen. */
+    static void forgetWarmed(TTSEngine engine, String voice) {
+        synchronized (WARM_LOCK) {
+            Set<String> warmed = WARMED_VOICES.get(engine);
+            if (warmed == null) {
+                return;
+            }
+            for (java.util.Iterator<String> it = warmed.iterator(); it.hasNext(); ) {
+                for (String part : it.next().split("\\+")) {
+                    if (part.trim().equals(voiceKey(voice))) {
+                        it.remove();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     /** One letter in the voice's script: speaking it loads the voice. */
     private static String warmUpTextFor(TTSEngine engine, String voice) {
         try {
@@ -239,7 +243,7 @@ public final class ArabicSymbolHelper {
             return false;
         }
         String name = voice.trim();
-        if (CadenceVoices.isCadence(name) || isVoiceWarmed(engine, name)) {
+        if (NeuralVoices.isOutsideEngine(name) || isVoiceWarmed(engine, name)) {
             return false;
         }
         try {
@@ -256,23 +260,19 @@ public final class ArabicSymbolHelper {
         }
     }
 
-    /** Loads the default primary and secondary voices. */
-    public static void warmUpVoice(Context context, TTSEngine engine) {
-        if (engine == null) {
-            return;
-        }
+    /** Loads the default primary voice, so the engine is ready to speak as soon as it can be. */
+    static void warmUpPrimaryVoice(final Context context, TTSEngine engine) {
         try {
             String primary = VoiceSelectorHelper.resolveVoice(context, null);
-            if (primary == null || primary.isEmpty()) {
-                primary = "Zayd";
-            }
-            warmUpSingleVoice(engine, primary);
-            String secondary = VoiceSelectorHelper.resolveSecondaryVoice(context);
-            if (secondary != null && !secondary.isEmpty() && !secondary.equalsIgnoreCase(primary)) {
-                warmUpSingleVoice(engine, secondary);
-            }
-            if (CadenceVoices.isCadence(primary) || CadenceVoices.isCadence(secondary)) {
+            warmUpSingleVoice(engine, primary == null || primary.isEmpty() ? "Zayd" : primary);
+            if (CadenceVoices.isCadence(primary) || CadenceVoices.isCadence(VoiceSelectorHelper.resolveSecondaryVoice(context))) {
                 CadenceVoices.prepare(context);
+            }
+            NeuralVoices.prepare(context, primary);
+            final String secondary = VoiceSelectorHelper.resolveSecondaryVoice(context);
+            if (NeuralVoices.isNeural(secondary)) {
+                // the engine is ready with the main voice; this one follows on its own
+                new Thread(() -> NeuralVoices.prepare(context, secondary), "Neural-Prepare").start();
             }
         } catch (Throwable ignored) {
         }
@@ -302,7 +302,7 @@ public final class ArabicSymbolHelper {
         }
         List<String> unwarmed = new ArrayList<>();
         for (String voice : candidates) {
-            if (!isVoiceWarmed(engine, voice)) {
+            if (!NeuralVoices.isOutsideEngine(voice) && !isVoiceWarmed(engine, voice)) {
                 unwarmed.add(voice);
             }
         }
@@ -358,30 +358,93 @@ public final class ArabicSymbolHelper {
                 Thread.sleep(250);
                 continue;
             }
-            String priority = pendingPriorityVoice;
-            pendingPriorityVoice = null;
             RHVoiceService.Tts tts = ttsManager.acquireForPrewarm();
             if (tts == null) {
                 Thread.sleep(200);                       // the engine is busy or reloading
                 continue;
             }
+            String priority = pendingPriorityVoice;
+            pendingPriorityVoice = null;
+            prepareNeural(service, priority);
             List<String> unwarmed;
             try {
-                service.recycleEngineIfCrowded(tts, priority);
+                service.recycleEngineIfCrowded(tts, false, priority);
                 unwarmed = getUnwarmedVoices(service, tts.engine, priority);
                 if (!unwarmed.isEmpty()) {
                     warmUpSingleVoice(tts.engine, unwarmed.get(0));
+                    markVoiceWarmed(tts.engine, unwarmed.get(0));   // one that failed is not tried again and again
                     warmed++;
                 }
             } finally {
                 ttsManager.release(tts);
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);   // a waiting request may have raised it
             }
             if (unwarmed.isEmpty()) {
-                return;
+                // Then each installed voice whose level is not known yet is measured, one at a time,
+                // so none changes level while it reads
+                if (!calibrateNextVoice(service)) {
+                    return;
+                }
+                warmed++;
             }
             Thread.sleep(80);                            // let a waiting request take the engine
         }
     }
+
+    /**
+     * The neural voice an app has just chosen, else the chosen main and secondary ones, loaded ahead on a thread of
+     * its own at normal priority: speech that comes meanwhile waits for it.
+     */
+    private static void prepareNeural(Context context, String chosen) {
+        final String[] voices = chosen != null && !chosen.isEmpty() ? new String[]{chosen}
+                : new String[]{VoiceSelectorHelper.resolveVoice(context, null), VoiceSelectorHelper.resolveSecondaryVoice(context)};
+        for (final String voice : voices) {
+            if (NeuralVoices.isNeural(voice) && !NeuralVoices.isLoaded(voice)) {
+                new Thread(() -> NeuralVoices.prepare(context, voice), "Neural-Prepare").start();
+            }
+        }
+    }
+
+    /**
+     * Measures the level of the next installed voice that has none; false when there is none left. It speaks
+     * silently with an engine of its own, never with the one that reads: a request never waits for it, and it stops
+     * (to be tried again later) as soon as a request comes.
+     */
+    private static boolean calibrateNextVoice(RHVoiceService service) {
+        if (service.isSpeaking() || service.quietForMs() < CALIBRATION_QUIET_MS) {
+            return true;                                 // try again when it is quiet
+        }
+        TTSEngine own = null;
+        try {
+            for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledAllVoices(service)) {
+                String name = voice != null ? voice.engineName : null;
+                if (name == null || NeuralVoices.isOutsideEngine(name) || CALIBRATION_TRIED.contains(name)
+                        || !LoudnessNormalizer.needsMeasurement(service, name)) {
+                    continue;
+                }
+                CALIBRATION_TRIED.add(name);             // once per process, unless a request interrupted it
+                own = service.newEngine();
+                boolean arabic = voice.isArabic;
+                LoudnessNormalizer.calibrate(service, own, name, arabic,
+                        () -> service.isSpeaking() || service.quietForMs() < CALIBRATION_QUIET_MS);
+                if (service.isSpeaking() || service.quietForMs() < CALIBRATION_QUIET_MS) {
+                    CALIBRATION_TRIED.remove(name);
+                }
+                return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (own != null) {
+                own.shutdown();
+            }
+        }
+    }
+
+    private static final long CALIBRATION_QUIET_MS = 4000;
+    private static final Set<String> CALIBRATION_TRIED = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<>());
 
     public static void boostAudioThread() {
         boostAudioThreadPriority();
@@ -397,6 +460,14 @@ public final class ArabicSymbolHelper {
             return previous;
         } catch (Throwable t) {
             return 0;
+        }
+    }
+
+    /** Audio priority for a thread of ours that speech is waiting for. */
+    static void hurry(int thread) {
+        try {
+            Process.setThreadPriority(thread, Process.THREAD_PRIORITY_AUDIO);
+        } catch (Throwable ignored) {
         }
     }
 

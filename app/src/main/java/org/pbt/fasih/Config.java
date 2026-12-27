@@ -16,17 +16,12 @@
 package org.pbt.fasih;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 
 import android.content.Context;
 import android.util.Log;
 
 public final class Config {
     private static final String TAG = "RHVoiceConfig";
-    private static final String CONFIG_FILE_NAME = "RHVoice.conf";
 
     public static File getDir(Context context) {
         if (BuildConfig.DEBUG)
@@ -40,17 +35,5 @@ public final class Config {
         if (BuildConfig.DEBUG)
             Log.d(TAG, "The path to the private external storage directory is " + dir.getAbsolutePath());
         return dir;
-    }
-
-    public static File getDictsRootDir(Context ctx) {
-        return new File(getDir(ctx), "dicts");
-    }
-
-    public static File getLangDictsDir(Context ctx, String langName) {
-        return new File(getDictsRootDir(ctx), langName);
-    }
-
-    public static File getConfigFile(Context ctx) {
-        return new File(getDir(ctx), CONFIG_FILE_NAME);
     }
 }

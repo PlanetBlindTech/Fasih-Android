@@ -5,10 +5,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.preference.PreferenceManager;
 import android.util.Log;
-import android.view.View;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Spinner;
 import com.planetblindtech.barq.barq;
 
 public final class DiacritizerModelHelper {
@@ -148,7 +144,7 @@ public final class DiacritizerModelHelper {
         return MODEL_RAWI_BARQ.equals(getSelectedModel(context));
     }
 
-    /** Fasih 2.2 (O-09): short texts go to Barq when Rawi or Rawi + Barq is chosen. On unless switched off. */
+    /** Short texts go to Barq when Rawi or Rawi + Barq is chosen. On unless switched off. */
     public static final String PREF_SHORT_TEXT_BARQ = "short_text_barq";
 
     public static boolean isShortTextBarqOn(Context context) {
@@ -246,6 +242,19 @@ public final class DiacritizerModelHelper {
         }
         try {
             return engine.diacritize(text);
+        } catch (Throwable t) {
+            Log.e(TAG, "Error during Barq diacritization", t);
+            return null;
+        }
+    }
+
+    /** Barq's reading of a text some of whose words carry marks of the writer's, every one of them kept; null: none. */
+    static String diacritizeKeepingMarks(barq engine, String text) {
+        if (!isBarqOpen(engine) || text == null || text.isEmpty()) {
+            return null;
+        }
+        try {
+            return engine.diacritizeKeepingMarks(text);
         } catch (Throwable t) {
             Log.e(TAG, "Error during Barq diacritization", t);
             return null;

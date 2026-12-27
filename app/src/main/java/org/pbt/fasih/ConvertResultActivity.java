@@ -34,7 +34,13 @@ public class ConvertResultActivity extends AppCompatActivity {
     static final String PREF_RESULT = "convert_result_path";
     /** Set when a conversion ends; cleared once this page has shown its file. */
     static final String PREF_UNSEEN = "convert_result_unseen";
-    /** How long the last conversion took. */
+    /** Result pages that exist now (main thread only). */
+    private static int livePages;
+
+    /** Whether a page showing the converted file is open. */
+    static boolean isOpen() {
+        return livePages > 0;
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -61,6 +67,7 @@ public class ConvertResultActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        livePages++;
         setContentView(R.layout.activity_convert_result);
         MaterialToolbar toolbar = findViewById(R.id.convert_result_toolbar);
         if (toolbar != null) {
@@ -84,7 +91,7 @@ public class ConvertResultActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     if (!isFinishing()) {
                         durationView.setText(getString(R.string.convert_duration,
-                                android.text.format.DateUtils.formatElapsedTime(Math.max(1L, (ms + 500) / 1000))));
+                                durationText(getResources(), Math.max(1L, (ms + 500) / 1000))));
                         durationView.setVisibility(android.view.View.VISIBLE);
                     }
                 });
@@ -94,6 +101,20 @@ public class ConvertResultActivity extends AppCompatActivity {
         playButton.setOnClickListener(v -> togglePlay());
         findViewById(R.id.btn_convert_save).setOnClickListener(v -> askWhere());
         findViewById(R.id.btn_convert_share).setOnClickListener(v -> share());
+    }
+
+    /** A length in words («12 دقيقة و58 ثانية»): written 12:58, a voice reads it as a time of day. */
+    static String durationText(android.content.res.Resources res, long seconds) {
+        int[] parts = {(int) (seconds / 3600), (int) (seconds / 60 % 60), (int) (seconds % 60)};
+        int[] names = {R.plurals.convert_duration_hours, R.plurals.convert_duration_minutes, R.plurals.convert_duration_seconds};
+        String text = null;
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i] > 0) {
+                String part = res.getQuantityString(names[i], parts[i], parts[i]);
+                text = text == null ? part : res.getString(R.string.convert_duration_and, text, part);
+            }
+        }
+        return text != null ? text : res.getQuantityString(R.plurals.convert_duration_seconds, 0, 0);
     }
 
     /** How long the converted clip plays, in ms; 0 when it cannot be read. */
@@ -170,8 +191,20 @@ public class ConvertResultActivity extends AppCompatActivity {
         super.onStop();
     }
 
+    /** False, after saying so and closing the page, when the converted file no longer exists. */
+    private boolean fileThere() {
+        if (result != null && result.isFile()) {
+            return true;
+        }
+        release();
+        Toast.makeText(this, R.string.convert_file_gone, Toast.LENGTH_LONG).show();
+        finish();
+        return false;
+    }
+
     @Override
     protected void onDestroy() {
+        livePages--;
         release();
         if (wavPlayer != null) {
             wavPlayer.release();
@@ -193,6 +226,9 @@ public class ConvertResultActivity extends AppCompatActivity {
         }
         if (player != null && player.isPlaying()) {
             pause();
+            return;
+        }
+        if (player == null && !fileThere()) {
             return;
         }
         try {
@@ -294,6 +330,9 @@ public class ConvertResultActivity extends AppCompatActivity {
     }
 
     private void askWhere() {
+        if (!fileThere()) {
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(AudioFileWriter.mimeOf(ext()));
@@ -311,7 +350,7 @@ public class ConvertResultActivity extends AppCompatActivity {
         worker.execute(() -> {
             boolean ok;
             try (InputStream in = new FileInputStream(from);
-                 OutputStream os = app.getContentResolver().openOutputStream(target, "w")) {
+                 OutputStream os = VoicePackUi.openForWriting(app, target)) {
                 if (os == null) {
                     throw new java.io.IOException("no output");
                 }
@@ -324,6 +363,9 @@ public class ConvertResultActivity extends AppCompatActivity {
             } catch (Throwable t) {
                 ok = false;
             }
+            if (!ok) {
+                VoicePackUi.deleteQuietly(app, target);     // no half-written file is left behind
+            }
             final boolean saved = ok;
             main.post(() -> Toast.makeText(app, saved ? R.string.convert_done : R.string.convert_failed,
                     Toast.LENGTH_LONG).show());
@@ -331,6 +373,9 @@ public class ConvertResultActivity extends AppCompatActivity {
     }
 
     private void share() {
+        if (!fileThere()) {
+            return;
+        }
         try {
             Uri uri = FileProvider.getUriForFile(this, getApplicationContext().getPackageName() + ".fileprovider", result);
             Intent send = new Intent(Intent.ACTION_SEND);

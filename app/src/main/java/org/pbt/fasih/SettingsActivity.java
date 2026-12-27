@@ -1,6 +1,5 @@
 package org.pbt.fasih;
 
-import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -16,6 +15,7 @@ public class SettingsActivity extends AppCompatActivity implements View.OnClickL
     private static final int[] CLICKABLE_IDS = {
             R.id.btn_enable_engine,
             R.id.btn_general_settings,
+            R.id.btn_voice_customization,
             R.id.btn_preprocessing_settings,
             R.id.card_secondary_settings,
             R.id.btn_secondary_settings,
@@ -46,13 +46,14 @@ public class SettingsActivity extends AppCompatActivity implements View.OnClickL
     @Override
     protected void onResume() {
         super.onResume();
+        AssetExtractor.whenReady(this, () -> GeneralSettingsHelper.updateSettingsActivityUi(this));
         GeneralSettingsHelper.updateSettingsActivityUi(this);
-        // Voice networks: only when a Premium voice is installed
+        // Voice networks: only when a Premium voice is installed, and not while a neural voice speaks in its place
         View networks = findViewById(R.id.btn_voice_networks);
         if (networks != null) {
             boolean any = false;
             try {
-                any = !VoiceNetworks.premiumVoices(this).isEmpty();
+                any = !VoiceNetworks.premiumVoices(this).isEmpty() && VoiceNetworks.matterNow(this);
             } catch (Throwable ignored) {
             }
             networks.setVisibility(any ? View.VISIBLE : View.GONE);
@@ -69,6 +70,8 @@ public class SettingsActivity extends AppCompatActivity implements View.OnClickL
             openTtsSettings();
         } else if (id == R.id.btn_general_settings) {
             startActivity(new Intent(this, GeneralSettingsActivity.class));
+        } else if (id == R.id.btn_voice_customization) {
+            startActivity(new Intent(this, VoiceCustomizationActivity.class));
         } else if (id == R.id.btn_preprocessing_settings) {
             startActivity(new Intent(this, PreprocessingSettingsActivity.class));
         } else if (id == R.id.card_secondary_settings || id == R.id.btn_secondary_settings) {
@@ -95,11 +98,5 @@ public class SettingsActivity extends AppCompatActivity implements View.OnClickL
             } catch (Exception ignored) {
             }
         }
-    }
-
-    public static void show(Context context) {
-        Intent intent = new Intent(context, SettingsActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(intent);
     }
 }

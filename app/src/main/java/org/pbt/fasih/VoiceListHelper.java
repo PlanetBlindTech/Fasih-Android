@@ -16,36 +16,15 @@ public final class VoiceListHelper {
     public static final int ACTION_ID_CANCEL_DOWNLOAD = 0x7f0a7004;
     public static final int ACTION_ID_USE = 0x7f0a7005;
     public static final int ACTION_ID_EXPORT = 0x7f0a7006;
+    public static final int ACTION_ID_EDIT = 0x7f0a7007;
 
-    public static final int FILTER_ALL = 0;
-    public static final int FILTER_DOWNLOADED = 1;
-    public static final int FILTER_NOT_DOWNLOADED = 2;
-    public static final int FILTER_FEMALE = 3;
-    public static final int FILTER_MALE = 4;
-    public static final int FILTER_COMPACT = 5;
-    public static final int FILTER_PREMIUM = 6;
-
-    private VoiceListHelper() {
+    /** The voice the person added that a row stands for, or null for Fasih's own. */
+    static AddedVoices.Voice addedOf(VoiceCatalogData.VoiceSpec voice) {
+        NeuralVoices.Spec s = voice == null ? null : NeuralVoices.find(voice.id);
+        return s == null ? null : s.added;
     }
 
-    public static int getFilterLabelRes(int filterMode) {
-        switch (filterMode) {
-            case FILTER_DOWNLOADED:
-                return R.string.voice_filter_downloaded;
-            case FILTER_NOT_DOWNLOADED:
-                return R.string.voice_filter_not_downloaded;
-            case FILTER_FEMALE:
-                return R.string.voice_filter_female;
-            case FILTER_MALE:
-                return R.string.voice_filter_male;
-            case FILTER_COMPACT:
-                return R.string.voice_filter_compact;
-            case FILTER_PREMIUM:
-                return R.string.voice_filter_premium;
-            case FILTER_ALL:
-            default:
-                return R.string.voice_filter_all;
-        }
+    private VoiceListHelper() {
     }
 
     public static String resolveVoiceQuality(Context context, VoiceCatalogData.VoiceSpec voice) {
@@ -53,7 +32,8 @@ public final class VoiceListHelper {
             return "";
         }
         String q = voice.quality != null ? voice.quality.trim().toLowerCase(Locale.ROOT) : "";
-        if ("compact".equals(q) || "premium".equals(q) || "official".equals(q) || CadenceVoices.QUALITY.equals(q)) {
+        if ("compact".equals(q) || "premium".equals(q) || "official".equals(q) || CadenceVoices.QUALITY.equals(q)
+                || NeuralVoices.QUALITY.equals(q)) {
             return q;
         }
         if (CadenceVoices.isCadence(voice)) {
@@ -84,20 +64,10 @@ public final class VoiceListHelper {
         return "";
     }
 
-    public static boolean hasCompactAndPremiumQualities(Context context, List<VoiceCatalogData.VoiceSpec> voices) {
-        if (voices == null || voices.size() < 2) {
-            return false;
-        }
-        boolean hasCompact = false;
-        boolean hasPremium = false;
-        for (int i = 0; i < voices.size(); i++) {
-            String q = resolveVoiceQuality(context, voices.get(i));
-            if ("compact".equals(q)) {
-                hasCompact = true;
-            } else if ("premium".equals(q)) {
-                hasPremium = true;
-            }
-            if (hasCompact && hasPremium) {
+    /** Whether any voice of the list has {@code quality} ("compact", "premium", "neural"). */
+    static boolean hasQuality(Context context, List<VoiceCatalogData.VoiceSpec> voices, String quality) {
+        for (int i = 0; voices != null && i < voices.size(); i++) {
+            if (quality.equals(resolveVoiceQuality(context, voices.get(i)))) {
                 return true;
             }
         }
@@ -131,29 +101,6 @@ public final class VoiceListHelper {
             }
         }
         return "";
-    }
-
-    public static boolean matchesFilter(Context context, VoiceCatalogData.VoiceSpec voice, int filterMode) {
-        if (voice == null) {
-            return false;
-        }
-        switch (filterMode) {
-            case FILTER_DOWNLOADED:
-                return VoiceCatalog.isVoiceInstalled(context, voice);
-            case FILTER_NOT_DOWNLOADED:
-                return !VoiceCatalog.isVoiceInstalled(context, voice);
-            case FILTER_FEMALE:
-                return "female".equals(resolveVoiceGender(context, voice));
-            case FILTER_MALE:
-                return "male".equals(resolveVoiceGender(context, voice));
-            case FILTER_COMPACT:
-                return "compact".equals(resolveVoiceQuality(context, voice));
-            case FILTER_PREMIUM:
-                return "premium".equals(resolveVoiceQuality(context, voice));
-            case FILTER_ALL:
-            default:
-                return true;
-        }
     }
 
     public static boolean isArabicVoice(VoiceCatalogData.LanguageSpec langSpec, VoiceCatalogData.VoiceSpec voice) {
@@ -308,7 +255,7 @@ public final class VoiceListHelper {
             return;
         }
         boolean isActive = voice != null && VoiceDownloadService.getActiveTask(voice.id) != null;
-        if (activity == null || voice == null || (!isActive && !updateAvail && !canSample && !installed)) {
+        if (activity == null || voice == null || (!isActive && !updateAvail && !canSample && !installed && addedOf(voice) == null)) {
             view.setOnLongClickListener(null);
             view.setLongClickable(false);
             return;
@@ -360,7 +307,8 @@ public final class VoiceListHelper {
         if (actionId == ACTION_ID_SAMPLE && canSample) {
             VoiceManagerHelper.VoiceSampleController ctrl = activity.getSampleControllerForHelper();
             if (ctrl != null) {
-                if (!installed && !VoiceCatalog.isNetworkAvailable(activity)) {
+                boolean here = installed || voice.sampleUrl != null && voice.sampleUrl.startsWith("/");
+                if (!here && !VoiceCatalog.isNetworkAvailable(activity)) {
                     Toast.makeText(activity, R.string.voice_internet_required, Toast.LENGTH_SHORT).show();
                 } else {
                     VoiceCatalogData.VoiceSpec target = voice;
@@ -382,7 +330,13 @@ public final class VoiceListHelper {
         if ((actionId == ACTION_ID_EXPORT || actionId == ACTION_ID_DELETE) && CadenceVoices.isCadence(voice)) {
             return false;
         }
-        if (actionId == ACTION_ID_EXPORT && installed) {
+        // a voice the person added is theirs to change, export or delete also while its language's package is not here
+        boolean own = addedOf(voice) != null;
+        if (actionId == ACTION_ID_EDIT && own) {
+            activity.startActivity(AddedVoiceActivity.forVoice(activity, addedOf(voice)));
+            return true;
+        }
+        if (actionId == ACTION_ID_EXPORT && (installed || own)) {
             VoiceCatalog.InstalledVoice voiceToExport = VoicePackUi.installedVoiceOf(activity, voice);
             if (voiceToExport != null) {
                 java.util.List<VoiceCatalog.InstalledVoice> one = new java.util.ArrayList<>();
@@ -391,7 +345,7 @@ public final class VoiceListHelper {
             }
             return true;
         }
-        if (actionId == ACTION_ID_DELETE && installed) {
+        if (actionId == ACTION_ID_DELETE && (installed || own)) {
             activity.confirmDeleteVoiceFromHelper(voice, displayName);
             return true;
         }
@@ -402,17 +356,21 @@ public final class VoiceListHelper {
         if (context == null || voices == null || voices.size() <= 1) {
             return;
         }
+        List<VoiceCatalogData.VoiceSpec> own = new ArrayList<>();       // what the person added comes before all
         List<VoiceCatalogData.VoiceSpec> inst = new ArrayList<>();
         List<VoiceCatalogData.VoiceSpec> uninst = new ArrayList<>();
         for (int i = 0; i < voices.size(); i++) {
             VoiceCatalogData.VoiceSpec v = voices.get(i);
-            if (VoiceCatalog.isVoiceInstalled(context, v)) {
+            if (addedOf(v) != null) {
+                own.add(v);
+            } else if (VoiceCatalog.isVoiceInstalled(context, v)) {
                 inst.add(v);
             } else {
                 uninst.add(v);
             }
         }
         voices.clear();
+        voices.addAll(own);
         voices.addAll(inst);
         voices.addAll(uninst);
     }

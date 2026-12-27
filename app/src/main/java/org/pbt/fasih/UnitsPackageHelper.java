@@ -32,6 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class UnitsPackageHelper {
@@ -78,6 +79,26 @@ public final class UnitsPackageHelper {
         LANG_TAG_MAP.put("luxembourgish", "lb");
         LANG_TAG_MAP.put("setswana", "tn");
         LANG_TAG_MAP.put("esperanto", "eo");
+        LANG_TAG_MAP.put("german", "de");                // from here on, languages of the Phonon voices alone
+        LANG_TAG_MAP.put("italian", "it");
+        LANG_TAG_MAP.put("dutch", "nl");
+        LANG_TAG_MAP.put("swedish", "sv");
+        LANG_TAG_MAP.put("norwegian", "nb");
+        LANG_TAG_MAP.put("finnish", "fi");
+        LANG_TAG_MAP.put("hindi", "hi");
+        LANG_TAG_MAP.put("korean", "ko");
+        LANG_TAG_MAP.put("japanese", "ja");
+        LANG_TAG_MAP.put("portuguese", "pt-PT");         // from here on, languages of the Tiny Voca voices alone
+        LANG_TAG_MAP.put("turkish", "tr");
+        LANG_TAG_MAP.put("danish", "da");
+        LANG_TAG_MAP.put("swahili", "sw");
+        LANG_TAG_MAP.put("malay", "ms");
+        LANG_TAG_MAP.put("sinhala", "si");
+        LANG_TAG_MAP.put("luganda", "lg");
+        LANG_TAG_MAP.put("chinese", "zh");
+        LANG_TAG_MAP.put("greek", "el");
+        LANG_TAG_MAP.put("persian", "fa");
+        LANG_TAG_MAP.put("urdu", "ur");
     }
 
     private UnitsPackageHelper() {
@@ -215,25 +236,6 @@ public final class UnitsPackageHelper {
                 SharedPreferences verSp = context.getSharedPreferences("voice_versions", Context.MODE_PRIVATE);
                 if (!verSp.contains("meta_name_en_bdl") && !verSp.contains("ver_str_bdl")) {
                     verSp.edit().putString("ver_str_bdl", "4.1").putInt("ver_bdl", 4).apply();
-                }
-                File dataDir = VoiceCatalog.getDataDir(context);
-                if (dataDir != null && !verSp.contains("meta_name_en_slt")) {
-                    File oldSlt = new File(new File(dataDir, "voices"), "English/SLT");
-                    if (oldSlt.isDirectory()) {
-                        deleteDir(oldSlt);
-                    }
-                    SharedPreferences defSp = PreferenceManager.getDefaultSharedPreferences(context);
-                    SharedPreferences.Editor ed = null;
-                    for (String key : new String[]{"selected_secondary_voice", "voice_for_numbers", "voice_for_emojis"}) {
-                        String cur = defSp.getString(key, null);
-                        if ("Slt".equalsIgnoreCase(cur)) {
-                            if (ed == null) ed = defSp.edit();
-                            ed.putString(key, "Bdl");
-                        }
-                    }
-                    if (ed != null) {
-                        ed.apply();
-                    }
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "onAfterAssetCopy warning", t);
@@ -514,13 +516,9 @@ public final class UnitsPackageHelper {
             return null;
         }
         try {
-            String json = readCatalogJson(context);
-            if (json == null) {
-                return null;
-            }
-            List<VoiceCatalogData.LanguageSpec> parsed = parseUnifiedCatalogJson(json);
-            if (parsed != null && !parsed.isEmpty()) {
-                return parsed;
+            synchronized (PACKAGES_LOCK) {
+                loadCatalog(context);
+                return catalogLanguages == null || catalogLanguages.isEmpty() ? null : new ArrayList<>(catalogLanguages);
             }
         } catch (Throwable ignored) {
         }
@@ -539,11 +537,76 @@ public final class UnitsPackageHelper {
             } catch (Throwable ignored) {
             }
         }
+        return readBundledCatalog(context);
+    }
+
+    private static String readBundledCatalog(Context context) {
         try (java.io.InputStream in = context.getAssets().open(BUNDLED_CATALOG_ASSET)) {
             return new String(readAll(in), StandardCharsets.UTF_8);
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private static final Object PACKAGES_LOCK = new Object();
+    private static String packagesKey;
+    private static JSONObject packages;
+    /** The languages of the same catalog file: it is read once for both. */
+    private static List<VoiceCatalogData.LanguageSpec> catalogLanguages;
+
+    /** Reads the catalog again when its file changed; with {@link #PACKAGES_LOCK} held. */
+    private static void loadCatalog(Context context) throws JSONException {
+        String key = FasihCache.catalogKey(context);
+        if (packages != null && key.equals(packagesKey)) {
+            return;
+        }
+        String json = readCatalogJson(context);
+        JSONObject root = null;
+        List<VoiceCatalogData.LanguageSpec> languages = null;
+        try {
+            root = json == null ? null : new JSONObject(json);
+            languages = root == null ? null : languagesOf(root);
+        } catch (JSONException e) {
+            Log.w(TAG, "The downloaded catalog cannot be read", e);
+        }
+        if (languages == null || languages.isEmpty()) {
+            json = readBundledCatalog(context);             // damaged: the one that comes with the app
+            if (json == null) {
+                packages = null;
+                catalogLanguages = null;
+                return;
+            }
+            root = new JSONObject(json);
+            languages = languagesOf(root);
+        }
+        JSONObject kept = new JSONObject();
+        kept.putOpt("voicePackages", root.optJSONArray("voicePackages"));
+        kept.putOpt("languagePackages", root.optJSONArray("languagePackages"));
+        catalogLanguages = languages;
+        packages = kept;
+        packagesKey = key;
+    }
+
+    /**
+     * An array of the catalog's packages ("voicePackages", "languagePackages"), or null. Kept in memory until the
+     * catalog file changes: every piece a Cadence voice speaks asks whether its package is in place. Only to be read.
+     */
+    static JSONArray catalogPackages(Context context, String name) throws JSONException {
+        if (context == null) {
+            return null;
+        }
+        synchronized (PACKAGES_LOCK) {
+            loadCatalog(context);
+            return packages == null ? null : packages.optJSONArray(name);
+        }
+    }
+
+    private static byte[] readFile(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            return readAll(in);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     private static byte[] readAll(java.io.InputStream in) throws IOException {
@@ -566,11 +629,7 @@ public final class UnitsPackageHelper {
             return null;
         }
         try {
-            String json = readCatalogJson(context);
-            if (json == null) {
-                return null;
-            }
-            JSONArray packs = new JSONObject(json).optJSONArray("languagePackages");
+            JSONArray packs = catalogPackages(context, "languagePackages");
             if (packs == null) {
                 return null;
             }
@@ -597,7 +656,7 @@ public final class UnitsPackageHelper {
                     entries.add(new LanguagePackage.FileEntry(path, url, fo.optLong("sizeBytes", 0L),
                             optStringSafe(fo, "sha256", ""), optStringSafe(fo, "sameAs", "")));
                 }
-                return new LanguagePackage(optStringSafe(po, "id", id), optStringSafe(po, "version", "1"), entries);
+                return new LanguagePackage(optStringSafe(po, "version", "1"), entries);
             }
         } catch (Throwable t) {
             Log.w(TAG, "Cannot read language package " + id, t);
@@ -607,12 +666,10 @@ public final class UnitsPackageHelper {
 
     /** A language folder downloaded file by file (see {@link #findLanguagePackage}). */
     static final class LanguagePackage {
-        final String id;
         final String version;
         final List<FileEntry> files;
 
-        LanguagePackage(String id, String version, List<FileEntry> files) {
-            this.id = id;
+        LanguagePackage(String version, List<FileEntry> files) {
             this.version = version;
             this.files = files;
         }
@@ -694,6 +751,9 @@ public final class UnitsPackageHelper {
                 cacheDir.mkdirs();
             }
             File target = new File(cacheDir, UNIFIED_CACHE_FILE);
+            if (target.length() == raw.length && java.util.Arrays.equals(raw, readFile(target))) {
+                return null;                // the same catalog: nothing to read again, no list to fill again
+            }
             File tmp = new File(cacheDir, UNIFIED_CACHE_FILE + ".tmp");
             new File(cacheDir, LEGACY_CACHE_FILE).delete();
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
@@ -704,6 +764,7 @@ public final class UnitsPackageHelper {
                 if (target.exists()) target.delete();
                 tmp.renameTo(target);
             }
+            FasihCache.invalidate();                        // it is not looked for on the disk each time
             return parsed;
         } catch (Throwable t) {
             Log.w(TAG, "Failed fetching unified catalog", t);
@@ -714,24 +775,48 @@ public final class UnitsPackageHelper {
         }
     }
 
+    /** What to run when the refresh going on brings a newer catalog, whichever screen asked for it. */
+    private static final List<Runnable> WAITING = new ArrayList<>();
+
+    /** Runs {@code onUpdated} too when a refresh is going on and brings a newer catalog. */
+    static void whenRefreshed(Runnable onUpdated) {
+        synchronized (WAITING) {
+            if (onUpdated != null && REFRESH_IN_FLIGHT.get()) {
+                WAITING.add(onUpdated);
+            }
+        }
+    }
+
     public static void refreshUnifiedCatalogAsync(final Context context, final Runnable onUpdated) {
         if (context == null || !VoiceCatalog.isNetworkAvailable(context)) {
             return;
         }
-        if (!REFRESH_IN_FLIGHT.compareAndSet(false, true)) {
-            return;
+        synchronized (WAITING) {
+            if (onUpdated != null) {
+                WAITING.add(onUpdated);
+            }
+            if (!REFRESH_IN_FLIGHT.compareAndSet(false, true)) {
+                return;
+            }
         }
         final Context appCtx = context.getApplicationContext();
         new Thread(new Runnable() {
             @Override
             public void run() {
+                boolean newer = false;
                 try {
                     List<VoiceCatalogData.LanguageSpec> res = fetchAndCacheUnifiedCatalog(appCtx);
-                    if (res != null && !res.isEmpty() && onUpdated != null) {
-                        onUpdated.run();
-                    }
+                    newer = res != null && !res.isEmpty();
                 } finally {
-                    REFRESH_IN_FLIGHT.set(false);
+                    List<Runnable> waiting;
+                    synchronized (WAITING) {
+                        waiting = new ArrayList<>(WAITING);
+                        WAITING.clear();
+                        REFRESH_IN_FLIGHT.set(false);
+                    }
+                    for (int i = 0; newer && i < waiting.size(); i++) {
+                        waiting.get(i).run();
+                    }
                 }
             }
         }, "Fasih-CatalogRefresh").start();
@@ -774,12 +859,20 @@ public final class UnitsPackageHelper {
     }
 
     public static List<VoiceCatalogData.LanguageSpec> parseUnifiedCatalogJson(String jsonStr) {
-        List<VoiceCatalogData.LanguageSpec> out = new ArrayList<>();
         if (TextUtils.isEmpty(jsonStr)) {
-            return out;
+            return new ArrayList<>();
         }
         try {
-            JSONObject root = new JSONObject(jsonStr);
+            return languagesOf(new JSONObject(jsonStr));
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed parsing unified catalog", t);
+            return new ArrayList<>();
+        }
+    }
+
+    private static List<VoiceCatalogData.LanguageSpec> languagesOf(JSONObject root) {
+        List<VoiceCatalogData.LanguageSpec> out = new ArrayList<>();
+        try {
             JSONArray langs = root.optJSONArray("languages");
             if (langs == null) {
                 return out;

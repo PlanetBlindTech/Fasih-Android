@@ -580,6 +580,19 @@ JNIEXPORT void JNICALL Java_org_pbt_fasih_TTSEngine_doSpeak
   CATCH1(env);
 }
 
+// Fasih: frees the memory of a voice spoken with earlier; it is loaded again when it next speaks. Only while the engine is
+// not speaking (the app's TTSEngine is always in one hand). True when the voice was loaded.
+extern "C" JNIEXPORT jboolean JNICALL Java_org_pbt_fasih_TTSEngine_doReleaseVoice
+(JNIEnv *env, jobject obj, jstring name)
+{
+  TRY
+    Data* data=get_native_field<Data>(env,obj,data_field);
+  const voice_list& voices=data->engine_ptr->get_voices();
+  voice_list::const_iterator it=voices.find(jstring_to_string(env,name));
+  return (it!=voices.end()&&it->release_instance())?JNI_TRUE:JNI_FALSE;
+  CATCH2(env,JNI_FALSE)
+}
+
 JNIEXPORT jboolean JNICALL Java_org_pbt_fasih_TTSEngine_doConfigure
 (JNIEnv *env, jobject obj, jstring key, jstring value)
 {
@@ -587,36 +600,6 @@ JNIEXPORT jboolean JNICALL Java_org_pbt_fasih_TTSEngine_doConfigure
     Data* data=get_native_field<Data>(env,obj,data_field);
   return data->engine_ptr->configure(jstring_to_string(env,key),jstring_to_string(env,value));
   CATCH2(env,false)
-}
-
-JNIEXPORT jstring JNICALL Java_org_pbt_fasih_TTSEngine_doGetCachedPackageDir
-  (JNIEnv *env, jobject obj)
-{
-  TRY
-    Data* data=get_native_field<Data>(env,obj,data_field);
-  auto pkgc=data->engine_ptr->get_package_client();
-  if(pkgc) {
-    auto const s=pkgc->get_cached_dir_as_string();
-  if(!s.empty())
-    return string_to_jstring(env, s);
-  }
-  return 0;
-  CATCH2(env,0)
-}
-
-JNIEXPORT jstring JNICALL Java_org_pbt_fasih_TTSEngine_doGetPackageDirFromServer
-  (JNIEnv *env, jobject obj)
-{
-  TRY
-    Data* data=get_native_field<Data>(env,obj,data_field);
-  auto pkgc=data->engine_ptr->get_package_client();
-  if(pkgc) {
-    const auto s=pkgc->get_dir_from_server_as_string();
-  if(!s.empty())
-    return string_to_jstring(env, s);
-  }
-  return 0;
-  CATCH2(env,0)
 }
 
 // Fasih 2.2: a Premium voice's join network (Voice networks). Learns it from the voice's own recordings into

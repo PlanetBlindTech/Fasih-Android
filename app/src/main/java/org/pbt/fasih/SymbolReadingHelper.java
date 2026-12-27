@@ -16,7 +16,8 @@ import java.util.regex.Pattern;
  *       or hashtag is read as its word ("@ahmed" → "ahmed").</li>
  *   <li><b>Some</b> (default): symbols such as # @ & * + = / are named. A symbol attached to a
  *       word is named in that word's language ("@ahmed" → "at ahmed", "#رمضان_كريم" →
- *       "هاشتاغ رمضان كريم"); one standing alone is named in Arabic. Punctuation only pauses.</li>
+ *       "هاشتاغ رمضان كريم"); one standing alone, in the language of the text around it
+ *       ({@link SymbolNames#scriptAt}). Punctuation only pauses.</li>
  *   <li><b>Most</b>: brackets, quotation marks and dashes are named too.</li>
  *   <li><b>All</b>: sentence punctuation (. , ? ! : ;) is named as well. It still pauses.</li>
  * </ul>
@@ -57,7 +58,88 @@ public final class SymbolReadingHelper {
     private static final Pattern MENTION = Pattern.compile("(?<![\\p{L}\\p{N}_@#])([@#])([\\p{L}\\p{M}][\\p{L}\\p{M}\\p{N}_]*)");
 
     /** Reads the levels from the settings and applies them. */
-    public static String apply(Context context, String text) {
+    /** The letters under the digits of a phone's dial pad: names of letters, never words («DEF», «GHI», «TUV»). */
+    private static final Pattern DIAL_LETTERS = Pattern.compile("^(\\W*[2-9\u0662-\u0669]?\\W*)(ABC|DEF|GHI|JKL|MNO|PQRS|TUV|WXYZ"
+            + "|abc|def|ghi|jkl|mno|pqrs|tuv|wxyz)(?![A-Za-z])");
+
+    /** A letter of algebra with its power, not the unit of a number ("5 m²"). */
+    private static final Pattern POWER = Pattern.compile("(?<![\\p{L}\\p{N}])(?<!\\d )([A-Za-z])²(?![\\p{L}\\p{N}])");
+
+    static String dialPad(String text) {
+        if (text == null || text.length() > 40) {
+            return text;
+        }
+        Matcher m = DIAL_LETTERS.matcher(text);
+        if (!m.find()) {
+            return text;
+        }
+        boolean key = m.group(1).matches("(?s).*[2-9\u0662-\u0669].*");
+        if (!key && (text.substring(m.end()).matches("(?s).*[A-Za-z].*") || Character.isLowerCase(m.group(2).charAt(0)))) {
+            return text;                                // «DEF CON», "def main": text, not a key
+        }
+        StringBuilder b = new StringBuilder(m.group(1));
+        if (b.length() > 0 && Character.isDigit(b.charAt(b.length() - 1))) {
+            b.append(' ');
+        }
+        for (char c : m.group(2).toUpperCase(java.util.Locale.ROOT).toCharArray()) {
+            b.append(c).append(' ');
+        }
+        return b.toString().trim() + text.substring(m.end());
+    }
+
+    /** {@code interfaceScript}: the language of a text without any letters (see {@link BilingualSegmenter}). */
+    static String apply(Context context, String text, int interfaceScript) {
+        String[] voices = ScriptVoices.present(text) ? ScriptVoices.voices(context) : null;
+        if (voices == null) {
+            return applyLevels(context, text, interfaceScript);
+        }
+        text = ScriptVoices.degrees(text);
+        OWN.set(new OwnVoices(context, voices));
+        try {
+            return applyLevels(context, text, interfaceScript);
+        } finally {
+            OWN.remove();
+        }
+    }
+
+    /** The voices chosen for writing systems ({@link ScriptVoices}) while a text with such letters is read. */
+    private static final class OwnVoices {
+        final String[] voices;
+        final String[] languages;
+        /** The level of each while every voice has its own; -1: that of the secondary voice. */
+        final int[] levels;
+
+        OwnVoices(Context context, String[] voices) {
+            this.voices = voices;
+            languages = new String[voices.length];
+            levels = new int[voices.length];
+            boolean each = VoiceSettings.isEnabled(context);
+            for (int k = 0; k < voices.length; k++) {
+                levels[k] = -1;
+                if (voices[k] != null) {
+                    languages[k] = LatinTextNormalizer.languageOfVoice(context, voices[k]);
+                    if (each) {
+                        levels[k] = levelOf(VoiceSettings.getString(context, VoiceSettings.idOf(context, voices[k]),
+                                VoiceSettings.PUNCTUATION));
+                    }
+                }
+            }
+        }
+    }
+
+    private static final ThreadLocal<OwnVoices> OWN = new ThreadLocal<>();
+
+    private static String applyLevels(Context context, String text, int interfaceScript) {
+        text = dialPad(text);
+        boolean foreign = SymbolNames.foreignIsRead(context);
+        if (foreign && text != null && (text.indexOf('²') >= 0 || text.indexOf('³') >= 0)
+                && "en".equals(SymbolNames.code(SymbolNames.foreignLanguage(context)))) {
+            // x² in an Arabic sentence is read by the voice that reads the x
+            text = POWER.matcher(text).replaceAll("$1 squared ").replaceAll("(?<![\\p{L}\\p{N}])(?<!\\d )([A-Za-z])³(?![\\p{L}\\p{N}])", "$1 cubed ");
+        }
+        String language = foreign ? SymbolNames.foreignLanguage(context) : "English";
+        int none = foreign ? interfaceScript : BilingualSegmenter.SCRIPT_ARABIC;
+        int chosen = foreign ? SymbolNames.chosenScript(context) : 0;
         int primary = LEVEL_SOME;
         int secondary = LEVEL_SOME;
         if (context != null) {
@@ -69,7 +151,7 @@ public final class SymbolReadingHelper {
                             VoiceSelectorHelper.resolveVoice(context, null)), VoiceSettings.PUNCTUATION));
                     secondary = levelOf(VoiceSettings.getString(context, VoiceSettings.idOf(context,
                             VoiceSelectorHelper.resolveSecondaryVoice(context)), VoiceSettings.PUNCTUATION));
-                    return apply(text, primary, secondary);
+                    return apply(text, new Levels(primary, secondary, foreign, language, none, chosen));
                 }
                 primary = levelOf(prefs.getString(PREF_LEVEL, DEFAULT_LEVEL));
                 // As on the settings screens: separate only when a secondary voice is installed.
@@ -81,7 +163,29 @@ public final class SymbolReadingHelper {
             } catch (Throwable ignored) {
             }
         }
-        return apply(text, primary, secondary);
+        return apply(text, new Levels(primary, secondary, foreign, language, none, chosen));
+    }
+
+    /** Whether brackets are named in the main voice's text. */
+    static boolean namesBrackets(Context context) {
+        try {
+            String level = VoiceSettings.isEnabled(context)
+                    ? VoiceSettings.getString(context, VoiceSettings.idOf(context, VoiceSelectorHelper.resolveVoice(context, null)), VoiceSettings.PUNCTUATION)
+                    : PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_LEVEL, DEFAULT_LEVEL);
+            return levelOf(level) >= LEVEL_MOST;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** For a text that a foreign voice of {@code language} reads whole. */
+    static String applyForeign(Context context, String text, String language) {
+        int level = LEVEL_SOME;
+        try {
+            level = levelOf(PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_LEVEL, DEFAULT_LEVEL));
+        } catch (Throwable ignored) {
+        }
+        return apply(text, new Levels(level, level, true, language, BilingualSegmenter.SCRIPT_SECONDARY, 0));
     }
 
     /** The level for a stored value; unknown values mean the default. */
@@ -94,18 +198,18 @@ public final class SymbolReadingHelper {
         return LEVEL_SOME;
     }
 
-    /**
-     * Returns {@code text} with symbols read at the given levels, or the same object when there is
-     * nothing to do. {@code secondaryLevel} applies to symbols named in a Latin-script word.
-     */
-    public static String apply(String text, int primaryLevel, int secondaryLevel) {
-        int highest = Math.max(primaryLevel, secondaryLevel);
-        int lowest = Math.min(primaryLevel, secondaryLevel);
+    private static String apply(String text, Levels levels) {
+        int highest = Math.max(levels.primary, levels.secondary);
+        int lowest = Math.min(levels.primary, levels.secondary);
+        OwnVoices own = OWN.get();
+        for (int k = 0; own != null && k < own.levels.length; k++) {
+            highest = Math.max(highest, own.levels[k]);
+            lowest = own.levels[k] < 0 ? lowest : Math.min(lowest, own.levels[k]);
+        }
         if (text == null || text.isEmpty() || !containsHandled(text, highest, lowest)
                 || lowest == LEVEL_NONE && isLoneMark(text)) {
             return text;
         }
-        Levels levels = new Levels(primaryLevel, secondaryLevel);
         StringBuilder out = new StringBuilder(text.length() + 32);
         Matcher protectedMatcher = PROTECTED.matcher(text);
         int pos = 0;
@@ -122,13 +226,34 @@ public final class SymbolReadingHelper {
     private static final class Levels {
         final int primary;
         final int secondary;
+        /** Foreign text has a voice that reads it; its language folder. */
+        final boolean foreign;
+        final String language;
+        /** The language of a text without letters. */
+        final int none;
+        /** The language chosen for the names of all signs, or 0 when each has that of the text around it. */
+        final int chosen;
 
-        Levels(int primary, int secondary) {
+        Levels(int primary, int secondary, boolean foreign, String language, int none, int chosen) {
             this.primary = primary;
             this.secondary = secondary;
+            this.foreign = foreign;
+            this.language = language;
+            this.none = none;
+            this.chosen = chosen;
+        }
+
+        /** The script a sign is named in, when it belongs to {@code script}. */
+        Script named(Script script) {
+            return chosen == 0 || script == Script.CYRILLIC || script == Script.OTHER ? script
+                    : chosen == BilingualSegmenter.SCRIPT_SECONDARY ? Script.LATIN : Script.ARABIC;
         }
 
         int forScript(Script script) {
+            if (script.own >= 0) {
+                int level = OWN.get().levels[script.own];
+                return level < 0 ? secondary : level;
+            }
             return script == Script.LATIN ? secondary : primary;
         }
     }
@@ -192,13 +317,13 @@ public final class SymbolReadingHelper {
         while (m.find()) {
             String symbol = m.group(1);
             String word = m.group(2);
-            Script script = scriptOf(word);
+            Script script = levels.named(scriptOf(word));
             String spokenWord = "#".equals(symbol) ? word.replace('_', ' ').trim() : word;
             String replacement;
             if (levels.forScript(script) == LEVEL_NONE) {
                 replacement = spokenWord;
             } else {
-                String name = "@".equals(symbol) ? mentionWord(script) : hashtagWord(script);
+                String name = "@".equals(symbol) ? mentionWord(script, levels) : hashtagWord(script, levels);
                 replacement = name == null ? m.group() : name + " " + spokenWord;
             }
             m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
@@ -236,7 +361,7 @@ public final class SymbolReadingHelper {
             String original = segment.substring(i, runEnd);
             char before = i > 0 ? segment.charAt(i - 1) : prevChar;
             char after = runEnd < segment.length() ? segment.charAt(runEnd) : nextChar;
-            readSymbol(out, c, original, runEnd - i, before, after, segment, i, needed, levels);
+            readSymbol(out, c, original, runEnd - i, before, after, segment, i, needed, levels, text, start, end);
             i = runEnd;
         }
         return out.substring(1);
@@ -269,11 +394,12 @@ public final class SymbolReadingHelper {
     }
 
     private static void readSymbol(StringBuilder out, char c, String original, int runLength, char before, char after,
-                                   String segment, int index, int needed, Levels levels) {
+                                   String segment, int index, int needed, Levels levels,
+                                   String text, int start, int end) {
         boolean alone = Character.isWhitespace(before) && Character.isWhitespace(after);
         Script script;
         if (alone) {
-            script = Script.ARABIC;                              // standing alone: Arabic name
+            script = aroundIt(segment, index, runLength, text, start, end, levels);
         } else if (Character.isLetter(after) && !isClosing(c)) {
             script = scriptOf(String.valueOf(after));
         } else if (Character.isLetter(before)) {
@@ -281,8 +407,12 @@ public final class SymbolReadingHelper {
         } else if (Character.isLetter(after)) {
             script = scriptOf(String.valueOf(after));
         } else {
-            script = nearestLetterScript(segment, index);        // "at 10:30, then" → the sentence's language
+            script = nearestLetterScript(segment, index, text, start, end, levels);   // "at 10:30, then"
         }
+        if (levels.foreign && !alone && (script == Script.ARABIC || script == Script.LATIN)) {
+            script = bySentence(script, c, before, after, segment, index, text, start, end, levels);
+        }
+        script = levels.named(script);
         int level = levels.forScript(script);
 
         if (level == LEVEL_NONE) {
@@ -299,6 +429,17 @@ public final class SymbolReadingHelper {
             }
             return;
         }
+        if ((c == '*' || c == '#') && isDialled(segment, index,
+                start > 0 ? text.charAt(start - 1) : ' ', end < text.length() ? text.charAt(end) : ' ')) {
+            String key = script == Script.LATIN || script.own >= 0 ? foreignName(c, script, levels) : arabicName(c);
+            if (key != null) {
+                if (script == Script.ARABIC) {
+                    sayOneOrTwo(out);
+                }
+                appendName(out, key, after);
+                return;
+            }
+        }
         if (isNumberPart(c, segment, index, before, after) || isWordInternal(c, before, after)
                 || isUnitRate(c, segment, index)) {
             out.append(original);                                // read with the number or the word
@@ -310,8 +451,8 @@ public final class SymbolReadingHelper {
             return;
         }
         String name = runLength > 1 || c == '…'
-                ? (script == Script.LATIN ? "dot dot dot" : arabicName('…'))
-                : script == Script.LATIN ? englishName(c) : script == Script.ARABIC ? arabicName(c) : null;
+                ? (script == Script.LATIN || script.own >= 0 ? foreignName('…', script, levels) : arabicName('…'))
+                : script == Script.LATIN || script.own >= 0 ? foreignName(c, script, levels) : script == Script.ARABIC ? arabicName(c) : null;
         if (name == null) {
             out.append(original);
             return;
@@ -324,8 +465,114 @@ public final class SymbolReadingHelper {
         }
     }
 
-    /** The script of the closest letter before {@code index} (else after it); Arabic when there is none. */
-    private static Script nearestLetterScript(String segment, int index) {
+    /**
+     * Whether a star or a hash is a key to press among digits: "*100#", "*123*4#", "#31#", "*5", "1234#". Not "#45" (number 45),
+     * "5*3" (times), nor stars on both sides of a number ("**5**"). A telephone number inside the code stands between marks,
+     * outside the segment: {@code before} and {@code after} it.
+     */
+    private static boolean isDialled(String segment, int index, char before, char after) {
+        int from = index;
+        while (from > 0 && isKey(segment.charAt(from - 1))) {
+            from--;
+        }
+        int to = index + 1;
+        while (to < segment.length() && isKey(segment.charAt(to))) {
+            to++;
+        }
+        boolean numberBefore = from == 0 && before == PhoneNumberHelper.MARK_END;
+        boolean numberAfter = to == segment.length() && after == PhoneNumberHelper.MARK_START;
+        String keys = (numberBefore ? "0" : "") + segment.substring(from, to) + (numberAfter ? "0" : "");
+        char left = from > 0 ? segment.charAt(from - 1) : ' ';
+        char right = to < segment.length() ? segment.charAt(to) : ' ';
+        if (Character.isLetter(left) || Character.isLetter(right) || left == '_' || right == '_' || left == '.' || left == ','
+                || right == '\uFE0F' || right == '\u20E3') {           // the emoji of a key
+            return false;
+        }
+        if ("-/:.,\u066B\u066C\u060C".indexOf(right) >= 0 && to + 1 < segment.length() && Character.isDigit(segment.charAt(to + 1))) {
+            return false;                          // a star before a date, a time or a price: "*2024-01-15"
+        }
+        char first = keys.charAt(0);
+        char last = keys.charAt(keys.length() - 1);
+        boolean digits = false;
+        int signs = 0;
+        for (int i = 0; i < keys.length(); i++) {
+            boolean digit = Character.isDigit(keys.charAt(i));
+            digits |= digit;
+            signs += digit ? 0 : 1;
+        }
+        return digits && last != '*' && (last == '#' || first == '*' || first == '#' && signs > 1);
+    }
+
+    /** A 1 or a 2 before the next key in words, or the rules of counting would make two stars of "2*". */
+    private static void sayOneOrTwo(StringBuilder out) {
+        int n = out.length();
+        if (n == 0 || n > 1 && Character.isDigit(out.charAt(n - 2))) {
+            return;
+        }
+        int digit = Character.digit(out.charAt(n - 1), 10);
+        if (digit == 1 || digit == 2) {
+            out.setLength(n - 1);
+            out.append(digit == 1 ? "وَاحِد" : "اثْنَان");
+        }
+    }
+
+    private static boolean isKey(char c) {
+        return c == '*' || c == '#' || c >= '0' && c <= '9' || c >= '\u0660' && c <= '\u0669';
+    }
+
+    /**
+     * The language of a sign standing alone: that of the words on its two sides. The segment is text[start, end) with
+     * some of its words already changed, so what is around it is put together again.
+     */
+    private static Script aroundIt(String segment, int index, int length, String text, int start, int end, Levels levels) {
+        if (!levels.foreign) {
+            return Script.ARABIC;                                // the Arabic voice reads it all
+        }
+        if (OWN.get() != null) {
+            int own = ScriptVoices.around(segment, index, index + length, OWN.get().voices);
+            if (own != 0) {
+                return Script.ofOwn(own - ScriptVoices.CONTEXT);
+            }
+        }
+        int script = start == 0 && end == text.length()
+                ? SymbolNames.scriptAt(segment, index, index + length, levels.none)
+                : SymbolNames.scriptAt(text.substring(0, start) + segment + text.substring(end), start + index,
+                        start + index + length, levels.none);
+        return script == BilingualSegmenter.SCRIPT_SECONDARY ? Script.LATIN : Script.ARABIC;
+    }
+
+    /** The script of a sign that is written against a word but belongs to more than that word; else as it was. */
+    private static Script bySentence(Script script, char c, char before, char after, String segment, int index, String text,
+                                     int start, int end, Levels levels) {
+        String whole = start == 0 && end == text.length() ? segment : text.substring(0, start) + segment + text.substring(end);
+        int at = start + index;
+        int found = 0;
+        if (BRACKETS_AND_QUOTES.indexOf(c) >= 0 && "\u2013\u2014-".indexOf(c) < 0) {
+            found = SymbolNames.scriptOfPair(whole, at);
+        } else if (SENTENCE_PUNCTUATION.indexOf(c) >= 0) {
+            if (!Character.isLetterOrDigit(after)) {
+                found = SymbolNames.scriptOfEnd(whole, at, levels.none);
+            }
+        } else if ("/\\_".indexOf(c) >= 0) {
+            found = SymbolNames.scriptInWord(whole, at);         // a path or a file name: one language for all of its signs
+        } else if (Character.isLetter(before) && Character.isLetter(after)) {
+            Script left = scriptOf(String.valueOf(before));
+            Script right = scriptOf(String.valueOf(after));
+            if (left != right && left != Script.OTHER && right != Script.OTHER) {
+                found = SymbolNames.scriptInWord(whole, at);
+            }
+        }
+        return found == 0 ? script : found == BilingualSegmenter.SCRIPT_SECONDARY ? Script.LATIN : Script.ARABIC;
+    }
+
+    /** The name of a sign in the language of the voice that reads foreign text. */
+    private static String foreignName(char c, Script script, Levels levels) {
+        String name = SymbolNames.name(String.valueOf(c), script.own >= 0 ? OWN.get().languages[script.own] : levels.language);
+        return name != null ? name : String.valueOf(c);
+    }
+
+    /** The script of the closest letter before {@code index} (else after it); the interface's when there is none. */
+    private static Script nearestLetterScript(String segment, int index, String text, int start, int end, Levels levels) {
         for (int i = index - 1; i >= 0; i--) {
             if (Character.isLetter(segment.charAt(i))) {
                 return scriptOf(String.valueOf(segment.charAt(i)));
@@ -336,7 +583,7 @@ public final class SymbolReadingHelper {
                 return scriptOf(String.valueOf(segment.charAt(i)));
             }
         }
-        return Script.ARABIC;
+        return aroundIt(segment, index, 1, text, start, end, levels);
     }
 
     /** Symbols that belong to a number: 5 + 3, 10/12, 3.5, 1,000, 10:30, 2020-01-05, -5. */
@@ -361,6 +608,7 @@ public final class SymbolReadingHelper {
     private static final Pattern LATIN_UNIT_BEFORE_RATE = Pattern.compile(
             "[0-9][ \\u00A0]?(?:[kKMG]B|[KMG]b|kb|[kKMG]bit|[KMG]o|m)$");
     private static final Pattern ARABIC_UNIT_BEFORE_HOUR = Pattern.compile("[0-9\\u0660-\\u0669\\u06F0-\\u06F9][ \\u00A0]?كم$");
+    private static final Pattern CYRILLIC_UNIT_BEFORE_RATE = Pattern.compile("[0-9][ \\u00A0]?(?:км|м|[КМГкмг]бит|[КМГ][Бб])$");
     private static final Pattern LATIN_UNIT_BEFORE_HOUR = Pattern.compile("[0-9][ \\u00A0]?km$");
 
     /**
@@ -372,6 +620,10 @@ public final class SymbolReadingHelper {
             return false;
         }
         char next = segment.charAt(index + 1);
+        if (next == 'ч' || next == 'с') {
+            return (index + 2 == segment.length() || !Character.isLetterOrDigit(segment.charAt(index + 2)))
+                    && CYRILLIC_UNIT_BEFORE_RATE.matcher(segment.substring(Math.max(0, index - 8), index)).find();
+        }
         if (next != 'ث' && next != 'س' && next != 's' && next != 'h') {
             return false;
         }
@@ -420,9 +672,41 @@ public final class SymbolReadingHelper {
         return left >= 0 && right < s.length() && Character.isDigit(s.charAt(left)) && Character.isDigit(s.charAt(right));
     }
 
-    private enum Script { ARABIC, LATIN, CYRILLIC, OTHER }
+    private enum Script {
+        ARABIC(-1), LATIN(-1), CYRILLIC(-1), OTHER(-1),
+        /** Letters with a voice of their own, by their place in {@link ScriptVoices#KEYS}. */
+        OWN_0(0), OWN_1(1), OWN_2(2), OWN_3(3), OWN_4(4), OWN_5(5), OWN_6(6), OWN_7(7);
+
+        final int own;
+
+        Script(int own) {
+            this.own = own;
+        }
+
+        static Script ofOwn(int k) {
+            return values()[OWN_0.ordinal() + k];
+        }
+    }
 
     private static Script scriptOf(String word) {
+        OwnVoices own = OWN.get();
+        for (int i = 0; own != null && i < word.length(); i++) {
+            int k = ScriptVoices.systemOf(word.charAt(i), own.voices);
+            if (k >= 0 && own.voices[k] != null) {
+                return Script.ofOwn(k);
+            }
+            if (Character.isLetter(word.charAt(i))) {
+                break;
+            }
+        }
+        for (int i = 0; i < word.length(); i++) {
+            if (BilingualSegmenter.isOfSecondaryVoice(word.charAt(i))) {
+                return Script.LATIN;                    // letters of its own that the secondary voice reads
+            }
+            if (Character.isLetter(word.charAt(i))) {
+                break;
+            }
+        }
         if (android.os.Build.VERSION.SDK_INT < 24) {
             return scriptByBlock(word);                 // Character.UnicodeScript needs Android 7
         }
@@ -469,19 +753,25 @@ public final class SymbolReadingHelper {
         return Script.OTHER;
     }
 
-    private static String mentionWord(Script script) {
+    private static String mentionWord(Script script, Levels levels) {
+        if (script.own >= 0) {
+            return foreignName('@', script, levels);
+        }
         switch (script) {
             case ARABIC: return "آت";
-            case LATIN: return "at";
+            case LATIN: return foreignName('@', script, levels);
             case CYRILLIC: return "собака";
             default: return null;
         }
     }
 
-    private static String hashtagWord(Script script) {
+    private static String hashtagWord(Script script, Levels levels) {
+        if (script.own >= 0) {
+            return SymbolNames.name("hashtag", OWN.get().languages[script.own]);
+        }
         switch (script) {
             case ARABIC: return "هاشتاغ";
-            case LATIN: return "hashtag";
+            case LATIN: return SymbolNames.name("hashtag", levels.language);
             case CYRILLIC: return "хэштег";
             default: return null;
         }
@@ -530,45 +820,6 @@ public final class SymbolReadingHelper {
             case ':': return "نُقْطَتَان";
             case ';': case '؛': return "فَاصِلَةٌ مَنْقُوطَة";
             case '…': return "عَلَامَةُ الْحَذْف";
-            default: return String.valueOf(c);
-        }
-    }
-
-    private static String englishName(char c) {
-        switch (c) {
-            case '#': return "hash";
-            case '@': return "at";
-            case '&': return "and";
-            case '*': return "star";
-            case '+': return "plus";
-            case '=': return "equals";
-            case '~': return "tilde";
-            case '|': return "bar";
-            case '^': return "caret";
-            case '\\': return "backslash";
-            case '/': return "slash";
-            case '<': return "less than";
-            case '>': return "greater than";
-            case '_': return "underscore";
-            case '(': return "left paren";
-            case ')': return "right paren";
-            case '[': return "left bracket";
-            case ']': return "right bracket";
-            case '{': return "left brace";
-            case '}': return "right brace";
-            case '"': return "quote";
-            case '«': case '“': case '„': return "open quote";
-            case '»': case '”': return "close quote";
-            case '-': return "dash";
-            case '–': return "en dash";
-            case '—': return "em dash";
-            case '.': return "dot";
-            case ',': case '،': return "comma";
-            case '?': case '؟': return "question mark";
-            case '!': return "exclamation mark";
-            case ':': return "colon";
-            case ';': case '؛': return "semicolon";
-            case '…': return "dot dot dot";
             default: return String.valueOf(c);
         }
     }

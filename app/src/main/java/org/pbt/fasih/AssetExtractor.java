@@ -1,19 +1,35 @@
 package org.pbt.fasih;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
-import org.tukaani.xz.XZInputStream;
-
-import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.File;
-import java.io.FileNotFoundException;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Copies the bundled engine data (language rules, the Zayd voice and the English BDL voice)
@@ -31,7 +47,9 @@ public final class AssetExtractor {
     //         days of the week
     // 221000: Fasih 2.21 g2p.fst: hamzat al-wasl after two prefixes (ووالله، فبالله) and the long a of وَالِد، بَالِغ
     // 222000: Fasih 2.22 English dictionary (cmulex.fst): weekday names, more words
-    private static final int ASSET_SCHEMA_VERSION = 223000;
+    // 310000: Fasih 3.1: Arabic_fasih g2p.fst (كُلَّهُ without the long vowel of the Name, بُيُوت), the tune of exclamations
+    //         (pitch-mod.dt, Arabic and English) and the English dictionary with the keys of the new homographs
+    private static final int ASSET_SCHEMA_VERSION = 310000;
 
     /**
      * Files of the bilingual language (ArabicEnglish) that later Fasih versions changed, each the same file as one
@@ -39,25 +57,21 @@ public final class AssetExtractor {
      * earlier copy it replaces ("sha:size", several separated by "|"; an installed package keeps working with any).
      */
     private static final String[][] BILINGUAL_UPDATES = {
-            // 2.21: hamzat al-wasl after two prefixes, the long a of وَالِد and بَالِغ; 2.23: the name of God joined to
+            // Hamzat al-wasl after two prefixes, the long a of وَالِد and بَالِغ; 2.23: the name of God joined to
             // the word before it, Qur'anic spellings, the wasl alif after the article's lam, li- before هذا and ذلك
             {"g2p.fst", "Arabic_fasih/g2p.fst",
                     "4070a660f10d43c00d4793c03621840651237121c3d28c84e66cd2a8c7c6fa4c:146425"
-                            + "|fe4470ee3f0292eb3e45d609ada567d87b36a9a05a72c91517744354c5b72185:243100"},
-            // 2.22: weekday names without a secondary stress the voices do not know, more English words
-            {"en/cmulex.fst", "English/cmulex.fst", "9196a8fe7e12db4699e3327aca3e6c2c4bd0f0c0e8de81e81787a68046e52993:14558604"},
+                            + "|fe4470ee3f0292eb3e45d609ada567d87b36a9a05a72c91517744354c5b72185:243100"
+                            + "|0e01a9edeedfe69c40c3356cd7673f07230ceea72682474f0f4e99b66357975d:299065"
+                            + "|92d73001a7af6ccd50e1b2b5e9d04f8879ef99261029e2b489d8a629c19c954c:300688"},
+            // Weekday names without a secondary stress the voices do not know, more English words
+            {"en/cmulex.fst", "English/cmulex.fst", "9196a8fe7e12db4699e3327aca3e6c2c4bd0f0c0e8de81e81787a68046e52993:14558604"
+                            + "|aa3091f174587cbdc0e55e67f2a95eb1bca665119c087f9dc4d4916fd527d45f:14559234"},
+            // An exclamation has a tune of its own
+            {"pitch-mod.dt", "Arabic_fasih/pitch-mod.dt", "b71d30ce2633c8d9dc5c9a6bfade697d9cc3d020c6a382a2af95ffffc87bf54d:112"},
     };
     /** The ArabicEnglish version the bundled files above make up. */
-    private static final String BILINGUAL_VERSION = "2.23";
-
-    /**
-     * The build stores the largest data files xz-compressed ("voice.data.xz"); they are written
-     * out under their own name ("voice.data"). The xz check (CRC64) is verified at the end of
-     * each file, so a damaged copy is never put in place.
-     */
-    static final String XZ_SUFFIX = ".xz";
-    /** Memory the decoder may use, in KiB: the build caps the dictionary at 8 MiB. */
-    private static final int XZ_MEMORY_LIMIT_KB = 16 * 1024;
+    private static final String BILINGUAL_VERSION = "3.1";
 
     private AssetExtractor() {
     }
@@ -67,7 +81,7 @@ public final class AssetExtractor {
      * changed only such files. An installed copy gets the bundled ones in place of the earlier ones, and its package
      * marker the new version, so the voices that use it get the fixes without a new download.
      */
-    private static void refreshBilingualG2p(File languagesDir) {
+    static void refreshBilingualG2p(File languagesDir) {
         File dir = new File(languagesDir, "ArabicEnglish");
         File marker = new File(dir, ".fasih_package");
         if (!dir.isDirectory() || !marker.isFile()) {
@@ -127,7 +141,7 @@ public final class AssetExtractor {
         }
         try {
             String was = marker.length() < 64 ? readMarker(marker) : "";
-            if ("2.2".equals(was) || "2.21".equals(was) || "2.22".equals(was)) {
+            if (!was.isEmpty() && VoiceVersionHelper.compareVersions(BILINGUAL_VERSION, was) > 0) {
                 try (java.io.FileOutputStream out = new java.io.FileOutputStream(marker)) {
                     out.write(BILINGUAL_VERSION.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 }
@@ -166,40 +180,194 @@ public final class AssetExtractor {
         return sb.toString();
     }
 
-    /** The name a bundled file is written under: "voice.data.xz" becomes "voice.data". */
+    /** The name a bundled file is written under: the build packs the largest ones ("voice.data.fz", see {@link PackedData}). */
     static String targetName(String assetName) {
-        return assetName != null && assetName.endsWith(XZ_SUFFIX)
-                ? assetName.substring(0, assetName.length() - XZ_SUFFIX.length()) : assetName;
+        return assetName != null && assetName.endsWith(PackedData.SUFFIX)
+                ? assetName.substring(0, assetName.length() - PackedData.SUFFIX.length()) : assetName;
     }
 
-    /**
-     * Opens a bundled file with its original content, whether the APK stores it as it is or
-     * xz-compressed; {@code assetPath} may name either form.
-     */
-    static InputStream openAsset(AssetManager assetManager, String assetPath) throws IOException {
-        if (assetPath.endsWith(XZ_SUFFIX)) {
-            return openXz(assetManager, assetPath);
+    /** Writes the bundled file {@code assetPath}, packed or not, to {@code target}. */
+    static void copyAsset(AssetManager assetManager, String assetPath, File target) throws IOException {
+        if (assetPath.endsWith(PackedData.SUFFIX)) {
+            try (Unpacker unpacker = new Unpacker()) {
+                unpacker.add(assetManager, assetPath, target);
+                unpacker.finish();
+            }
+            return;
         }
-        try {
-            return assetManager.open(assetPath);
-        } catch (FileNotFoundException e) {
-            return openXz(assetManager, assetPath + XZ_SUFFIX);
+        File partial = partial(target);
+        try (InputStream in = assetManager.open(assetPath);
+             OutputStream out = new FileOutputStream(partial)) {
+            byte[] buffer = new byte[65536];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+        }
+        putInPlace(partial, target);
+    }
+
+    /** Files are written next to their place and renamed, so the engine never reads half a file. */
+    private static File partial(File target) {
+        return new File(target.getPath() + ".part");
+    }
+
+    private static void putInPlace(File partial, File target) throws IOException {
+        if (!partial.renameTo(target)) {
+            partial.delete();
+            throw new IOException("Cannot rename " + partial);
         }
     }
 
-    private static InputStream openXz(AssetManager assetManager, String assetPath) throws IOException {
-        InputStream raw = assetManager.open(assetPath);
-        try {
-            return new XZInputStream(new BufferedInputStream(raw, 65536), XZ_MEMORY_LIMIT_KB);
-        } catch (IOException | RuntimeException e) {
-            raw.close();
-            throw e;
+    /** Unpacks the large files, all at the same time and each on several threads; they are in place after {@link #finish}. */
+    private static final class Unpacker implements Closeable {
+        private final ExecutorService threads = Executors.newFixedThreadPool(
+                Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())), r -> new Thread(r, "Fasih-Unpack"));
+        private final List<Future<?>> work = new ArrayList<>();
+        private final Map<File, RandomAccessFile> files = new LinkedHashMap<>();
+        private final List<ParcelFileDescriptor> descriptors = new ArrayList<>();
+
+        void add(AssetManager assetManager, String assetPath, File target) throws IOException {
+            final ByteBuffer packed = read(assetManager, assetPath);
+            final PackedData data = new PackedData(packed);
+            RandomAccessFile file = new RandomAccessFile(partial(target), "rw");
+            files.put(target, file);
+            file.setLength(data.length);
+            final FileChannel out = file.getChannel();
+            final int fd = NativeUnpacker.canUnpack(packed) ? descriptor(file) : -1;
+            for (int i = 0; i < data.parts(); i++) {
+                final int part = i;
+                work.add(threads.submit(() -> {
+                    int failure = fd < 0 ? -1 : NativeUnpacker.unpack(packed, packed.capacity(), part, fd);
+                    if (failure != 0) {
+                        if (fd >= 0) {
+                            Log.w(TAG, assetPath + " part " + part + " is unpacked again: " + failure);
+                        }
+                        data.unpack(part, out);
+                    }
+                    return null;
+                }));
+            }
+        }
+
+        private int descriptor(RandomAccessFile file) {
+            try {
+                ParcelFileDescriptor d = ParcelFileDescriptor.dup(file.getFD());
+                descriptors.add(d);
+                return d.getFd();
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "No descriptor for the native unpacker", e);
+                return -1;
+            }
+        }
+
+        /** The file as it lies in the APK, without a copy in memory. */
+        private static ByteBuffer read(AssetManager assetManager, String assetPath) throws IOException {
+            try (AssetFileDescriptor fd = assetManager.openFd(assetPath);
+                 FileInputStream in = fd.createInputStream()) {
+                return in.getChannel().map(FileChannel.MapMode.READ_ONLY, fd.getStartOffset(), fd.getLength());
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, assetPath + " is read into memory", e);
+            }
+            try (InputStream in = assetManager.open(assetPath)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(65536, in.available()));
+                byte[] buffer = new byte[65536];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                }
+                return ByteBuffer.wrap(out.toByteArray());
+            }
+        }
+
+        void finish() throws IOException {
+            try {
+                for (Future<?> w : work) {
+                    w.get();
+                }
+            } catch (ExecutionException e) {
+                throw new IOException("A bundled file could not be unpacked", e.getCause());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Unpacking was interrupted", e);
+            }
+            for (Map.Entry<File, RandomAccessFile> f : files.entrySet()) {
+                f.getValue().close();
+                putInPlace(partial(f.getKey()), f.getKey());
+            }
+            files.clear();
+        }
+
+        /** After {@link #finish} only the threads are left to end; after a failure also the unfinished files. */
+        @Override
+        public void close() {
+            threads.shutdown();
+            for (Future<?> w : work) {
+                w.cancel(false);                            // those not begun yet
+            }
+            try {
+                // A part being written after a failure has to end before its file is closed.
+                threads.awaitTermination(1, TimeUnit.MINUTES);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            for (ParcelFileDescriptor d : descriptors) {
+                try {
+                    d.close();
+                } catch (IOException ignored) {
+                }
+            }
+            for (Map.Entry<File, RandomAccessFile> f : files.entrySet()) {
+                try {
+                    f.getValue().close();
+                } catch (IOException ignored) {
+                }
+                partial(f.getKey()).delete();
+            }
         }
     }
 
     private static boolean hasFile(File dir, String relativePath, long minLength) {
         File file = new File(dir, relativePath);
         return file.exists() && file.length() > minLength;
+    }
+
+    private static final Object READY_LOCK = new Object();
+    private static final List<Runnable> WHEN_READY = new ArrayList<>();
+    private static boolean ready;
+
+    /**
+     * Runs {@code refresh} on the main thread once the bundled voices are in place, if they are being unpacked now (the
+     * first start after an installation): a screen opened meanwhile shows them without being opened again. Otherwise
+     * nothing is run, since the screen already shows what there is.
+     */
+    static void whenReady(Activity activity, Runnable refresh) {
+        SharedPreferences prefs = activity.getSharedPreferences("asset_extractor", Context.MODE_PRIVATE);
+        synchronized (READY_LOCK) {
+            if (ready || prefs.getInt("extracted_version", -1) == ASSET_SCHEMA_VERSION) {
+                return;
+            }
+            WHEN_READY.add(() -> {
+                if (!activity.isFinishing() && !activity.isDestroyed()) {
+                    refresh.run();
+                }
+            });
+        }
+    }
+
+    private static void setReady() {
+        List<Runnable> waiting;
+        synchronized (READY_LOCK) {
+            ready = true;
+            waiting = new ArrayList<>(WHEN_READY);
+            WHEN_READY.clear();
+        }
+        if (!waiting.isEmpty()) {
+            Handler main = new Handler(Looper.getMainLooper());
+            for (Runnable refresh : waiting) {
+                main.post(refresh);
+            }
+        }
     }
 
     /**
@@ -219,7 +387,10 @@ public final class AssetExtractor {
                 && hasFile(targetDir, "languages/Arabic_fasih/g2p.fst", 10000)
                 && hasFile(targetDir, "languages/Arabic_fasih/labelling.xml", 100)
                 && hasFile(targetDir, "languages/English/language.info", 10);
-        boolean anyArabicVoice = CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) > 0;
+        boolean schemaChanged = lastExtractedVersion != ASSET_SCHEMA_VERSION;
+        boolean firstInstall = schemaChanged && lastExtractedVersion < 0;
+        // After an installation nothing is looked for: that would read the whole voice catalog first.
+        boolean anyArabicVoice = !firstInstall && CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) > 0;
 
         if (lastExtractedVersion == ASSET_SCHEMA_VERSION && languagesPresent && anyArabicVoice) {
             // Question intonation for the Arabic voices: data that copies extracted by earlier versions lack.
@@ -231,36 +402,45 @@ public final class AssetExtractor {
         }
 
         Log.i(TAG, "Extracting bundled TTS data assets to: " + targetDir.getAbsolutePath());
-        boolean schemaChanged = lastExtractedVersion != ASSET_SCHEMA_VERSION;
-        boolean firstInstall = schemaChanged && lastExtractedVersion < 0;
-        try {
+        long start = System.currentTimeMillis();
+        try (Unpacker unpacker = new Unpacker()) {
             cleanupLegacyZaydFiles(new File(targetDir, "voices/Arabic/Zayd/24000"));
-            copyAssetFolder(context.getAssets(), "data/languages", new File(targetDir, "languages"), schemaChanged);
-            refreshBilingualG2p(new File(targetDir, "languages"));
-
+            // The voices' data takes the longest: it starts first, and the rest is copied meanwhile.
             File zaydDir = new File(targetDir, "voices/Arabic/Zayd");
-            if (!anyArabicVoice || !VoiceCatalog.isVoiceFolderValid(zaydDir) || firstInstall) {
-                copyAssetFolder(context.getAssets(), "data/voices/Arabic/Zayd", zaydDir, schemaChanged);
-                VoiceCatalog.setInstalledVersion(context, "Zayd", 1);
+            boolean copyZayd = !anyArabicVoice || !VoiceCatalog.isVoiceFolderValid(zaydDir) || firstInstall;
+            if (copyZayd) {
+                copyAssetFolder(context.getAssets(), "data/voices/Arabic/Zayd", zaydDir, schemaChanged, unpacker);
             }
 
             File bdlDir = new File(targetDir, "voices/English/BDL");
-            if (!VoiceCatalog.isVoiceFolderValid(bdlDir) || firstInstall) {
-                copyAssetFolder(context.getAssets(), "data/voices/English/BDL", bdlDir, schemaChanged);
+            boolean copyBdl = !VoiceCatalog.isVoiceFolderValid(bdlDir) || firstInstall;
+            if (copyBdl) {
+                copyAssetFolder(context.getAssets(), "data/voices/English/BDL", bdlDir, schemaChanged, unpacker);
+            }
+            copyAssetFolder(context.getAssets(), "data/languages", new File(targetDir, "languages"), schemaChanged, unpacker);
+            unpacker.finish();
+
+            refreshBilingualG2p(new File(targetDir, "languages"));
+            if (copyZayd) {
+                VoiceCatalog.setInstalledVersion(context, "Zayd", 1);
+            }
+            if (copyBdl) {
                 VoiceVersionHelper.setInstalledVersionString(context, "BDL", "4.1");
             }
 
             // The voice folders changed underneath the in-memory voice lists.
             FasihCache.invalidate();
+            setReady();
             UnitsPackageHelper.onAfterAssetCopy(context);
             ConsonantRepairHelper.syncIfNeeded(context);
             EmojiCleanupHelper.cleanupInjectedFallbackEmojis(context);
             prefs.edit().putInt("extracted_version", ASSET_SCHEMA_VERSION).apply();
-            Log.i(TAG, "Assets extraction completed successfully");
+            Log.i(TAG, "Bundled data in place in " + (System.currentTimeMillis() - start) + " ms");
         } catch (IOException e) {
             Log.e(TAG, "Failed to extract assets", e);
         } finally {
             FasihCache.invalidate();
+            setReady();
         }
     }
 
@@ -270,18 +450,10 @@ public final class AssetExtractor {
         if (target.isFile() && target.length() > 0) {
             return;
         }
-        // Written next to it and renamed, so the engine never finds half a file.
-        File partial = new File(target.getPath() + ".part");
         try {
-            copyAssetFile(context.getAssets(), "data/" + relativePath, partial, true);
-            if (!partial.renameTo(target)) {
-                throw new IOException("Cannot rename " + partial);
-            }
+            copyAsset(context.getAssets(), "data/" + relativePath, target);
         } catch (IOException e) {
             Log.e(TAG, "Failed to add " + relativePath, e);
-            if (partial.exists() && !partial.delete()) {
-                Log.w(TAG, "Could not remove " + partial);
-            }
         }
     }
 
@@ -302,11 +474,12 @@ public final class AssetExtractor {
         }
     }
 
-    private static void copyAssetFolder(AssetManager assetManager, String assetPath, File targetDir, boolean overwrite) throws IOException {
+    private static void copyAssetFolder(AssetManager assetManager, String assetPath, File targetDir, boolean overwrite,
+                                        Unpacker unpacker) throws IOException {
         String[] assets = assetManager.list(assetPath);
         if (assets == null || assets.length == 0) {
             // It's a file, copy it
-            copyAssetFile(assetManager, assetPath, targetDir, overwrite);
+            copyAssetFile(assetManager, assetPath, targetDir, overwrite, unpacker);
             return;
         }
         // It's a directory, create it and copy contents
@@ -314,11 +487,12 @@ public final class AssetExtractor {
             throw new IOException("Failed to create directory: " + targetDir.getAbsolutePath());
         }
         for (String asset : assets) {
-            copyAssetFolder(assetManager, assetPath + "/" + asset, new File(targetDir, targetName(asset)), overwrite);
+            copyAssetFolder(assetManager, assetPath + "/" + asset, new File(targetDir, targetName(asset)), overwrite, unpacker);
         }
     }
 
-    private static void copyAssetFile(AssetManager assetManager, String assetPath, File targetFile, boolean overwrite) throws IOException {
+    private static void copyAssetFile(AssetManager assetManager, String assetPath, File targetFile, boolean overwrite,
+                                      Unpacker unpacker) throws IOException {
         // Rule and metadata files are always refreshed so fixes shipped in an update take effect;
         // large voice data is only copied when missing (or when the schema changed).
         String name = targetName(assetPath);
@@ -336,20 +510,97 @@ public final class AssetExtractor {
         }
 
         Log.d(TAG, "Copying asset: " + assetPath + " -> " + targetFile.getAbsolutePath());
-        // Written next to it and renamed, so the engine never reads half a file.
-        File partial = new File(targetFile.getPath() + ".part");
-        try (InputStream in = openAsset(assetManager, assetPath);
-             OutputStream out = new FileOutputStream(partial)) {
-            byte[] buffer = new byte[65536];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
-            out.flush();
+        if (assetPath.endsWith(PackedData.SUFFIX)) {
+            unpacker.add(assetManager, assetPath, targetFile);
+        } else {
+            copyAsset(assetManager, assetPath, targetFile);
         }
-        if (!partial.renameTo(targetFile)) {
-            partial.delete();
-            throw new IOException("Cannot rename " + partial);
+    }
+
+    /**
+     * What an installation that was cut short left in the languages and voices: the copy that was being replaced
+     * (".old_French_123", or "French.bak_123" from earlier versions) goes back when nothing took its place, else it is
+     * deleted, as are half-written languages (".French.tmp"). Only what is older than this start of the app is
+     * touched: an installation may be running already.
+     */
+    static void removeLeftovers(Context context, long startedNanos, long startedMillis) {
+        File data = new File(context.getFilesDir(), "data");
+        File languages = new File(data, "languages");
+        boolean restored = false;
+        for (File f : foldersIn(languages)) {
+            String name = f.getName();
+            int bak = name.indexOf(".bak_");
+            if (bak > 0 && isOlder(name.substring(bak + 5), startedMillis)) {
+                restored |= putBackOrDelete(f, new File(languages, name.substring(0, bak)), VoiceCatalog.isLanguageFolderWhole(f));
+            } else if (name.startsWith(".") && name.endsWith(".tmp") && f.lastModified() < startedMillis) {
+                VoiceManagerHelper.deleteRecursive(f);
+            }
+        }
+        for (File f : foldersIn(data)) {
+            String name = f.getName();
+            int stamp = name.lastIndexOf('_');
+            if (name.startsWith(".old_") && stamp > 5 && isOlder(name.substring(stamp + 1), startedNanos)) {
+                restored |= putBackOrDelete(f, new File(languages, name.substring(5, stamp)), VoiceCatalog.isLanguageFolderWhole(f));
+            }
+        }
+        File[] voiceLanguages = foldersIn(new File(data, "voices"));
+        for (File language : voiceLanguages) {
+            String name = language.getName();
+            int stamp = name.lastIndexOf('_');
+            if (name.startsWith(".old_")) {
+                // Its language is not in the name: it goes only when the voice that replaced it is there.
+                for (File other : stamp > 5 && isOlder(name.substring(stamp + 1), startedNanos) ? voiceLanguages : new File[0]) {
+                    if (VoiceCatalog.isVoiceFolderValid(new File(other, name.substring(5, stamp)))) {
+                        VoiceManagerHelper.deleteRecursive(language);
+                        break;
+                    }
+                }
+                continue;
+            }
+            for (File voice : foldersIn(language)) {
+                int bak = voice.getName().indexOf(".bak_");
+                if (bak > 0 && isOlder(voice.getName().substring(bak + 5), startedMillis)) {
+                    restored |= putBackOrDelete(voice, new File(language, voice.getName().substring(0, bak)),
+                            VoiceCatalog.isVoiceFolderValid(voice));
+                }
+            }
+        }
+        if (restored) {
+            VoiceManagerHelper.notifyEngineReload(context);
+        }
+    }
+
+    private static File[] foldersIn(File dir) {
+        File[] folders = dir.listFiles(File::isDirectory);
+        return folders != null ? folders : new File[0];
+    }
+
+    private static boolean isOlder(String stamp, long started) {
+        try {
+            return Long.parseLong(stamp) < started;
+        } catch (NumberFormatException e) {
+            return false;                                   // not a name of ours
+        }
+    }
+
+    /** True when {@code old} went back to its place. */
+    private static boolean putBackOrDelete(File old, File place, boolean whole) {
+        if (whole && !place.exists() && old.renameTo(place)) {
+            FasihCache.invalidate();
+            return true;
+        }
+        VoiceManagerHelper.deleteRecursive(old);
+        return false;
+    }
+
+    /** Files of the BDL voice's old format, which versions before this one copied and the engine never reads. */
+    static void removeUnusedBdlFiles(Context context) {
+        File[] files = new File(context.getFilesDir(), "data/voices/English/BDL/24000").listFiles((dir, name) ->
+                name.matches("(?:bap|dur|lf0|mgc)\\.(?:pdf|win\\d)|tree-(?:bap|dur|lf0|mgc)\\.inf"));
+        if (files != null) {
+            for (File file : files) {
+                file.delete();
+            }
         }
     }
 }

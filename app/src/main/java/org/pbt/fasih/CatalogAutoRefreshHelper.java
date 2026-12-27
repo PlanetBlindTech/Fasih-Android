@@ -19,17 +19,10 @@ public final class CatalogAutoRefreshHelper {
         }
         long now = SystemClock.elapsedRealtime();
         if (sLastFetchMs != 0L && (now - sLastFetchMs) < MIN_INTERVAL_MS) {
+            UnitsPackageHelper.whenRefreshed(wrapOnMainThread(onUpdated));
             return;
         }
         sLastFetchMs = now;
-        UnitsPackageHelper.refreshUnifiedCatalogAsync(context, wrapOnMainThread(onUpdated));
-    }
-
-    public static void refreshImmediate(Context context, Runnable onUpdated) {
-        if (context == null || !VoiceCatalog.isNetworkAvailable(context)) {
-            return;
-        }
-        sLastFetchMs = SystemClock.elapsedRealtime();
         UnitsPackageHelper.refreshUnifiedCatalogAsync(context, wrapOnMainThread(onUpdated));
     }
 

@@ -29,7 +29,6 @@ import org.json.JSONObject;
  */
 public final class VoiceCatalog {
     private static final String ARABIC_CACHE_FILE = "arabic_voices.json";
-    public static final String ARABIC_VOICES_JSON_URL = "https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/catalog/voices.json";
     private static final String CACHE_DIR = "cache";
 
     /** A voice found in the app's voice folders. */
@@ -50,11 +49,6 @@ public final class VoiceCatalog {
         public final String systemName;
 
         public InstalledVoice(String engineName, String folderId, String langDirName, boolean isArabic,
-                              String displayName, String displayWithLanguage) {
-            this(engineName, folderId, langDirName, isArabic, displayName, displayWithLanguage, engineName);
-        }
-
-        public InstalledVoice(String engineName, String folderId, String langDirName, boolean isArabic,
                               String displayName, String displayWithLanguage, String systemName) {
             this.engineName = engineName;
             this.folderId = folderId;
@@ -68,7 +62,13 @@ public final class VoiceCatalog {
         /** True when {@code name} is one of the names this voice is known by. */
         public boolean isNamed(String name) {
             return name != null && (engineName.equalsIgnoreCase(name) || systemName.equalsIgnoreCase(name)
-                    || folderId.equalsIgnoreCase(name) || displayName.equals(name));
+                    || folderId.equalsIgnoreCase(name) || displayName.equals(name) || isAddedAs(name));
+        }
+
+        /** A voice the person added, under a name it had before. */
+        private boolean isAddedAs(String name) {
+            NeuralVoices.Spec s = AddedVoices.find(name.trim().toLowerCase(Locale.ROOT));
+            return s != null && s.id.equalsIgnoreCase(engineName);
         }
     }
 
@@ -79,10 +79,6 @@ public final class VoiceCatalog {
         VoiceVersionHelper.clearInstalledVoice(context, id);
     }
 
-    public static int getInstalledVersion(Context context, VoiceCatalogData.VoiceSpec spec) {
-        return VoiceVersionHelper.getInstalledVersionInt(context, spec);
-    }
-
     public static String getLocalizedLanguageName(Context context, String languageId) {
         return UnitsPackageHelper.getLocalizedLanguageName(context, languageId);
     }
@@ -91,6 +87,10 @@ public final class VoiceCatalog {
         if (CadenceVoices.isCadence(spec)) {
             return false;
         }
+        if (NeuralVoices.isNeural(spec)) {
+            NeuralVoices.Spec neural = NeuralVoices.find(spec.id);
+            return neural.added == null && NeuralPackage.hasUpdate(context, neural.pack);
+        }
         return VoiceVersionHelper.hasUpdateAvailable(context, spec);
     }
 
@@ -98,6 +98,9 @@ public final class VoiceCatalog {
         if (CadenceVoices.isCadence(spec)) {
             String language = CadenceVoices.languageOf(spec);
             return language != null && CadenceVoices.isAvailable(context, language);
+        }
+        if (NeuralVoices.isNeural(spec)) {
+            return NeuralEngine.isSupported() && NeuralVoices.isReady(context, NeuralVoices.find(spec.id));
         }
         return VoiceSortHelper.isVoiceInstalledRobust(context, spec);
     }
@@ -224,14 +227,6 @@ public final class VoiceCatalog {
         }
     }
 
-    /** Downloads the catalog when online; returns its Arabic voices, or null. */
-    public static List<VoiceCatalogData.VoiceSpec> fetchAndCacheArabicVoices(Context context) {
-        if (context == null || !isNetworkAvailable(context) || UnitsPackageHelper.fetchAndCacheUnifiedCatalog(context) == null) {
-            return null;
-        }
-        return UnitsPackageHelper.getCachedArabicVoices(context);
-    }
-
     /** The voices of the older Arabic-only catalog format ({"voices": [...]}). */
     public static List<VoiceCatalogData.VoiceSpec> parseArabicVoicesJson(String json) {
         List<VoiceCatalogData.VoiceSpec> voices = new ArrayList<>();
@@ -255,7 +250,7 @@ public final class VoiceCatalog {
                 }
                 String nameAr = entry.optString("nameAr", id).trim();
                 String nameEn = entry.optString("nameEn", id).trim();
-                String language = entry.optString(ImportConfigService.EXTRA_LANGUAGE, "Arabic_fasih").trim();
+                String language = entry.optString("language", "Arabic_fasih").trim();
                 String version = VoiceVersionHelper.parseJsonVersion(entry);
                 String sampleUrl = entry.optString("sampleUrl", "").trim();
                 String sha256 = entry.optString("sha256", "").trim();
@@ -277,6 +272,7 @@ public final class VoiceCatalog {
         List<VoiceCatalogData.LanguageSpec> cached = UnitsPackageHelper.getCachedUnifiedLanguages(context);
         List<VoiceCatalogData.LanguageSpec> base = cached == null || cached.isEmpty()
                 ? VoiceCatalogData.getAllLanguages(getCachedArabicVoices(context)) : cached;
+        base = NeuralVoices.addTo(context, base);
         List<String> extra = installedLanguagesOutsideCatalog(context, base);
         if (extra.isEmpty()) {
             return base;
@@ -417,6 +413,7 @@ public final class VoiceCatalog {
                         withQuality(!TextUtils.isEmpty(savedEnglish) ? savedEnglish : engineName, folder)));
             }
         }
+        installed.addAll(NeuralVoices.installed(context, true));
         installed.addAll(CadenceVoices.installed(context, true));
         return installed;
     }
@@ -455,12 +452,12 @@ public final class VoiceCatalog {
             for (VoiceCatalogData.VoiceSpec spec : language.voices) {
                 // A voice may live in its own language folder (Arthur: EnglishGB, inside the English list).
                 String dirLang = TextUtils.isEmpty(spec.voiceDirLang) ? language.id : spec.voiceDirLang;
-                String languageName = getLocalizedLanguageName(context, dirLang);
                 String key = (dirLang + "/" + spec.id).toLowerCase(Locale.ROOT);
                 File folder = new File(new File(voicesDir, dirLang), spec.id);
                 if (found.contains(key) || !isVoiceFolderValid(folder)) {
                     continue;
                 }
+                String languageName = getLocalizedLanguageName(context, dirLang);     // slow: not for the whole catalog
                 String engineName = readVoiceInfoField(new File(folder, "voice.info"), "name", spec.id);
                 installed.add(new InstalledVoice(engineName, spec.id, dirLang, false,
                         spec.nameEn + " (" + languageName + ")", spec.nameEn + " - " + languageName,
@@ -496,13 +493,37 @@ public final class VoiceCatalog {
                 }
             }
         }
+        installed.addAll(NeuralVoices.installed(context, false));
         installed.addAll(CadenceVoices.installed(context, false));
         return installed;
+    }
+
+    /** The installed voice known by {@code name}, or null. */
+    static InstalledVoice findInstalled(Context context, String name) {
+        if (name != null) {
+            for (InstalledVoice voice : getInstalledAllVoices(context)) {
+                if (voice.isNamed(name)) {
+                    return voice;
+                }
+            }
+        }
+        return null;
     }
 
     public static List<InstalledVoice> getInstalledAllVoices(Context context) {
         List<InstalledVoice> all = new ArrayList<>(getInstalledArabicVoices(context));
         all.addAll(getInstalledSecondaryVoices(context));
+        return all;
+    }
+
+    /** The voices that can be the main one: the Arabic ones, and those of other languages in Arabic letters. */
+    static List<InstalledVoice> getInstalledMainVoices(Context context) {
+        List<InstalledVoice> all = new ArrayList<>(getInstalledArabicVoices(context));
+        for (InstalledVoice voice : getInstalledSecondaryVoices(context)) {
+            if (NeuralVoices.hasOwnRules(voice.engineName)) {
+                all.add(voice);
+            }
+        }
         return all;
     }
 
@@ -539,6 +560,10 @@ public final class VoiceCatalog {
         }
         if (context == null || TextUtils.isEmpty(voice)) {
             return false;
+        }
+        NeuralVoices.Spec neural = NeuralVoices.find(voice);
+        if (neural != null) {
+            return NeuralVoices.readsEnglish(context, neural);
         }
         String key = voice.toLowerCase(Locale.ROOT);
         Boolean known = BILINGUAL.get(key);
@@ -670,6 +695,33 @@ public final class VoiceCatalog {
         if ("Luxembourgish".equalsIgnoreCase(language)) {
             return "Moien, dat hei ass eng Prouf vun der Lëtzebuerger Stëmm.";
         }
+        if ("German".equalsIgnoreCase(language)) {
+            return "Hallo, das ist ein Beispiel für die deutsche Stimme.";
+        }
+        if ("Italian".equalsIgnoreCase(language)) {
+            return "Ciao, questo è un esempio della voce italiana.";
+        }
+        if ("Dutch".equalsIgnoreCase(language)) {
+            return "Hallo, dit is een voorbeeld van de Nederlandse stem.";
+        }
+        if ("Swedish".equalsIgnoreCase(language)) {
+            return "Hej, det här är ett exempel på den svenska rösten.";
+        }
+        if ("Norwegian".equalsIgnoreCase(language)) {
+            return "Hei, dette er et eksempel på den norske stemmen.";
+        }
+        if ("Finnish".equalsIgnoreCase(language)) {
+            return "Hei, tämä on näyte suomenkielisestä äänestä.";
+        }
+        if ("Hindi".equalsIgnoreCase(language)) {
+            return "नमस्ते, यह हिंदी आवाज़ का एक नमूना है।";
+        }
+        if ("Korean".equalsIgnoreCase(language)) {
+            return "안녕하세요, 한국어 음성 샘플입니다.";
+        }
+        if ("Japanese".equalsIgnoreCase(language)) {
+            return "こんにちは、これは日本語の音声サンプルです。";
+        }
         return "Nepali".equalsIgnoreCase(language) ? "नमस्ते, यो नेपाली आवाजको नमुना हो।" : "Hello, this is a voice sample.";
     }
 
@@ -683,11 +735,65 @@ public final class VoiceCatalog {
         File[] languages = new File(dataDir, "languages").listFiles();
         if (languages != null) {
             for (File language : languages) {
-                if (language != null && language.isDirectory() && new File(language, "language.info").isFile()) {
+                if (isLanguageFolderWhole(language) && !isLeftover(language)) {
                     paths.add(language.getAbsolutePath());
                 }
             }
         }
+        addVoicePaths(dataDir, paths);
+        return paths;
+    }
+
+    /** A folder an installation was still writing or deleting: ".French.tmp", ".old_French_12", "French.bak_12". */
+    static boolean isLeftover(File folder) {
+        String name = folder.getName();
+        return name.startsWith(".") || name.contains(".bak_");
+    }
+
+    /**
+     * False for a language folder without a file that the engine reads as it opens: it would then not open at all, and
+     * no voice would speak.
+     */
+    static boolean isLanguageFolderWhole(File language) {
+        if (language == null || !language.isDirectory()) {
+            return false;
+        }
+        File info = new File(language, "language.info");
+        if (!info.isFile()) {
+            return false;
+        }
+        String dataOnly = readVoiceInfoField(info, "data_only", "false").toLowerCase(Locale.ROOT);
+        return !("true".equals(dataOnly) || "1".equals(dataOnly) || "yes".equals(dataOnly) || "on".equals(dataOnly))
+                || new File(language, "locale.info").isFile() && new File(language, "graph.txt").isFile();
+    }
+
+    /** The languages that come with Fasih, with every voice or only its own two: for an engine that would not open. */
+    static List<String> bundledResourcePaths(Context context, boolean everyVoice) {
+        List<String> paths = new ArrayList<>();
+        File dataDir = getDataDir(context);
+        if (dataDir == null) {
+            return paths;
+        }
+        for (String language : new String[]{"Arabic", "Arabic_fasih", "English"}) {
+            File folder = new File(dataDir, "languages/" + language);
+            if (isLanguageFolderWhole(folder)) {
+                paths.add(folder.getAbsolutePath());
+            }
+        }
+        if (everyVoice) {
+            addVoicePaths(dataDir, paths);
+            return paths;
+        }
+        for (String voice : new String[]{"Arabic/Zayd", "English/BDL"}) {
+            File folder = new File(dataDir, "voices/" + voice);
+            if (isVoiceFolderValid(folder)) {
+                paths.add(folder.getAbsolutePath());
+            }
+        }
+        return paths;
+    }
+
+    private static void addVoicePaths(File dataDir, List<String> paths) {
         File[] voiceLanguages = new File(dataDir, "voices").listFiles();
         if (voiceLanguages != null) {
             for (File languageDir : voiceLanguages) {
@@ -696,17 +802,12 @@ public final class VoiceCatalog {
                     continue;
                 }
                 for (File voice : voices) {
-                    if (isVoiceFolderValid(voice)) {
+                    if (isVoiceFolderValid(voice) && !isLeftover(voice)) {
                         paths.add(voice.getAbsolutePath());
                     }
                 }
             }
         }
-        return paths;
-    }
-
-    public static boolean isVoiceInstalledByName(Context context, String voice) {
-        return resolveEngineVoiceName(context, voice) != null;
     }
 
     /** The engine name of an installed voice given by engine name, folder, display name or catalog name. */
@@ -794,6 +895,7 @@ public final class VoiceCatalog {
     }
 
     static final String BUNDLED_ZAYD_SYSTEM_NAME = "Zayd (Compact)";
+    static final String BUNDLED_ENGLISH_NAME = "BDL";
 
     /**
      * Every installed voice once, in its own language, under its name with the quality: the Arabic
@@ -807,7 +909,8 @@ public final class VoiceCatalog {
             addAndroidVoice(voices, names, voice.systemName, arabic);
         }
         for (InstalledVoice voice : getInstalledSecondaryVoices(context)) {
-            Locale locale = UnitsPackageHelper.localeForLanguage(voice.langDirName);
+            Locale own = NeuralVoices.localeOf(voice.engineName);
+            Locale locale = own != null ? own : UnitsPackageHelper.localeForLanguage(voice.langDirName);
             if (locale != null) {
                 addAndroidVoice(voices, names, voice.systemName, locale);
             }
@@ -820,7 +923,8 @@ public final class VoiceCatalog {
             return;
         }
         String lower = name.toLowerCase(Locale.ROOT);
-        int quality = lower.contains("(premium)") ? Voice.QUALITY_VERY_HIGH
+        int quality = lower.contains("(premium)") || lower.contains("(neural)")
+                || lower.contains("(phonon") ? Voice.QUALITY_VERY_HIGH
                 : lower.contains("(compact)") ? Voice.QUALITY_NORMAL : Voice.QUALITY_HIGH;
         voices.add(new Voice(name, withCountry(locale), quality, Voice.LATENCY_NORMAL, false, new HashSet<String>()));
     }
@@ -854,6 +958,15 @@ public final class VoiceCatalog {
             case "vi": country = "VN"; break;
             case "ne": country = "NP"; break;
             case "lb": country = "LU"; break;
+            case "de": country = "DE"; break;
+            case "it": country = "IT"; break;
+            case "nl": country = "NL"; break;
+            case "sv": country = "SE"; break;
+            case "nb": country = "NO"; break;
+            case "fi": country = "FI"; break;
+            case "hi": country = "IN"; break;
+            case "ko": country = "KR"; break;
+            case "ja": country = "JP"; break;
             default: return locale;
         }
         return new Locale(locale.getLanguage(), country);
@@ -868,6 +981,9 @@ public final class VoiceCatalog {
             return null;
         }
         String wanted = language.trim().toLowerCase(Locale.ROOT);
+        if (wanted.equals("no") || wanted.equals("nor")) {
+            wanted = "nb";                                 // Norwegian is asked for by either name
+        }
         InstalledVoice best = null;
         long bestTime = -1;
         try {
@@ -890,7 +1006,7 @@ public final class VoiceCatalog {
                 if (time == 0) {
                     time = new File(VoicePackHelper.folderOf(context, voice), "voice.info").lastModified();
                 }
-                if (time > bestTime) {
+                if (time > bestTime || time == bestTime && voice.engineName.equalsIgnoreCase(VoiceSelectorHelper.resolveSecondaryVoice(context))) {
                     bestTime = time;
                     best = voice;
                 }

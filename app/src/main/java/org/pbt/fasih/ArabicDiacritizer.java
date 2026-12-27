@@ -43,6 +43,7 @@ public class ArabicDiacritizer {
 
     // Size limits that identify a usable copy of the bundled Rawi model.
     private static final long MIN_RAWI_BYTES = 2_000_000L;
+    private static final Object EXTRACT_LOCK = new Object();
     private static final long MAX_RAWI_BYTES = 12_000_000L;
 
     /**
@@ -106,14 +107,14 @@ public class ArabicDiacritizer {
             return DiacritizerModelHelper.isBarqOpen(barqEngine);
         }
         if (rawiBarqSelected()) {
-            // Fasih 2.2: when Barq cannot be loaded, Rawi alone diacritizes, rather than nothing
+            // When Barq cannot be loaded, Rawi alone diacritizes, rather than nothing
             return rawiReady && (DiacritizerModelHelper.isBarqOpen(barqEngine) || rawiStandsInForBarq());
         }
         return rawiReady;
     }
 
     /**
-     * Fasih 2.2: for speech, when the chosen Barq (or Rawi + Barq) cannot be loaded, Rawi diacritizes instead of
+     * For speech, when the chosen Barq (or Rawi + Barq) cannot be loaded, Rawi diacritizes instead of
      * nothing. Not for a diacritizer fixed to one model (the diacritization screen), which shows that model's work.
      */
     private boolean rawiStandsInForBarq() {
@@ -121,17 +122,70 @@ public class ArabicDiacritizer {
     }
 
     public void warmup() {
-        if (!isLoaded()) return;
+        if (warm || !isLoaded()) return;
         try {
-            // A first pass allocates the model's working memory before the first real sentence
-            diacritizeWhole("بسم");
+            // A first pass allocates the working memory of each model that will be asked, before the first real
+            // sentence. Not through the cache, which outlives them and would answer in their place.
+            if (rawi != null) {
+                runRawi("بسم الله الرحمن الرحيم", true);
+            }
+            if (model == null && (barqSelected() || barqStandIn || rawiBarqSelected()
+                    || DiacritizerModelHelper.isShortTextBarqOn(context))) {
+                synchronized (this) {
+                    if (!DiacritizerModelHelper.isBarqOpen(barqEngine) && !barqFailed) {
+                        openBarqLocked();
+                    }
+                }
+                DiacritizerModelHelper.diacritizeBarq(barqEngine, "بسم الله");
+            }
+            warm = true;
             Log.d(TAG, "Diacritizer warmup completed");
         } catch (Throwable t) {
             Log.w(TAG, "Diacritizer warmup ignored", t);
         }
     }
 
-    public synchronized boolean load() {
+    /** True once {@link #warmup} is done, until another model is chosen or {@link #release}. */
+    private volatile boolean warm;
+
+    /** True once a load has succeeded, until {@link #release}. */
+    private volatile boolean usable;
+    private final java.util.concurrent.atomic.AtomicInteger loading = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Being loaded for the first time right now: whoever asks for its marks would wait for all of it. */
+    boolean isStillLoading() {
+        return loading.get() > 0 && !usable;
+    }
+
+    /**
+     * Rawi + Barq, while Rawi is loading: Barq, already open, once that has taken {@link #RAWI_PATIENCE_MS}. It then
+     * diacritizes in place of both, so the first words are neither late nor without marks. Null at any other time.
+     */
+    barq barqMeanwhile() {
+        barq open = barqOpenFirst;
+        return open != null && android.os.SystemClock.uptimeMillis() - loadStarted >= RAWI_PATIENCE_MS ? open : null;
+    }
+
+    private volatile barq barqOpenFirst;
+    private volatile long loadStarted;
+    private static final long RAWI_PATIENCE_MS = 250;
+
+    public boolean load() {
+        if (loading.getAndIncrement() == 0) {
+            loadStarted = android.os.SystemClock.uptimeMillis();
+        }
+        try {
+            synchronized (this) {
+                boolean ok = loadLocked();
+                usable = ok;
+                return ok;
+            }
+        } finally {
+            loading.decrementAndGet();
+        }
+    }
+
+    private boolean loadLocked() {
         if (barqSelected()) {
             if (DiacritizerModelHelper.isBarqOpen(barqEngine)) {
                 releaseRawiLocked();
@@ -161,7 +215,19 @@ public class ArabicDiacritizer {
             }
             return standInLocked();
         }
-        boolean rawiReady = (isLoaded && rawi != null) || loadRawiLocked();
+        boolean rawiReady = isLoaded && rawi != null;
+        if (!rawiReady) {
+            // Barq opens in a moment: it comes first, and reads for speech until Rawi is there
+            if (model == null && !barqFailed && !DiacritizerModelHelper.isBarqOpen(barqEngine)) {
+                openBarqLocked();
+            }
+            barqOpenFirst = model == null && DiacritizerModelHelper.isBarqOpen(barqEngine) ? barqEngine : null;
+            try {
+                rawiReady = loadRawiLocked();
+            } finally {
+                barqOpenFirst = null;
+            }
+        }
         if (!rawiReady) {
             return standInLocked();
         }
@@ -300,16 +366,21 @@ public class ArabicDiacritizer {
 
             File modelDir = new File(context.getFilesDir(), "model");
             File modelFile = new File(modelDir, RAWN_FILE);
-            if (!isUsableRawiFile(modelFile)) {
-                Log.i(TAG, "Extracting the Rawi model from assets...");
-                copyAssetToFile(RAWN_ASSET, modelFile);
-            }
-            RawiNative opened = RawiNative.open(modelFile.getAbsolutePath(), threads);
-            if (opened == null) {
-                // A damaged copy (an interrupted update, a full disk): extract it once more.
-                Log.w(TAG, "Rawi model unreadable, extracting it again");
-                copyAssetToFile(RAWN_ASSET, modelFile);
+            RawiNative opened;
+            // One extraction at a time in the whole app: the engine and the diacritization screen each have their
+            // own diacritizer, and two copies of the model written at once could leave no file at all.
+            synchronized (EXTRACT_LOCK) {
+                if (!isUsableRawiFile(modelFile)) {
+                    Log.i(TAG, "Extracting the Rawi model from assets...");
+                    copyAssetToFile(RAWN_ASSET, modelFile);
+                }
                 opened = RawiNative.open(modelFile.getAbsolutePath(), threads);
+                if (opened == null) {
+                    // A damaged copy (an interrupted update, a full disk): extract it once more.
+                    Log.w(TAG, "Rawi model unreadable, extracting it again");
+                    copyAssetToFile(RAWN_ASSET, modelFile);
+                    opened = RawiNative.open(modelFile.getAbsolutePath(), threads);
+                }
             }
             if (opened == null) {
                 rawiFailure = "The Rawi model cannot be opened (" + modelFile.length() + " bytes)";
@@ -370,10 +441,6 @@ public class ArabicDiacritizer {
         return result;
     }
 
-    public String diacritize(String text) {
-        return diacritizeWhole(text);
-    }
-
     /**
      * Raw whole-string diacritization that mirrors the Windows (Python)
      * DirectRawiDiacritizer.__call__ byte-for-byte:
@@ -396,7 +463,7 @@ public class ArabicDiacritizer {
     }
 
     /**
-     * Fasih 2.2 (O-09): Rawi reads a word from the sentence around it, and with too little sentence it guesses.
+     * Rawi reads a word from the sentence around it, and with too little sentence it guesses.
      * Measured by Riad on 250 sentences, a word alone is right 57.9% of the time with Rawi and 93.0% with Barq
      * (Rawi + Barq 91.9%); 5 words 90.4% / 96.1%; 8 words 94.0% / 97.7%; a whole sentence 99.5% / 97.9%. So when
      * Rawi or Rawi + Barq is chosen, a text of fewer than eight Arabic words (a list item, a button, a short line)
@@ -433,12 +500,14 @@ public class ArabicDiacritizer {
                 return cached;
             }
         }
-        barq engine;
-        synchronized (this) {
-            if (!DiacritizerModelHelper.isBarqOpen(barqEngine) && !barqFailed) {
-                openBarqLocked();
+        barq engine = barqMeanwhile();                    // while Rawi loads, the lock below is held for as long
+        if (engine == null) {
+            synchronized (this) {
+                if (!DiacritizerModelHelper.isBarqOpen(barqEngine) && !barqFailed) {
+                    openBarqLocked();
+                }
+                engine = barqEngine;
             }
-            engine = barqEngine;
         }
         if (!DiacritizerModelHelper.isBarqOpen(engine)) {
             return null;
@@ -459,6 +528,13 @@ public class ArabicDiacritizer {
      */
     public String diacritizeSingleWindow(String text) {
         if (text == null || text.trim().isEmpty() || SpeechRequests.isStale()) return text;
+        barq meanwhile = ConvertSettings.converting() ? null : barqMeanwhile();
+        if (meanwhile != null) {
+            String byBarq = DiacritizerModelHelper.diacritizeBarq(meanwhile, text);
+            if (byBarq != null && !byBarq.trim().isEmpty()) {
+                return byBarq;                            // not kept: Rawi reads this text too the next time
+            }
+        }
         if (!isLoaded() && !load()) return text;
         if (barqStandIn) {
             retryRawiIfDue();
@@ -477,7 +553,7 @@ public class ArabicDiacritizer {
 
         if (barqSelected() && !standIn && !DiacritizerModelHelper.isBarqOpen(barqEngine) && rawiStandsInForBarq()
                 && rawi != null) {
-            RawiPass alone = runRawi(text, false);     // Fasih 2.2: Barq cannot be loaded, Rawi takes its place
+            RawiPass alone = runRawi(text, false);     // Barq cannot be loaded, Rawi takes its place
             if (alone == null || alone.bare.isEmpty()) {
                 return text;
             }
@@ -495,7 +571,7 @@ public class ArabicDiacritizer {
         boolean withBarq = rawiBarqSelected();
         RawiPass pass = runRawi(text, withBarq);
         if (pass == null && model == null && !SpeechRequests.isStale()) {
-            // Fasih 2.22: Rawi did not answer for this text: Barq diacritizes it instead of it being read bare,
+            // Rawi did not answer for this text: Barq diacritizes it instead of it being read bare,
             // which is a different text in Arabic (not cached, so Rawi is used again for the next one)
             String standInText = barqForFailedRawi(text);
             return standInText != null ? standInText : text;
@@ -509,7 +585,7 @@ public class ArabicDiacritizer {
             if (theirs != null) {
                 result = mergeWithBarq(pass, theirs);
             } else if (rawiStandsInForBarq()) {
-                // Fasih 2.2: Barq cannot be loaded: Rawi alone, rather than no harakat at all (not cached, so Rawi +
+                // Barq cannot be loaded: Rawi alone, rather than no harakat at all (not cached, so Rawi +
                 // Barq is used again as soon as Barq can be)
                 return decode(pass.bare, pass.classes, 0, pass.bare.length());
             } else {
@@ -641,6 +717,40 @@ public class ArabicDiacritizer {
         return result == null || result.trim().isEmpty() ? null : result;
     }
 
+    /**
+     * Barq's reading of {@code text} with the writer's marks in it, or null. Barq is opened if short texts may use it,
+     * and otherwise asked only when it is there: the diacritization screen shows the chosen model's own work.
+     */
+    String keepingMarks(String text) {
+        if (SpeechRequests.isStale()) {
+            return null;
+        }
+        String cacheKey = "marks:" + text;
+        synchronized (DIACRITICS_CACHE) {
+            String cached = DIACRITICS_CACHE.get(cacheKey);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        barq engine = barqMeanwhile();
+        if (engine == null) {
+            synchronized (this) {
+                if (model == null && !DiacritizerModelHelper.isBarqOpen(barqEngine) && !barqFailed
+                        && DiacritizerModelHelper.isShortTextBarqOn(context)) {
+                    openBarqLocked();
+                }
+                engine = barqEngine;
+            }
+        }
+        String result = DiacritizerModelHelper.diacritizeKeepingMarks(engine, text);
+        if (result != null) {
+            synchronized (DIACRITICS_CACHE) {
+                DIACRITICS_CACHE.put(cacheKey, result);
+            }
+        }
+        return result;
+    }
+
     private String diacritizeWithBarqIfOpen(String text) {
         barq engine = barqEngine;
         if (!DiacritizerModelHelper.isBarqOpen(engine)) return null;
@@ -696,7 +806,7 @@ public class ArabicDiacritizer {
         if (destFile.getParentFile() != null) {
             destFile.getParentFile().mkdirs();
         }
-        File tmpFile = new File(destFile.getAbsolutePath() + ".tmp");
+        File tmpFile = new File(destFile.getAbsolutePath() + "." + android.os.Process.myTid() + ".tmp");
         try (InputStream in = new java.io.BufferedInputStream(context.getAssets().open(assetPath), 65536);
              OutputStream out = new java.io.BufferedOutputStream(new FileOutputStream(tmpFile), 65536)) {
             byte[] buffer = new byte[65536];
@@ -706,11 +816,13 @@ public class ArabicDiacritizer {
             }
             out.flush();
         }
-        if (destFile.exists()) {
-            destFile.delete();
-        }
+        // The new copy replaces the old one in one step (no moment without a model).
         if (!tmpFile.renameTo(destFile)) {
-            tmpFile.delete();
+            destFile.delete();
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.delete();
+                throw new java.io.IOException("could not put the model in place: " + destFile);
+            }
         }
     }
 
@@ -823,6 +935,15 @@ public class ArabicDiacritizer {
             CharWithDiac orig = origList.get(i);
             CharWithDiac model = modelList.get(i);
             String diac = !orig.diacritics.isEmpty() ? orig.diacritics : model.diacritics;
+            if (orig.diacritics.equals("\u0651")) {
+                // a shadda typed alone says nothing of the vowel: the model's is kept («عدّلت» was read with no vowel there)
+                String vowel = model.diacritics.replaceAll("[\u0651\u0652]", "");
+                boolean inside = i + 1 < origList.size() && Character.isLetter(origList.get(i + 1).baseChar);
+                diac = "\u0651" + (vowel.isEmpty() && inside ? "\u064E" : vowel);
+            }
+            if (orig.diacritics.length() == 1 && isTanween(orig.diacritics.charAt(0)) && model.diacritics.indexOf('\u0651') >= 0) {
+                diac = "\u0651" + orig.diacritics;     // «جدًا»: everyone writes the tanween, hardly anyone the shadda under it
+            }
             diac = ArabicTextNormalizer.sanitizeCharVowels(orig.baseChar, diac);
             merged.add(new CharWithDiac(orig.baseChar, diac));
         }
@@ -837,6 +958,7 @@ public class ArabicDiacritizer {
     }
 
     private void releaseBarqLocked() {
+        warm = false;
         barqFailed = false;
         barqReported = false;
         barqStandIn = false;
@@ -847,6 +969,7 @@ public class ArabicDiacritizer {
     }
 
     private void releaseRawiLocked() {
+        warm = false;
         RawiNative model = rawi;
         rawi = null;
         isLoaded = false;
@@ -862,6 +985,7 @@ public class ArabicDiacritizer {
     }
 
     public synchronized void release() {
+        usable = false;
         releaseBarqLocked();
         releaseRawiLocked();
     }

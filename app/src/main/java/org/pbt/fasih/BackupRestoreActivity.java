@@ -66,6 +66,12 @@ public class BackupRestoreActivity extends AppCompatActivity {
         findViewById(R.id.card_backup_create).setOnClickListener(v -> showCreate());
         findViewById(R.id.card_backup_restore).setOnClickListener(v -> pickRestoreFile());
         findViewById(R.id.card_backup_reset).setOnClickListener(v -> showReset());
+        // A backup opened from "Import data": read it as if it had been picked here
+        Intent opened = getIntent();
+        if (savedInstanceState == null && opened != null && Intent.ACTION_VIEW.equals(opened.getAction())
+                && opened.getData() != null) {
+            readRestoreFile(opened.getData());
+        }
     }
 
     // The dialog of items

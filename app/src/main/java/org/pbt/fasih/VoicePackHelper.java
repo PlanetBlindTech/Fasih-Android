@@ -71,7 +71,7 @@ final class VoicePackHelper {
         if (name == null) {
             return "";
         }
-        String n = name.replaceAll("(?i)\\s*\\((compact|premium|cadence)\\)\\s*$", "").trim();
+        String n = NeuralVoices.withoutQuality(name.replaceAll("(?i)\\s*\\((compact|premium|cadence)\\)\\s*$", "").trim());
         n = n.replaceAll("(?i)[ _-]+premium$", "").trim();
         return n;
     }
@@ -97,11 +97,39 @@ final class VoicePackHelper {
 
     /** The English name (without quality) and quality ("premium", "compact") of an installed voice. */
     static String[] nameAndQuality(Context context, VoiceCatalog.InstalledVoice voice) {
+        return nameAndQuality(context, voice, null);
+    }
+
+    /** The catalog's entries by id in lower case, for naming many voices with one reading of the catalog. */
+    static Map<String, VoiceCatalogData.VoiceSpec> specsById(Context context) {
+        Map<String, VoiceCatalogData.VoiceSpec> out = new java.util.HashMap<>();
+        try {
+            for (VoiceCatalogData.LanguageSpec language : VoiceCatalog.getLanguages(context)) {
+                for (VoiceCatalogData.VoiceSpec spec : language.voices) {
+                    String id = spec.id.toLowerCase(Locale.ROOT);
+                    if (!out.containsKey(id)) {
+                        out.put(id, spec);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** As above; {@code specs}: {@link #specsById}, or null to look the voice up. */
+    static String[] nameAndQuality(Context context, VoiceCatalog.InstalledVoice voice,
+                                   Map<String, VoiceCatalogData.VoiceSpec> specs) {
         CadenceVoices.Spec cadence = CadenceVoices.find(voice.engineName);
         if (cadence != null) {
             return new String[]{CadenceVoices.baseName(cadence.nameEn), CadenceVoices.QUALITY};
         }
-        VoiceCatalogData.VoiceSpec spec = specOf(context, voice);
+        NeuralVoices.Spec neural = NeuralVoices.find(voice.engineName);
+        if (neural != null) {
+            return new String[]{neural.nameEn, neural.tiny != null ? NeuralVoices.TINY : neural.phonon != null ? NeuralVoices.PHONON : NeuralVoices.QUALITY};
+        }
+        VoiceCatalogData.VoiceSpec spec = specs != null ? specs.get(voice.folderId.toLowerCase(Locale.ROOT))
+                : specOf(context, voice);
         String name = spec != null && !TextUtils.isEmpty(spec.nameEn) ? spec.nameEn : null;
         if (name == null) {
             String saved = VoiceVersionHelper.lookupSavedOrDefaultVoiceName(context, voice.folderId, false);
@@ -111,6 +139,23 @@ final class VoicePackHelper {
         String quality = isPremiumFolder(folder) ? "premium"
                 : spec != null && !TextUtils.isEmpty(spec.quality) ? spec.quality : voice.isArabic ? "compact" : "";
         return new String[]{baseName(name), quality};
+    }
+
+    /**
+     * "زيد (Premium)", as the catalogue writes it, the way every list says it: "زيد، Premium". Only what tells the quality or
+     * the package is changed, not brackets that belong to a name.
+     */
+    static String listName(Context context, String name) {
+        int open = name == null ? -1 : name.lastIndexOf(" (");
+        if (open <= 0 || !name.endsWith(")")) {
+            return name;
+        }
+        String word = name.substring(open + 2, name.length() - 1);
+        boolean known = word.equalsIgnoreCase(NeuralVoices.qualityWord(context));
+        for (String w : new String[]{"Compact", "Premium", CadenceVoices.LABEL, "Neural", NeuralVoices.PHONON, NeuralVoices.TINY}) {
+            known |= word.equalsIgnoreCase(w);
+        }
+        return known ? name.substring(0, open).trim() + context.getString(R.string.voice_label_separator) + word : name;
     }
 
     static String safeFileName(String name) {
@@ -205,13 +250,15 @@ final class VoicePackHelper {
         List<String[]> parts = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (VoiceCatalog.InstalledVoice voice : voices) {
-            String cadence = CadencePackage.languageOfId(voice.folderId);
-            if (cadence != null) {
-                // a Cadence voice package: its folder as the app keeps it, "cadence/ar" or "cadence/en"
-                if (CadencePackage.isInstalled(context, cadence)
-                        && names.add(CadencePackage.exportPath(cadence).toLowerCase(Locale.ROOT))) {
-                    parts.add(new String[]{CadencePackage.exportPath(cadence),
-                            CadencePackage.installedDir(context, cadence).getAbsolutePath()});
+            VoicePackage pack = VoicePackage.of(voice.folderId);
+            if (pack != null) {
+                // its folders as the app keeps them: "cadence/ar", "neural/khaled" with "neural/vocos22"
+                if (pack.isInstalled(context)) {
+                    for (String[] part : pack.exportParts(context)) {
+                        if (names.add(part[0].toLowerCase(Locale.ROOT))) {
+                            parts.add(part);
+                        }
+                    }
                 }
                 continue;
             }
@@ -234,7 +281,7 @@ final class VoicePackHelper {
         File dataDir = VoiceCatalog.getDataDir(context);
         Set<String> languages = new HashSet<>();
         for (VoiceCatalog.InstalledVoice voice : voices) {
-            if (CadencePackage.languageOfId(voice.folderId) != null) {
+            if (VoicePackage.isId(voice.folderId)) {
                 continue;
             }
             String language = VoiceCatalog.readVoiceInfoField(new File(folderOf(context, voice), "voice.info"), "language", "");
@@ -251,7 +298,7 @@ final class VoicePackHelper {
     private static boolean isCompressed(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         return n.endsWith(".opa") || n.endsWith(".opus") || n.endsWith(".ogg") || n.endsWith(".mp3")
-                || n.endsWith(".m4a") || n.endsWith(".zip") || n.endsWith(".gz");
+                || n.endsWith(".m4a") || n.endsWith(".fnv") || n.endsWith(".zip") || n.endsWith(".gz");
     }
 
     /**
@@ -361,11 +408,15 @@ final class VoicePackHelper {
         String downloadLanguage = "";
         /** The fasih-voice.json that came with the voice (trainers' packs), kept in its folder; or null. */
         File meta;
-        /** For a Cadence voice package ("cadence/ar" in the pack): its language; else null. */
-        String cadenceLanguage;
+        /** For voices outside the engine's folders ("cadence/ar", "neural/khaled" in the pack): their package; else null. */
+        VoicePackage pack;
+        /** For a voice the person added: the key of the voice whose place it takes, or null. */
+        String replaces;
     }
 
     static final class Analysis {
+        /** A voice file as Gradium gives it, zipped by itself: what there is to know of it is asked. */
+        File rawVoice;
         File stage;
         final List<Candidate> voices = new ArrayList<>();
         /** Language data folders in the pack, by language name. */
@@ -374,6 +425,10 @@ final class VoicePackHelper {
         ZipIndex source;
         /** A language the install could not download (its voices were left out); or null. */
         String failedLanguage;
+        /** How many voices the install put in place, and could not; the last one put in place. */
+        int installed;
+        int failed;
+        Candidate lastInstalled;
 
         /** Lets go of the archive and the staging folder. */
         void release() {
@@ -795,6 +850,9 @@ final class VoicePackHelper {
                 if ("languages".equalsIgnoreCase(parent)) {
                     name = dir.getName();
                 }
+                if (!isSafeFolderName(name)) {
+                    continue;
+                }
                 if (!analysis.languages.containsKey(name)) {
                     analysis.languages.put(name, dir);
                 }
@@ -811,29 +869,49 @@ final class VoicePackHelper {
                     analysis.voices.add(candidate);
                 }
             }
-            // Cadence voice packages ("cadence/ar", "cadence/en"), checked file by file when they are installed
-            for (String language : new String[]{CadencePackage.ARABIC, CadencePackage.ENGLISH}) {
-                File root = new File(stage, CadencePackage.exportPath(language));
-                if (!root.isDirectory()) {
-                    continue;
+            // Cadence packages and neural voices, checked file by file when they are installed
+            List<VoicePackage> packages = new ArrayList<>(VoicePackage.all());
+            if (NeuralEngine.isSupported()) {
+                for (AddedVoices.Voice v : AddedVoices.inside(stage)) {
+                    packages.add(VoicePackage.ofAdded(v));
                 }
-                String[] inside = root.list();
+            }
+            for (VoicePackage p : packages) {
+                File root = new File(stage, p.exportPath());
+                String[] inside = root.isDirectory() ? root.list() : null;
                 if (inside == null || inside.length == 0) {
                     continue;
                 }
                 Candidate c = new Candidate();
-                c.id = CadencePackage.id(language);
-                c.cadenceLanguage = language;
-                c.dirLang = "";
+                c.id = p.id();
+                c.pack = p;
+                // a package shows its own name; a single voice its name, quality and language, as any voice
+                c.dirLang = p.isSingleVoice() ? p.language() : "";
                 c.language = "";
-                c.nameEn = VoicePackageActivity.packageName(context, language);
+                c.nameEn = p.isSingleVoice() ? p.members(context).get(0).name : p.fullName(context);
                 c.nameAr = c.nameEn;
+                c.quality = p.isSingleVoice() ? p.quality() : "";
                 c.root = root;
-                c.arabic = CadencePackage.ARABIC.equals(language);
-                c.status = CadencePackage.isInstalled(context, language) ? SAME : NEW;
+                c.arabic = p.isArabic();
+                c.status = p.isInstalled(context) ? SAME : NEW;
                 analysis.voices.add(c);
             }
+            if (analysis.voices.isEmpty() && analysis.languages.isEmpty()) {
+                analysis.rawVoice = rawVoice(stage, 0);
+            }
         }
+    }
+
+    private static File rawVoice(File dir, int depth) {
+        File[] files = dir.listFiles();
+        for (int i = 0; files != null && i < files.length; i++) {
+            File found = files[i].isDirectory() ? depth < 4 ? rawVoice(files[i], depth + 1) : null
+                    : files[i].getName().toLowerCase(Locale.ROOT).endsWith(".safetensors") && AddedVoices.looksLikeOne(files[i]) ? files[i] : null;
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     /** The trainers' description of a voice: fasih-voice.json in its folder or in a folder above it, in the pack. */
@@ -977,6 +1055,33 @@ final class VoicePackHelper {
         }
     }
 
+    /**
+     * True for a language name that can be a folder of the app: one plain name. A pack's own files say the name, so
+     * nothing like "../../shared_prefs" may pass.
+     */
+    static boolean isSafeFolderName(String name) {
+        if (name == null || name.isEmpty() || name.length() > 80 || name.charAt(0) == '.' || !name.equals(name.trim())) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!Character.isLetterOrDigit(c) && Character.getType(c) != Character.NON_SPACING_MARK
+                    && Character.getType(c) != Character.COMBINING_SPACING_MARK && "_-. ()+'&".indexOf(c) < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** {@code name} as a folder right inside {@code parent}, and nowhere else. */
+    static File folderIn(File parent, String name) throws IOException {
+        File child = new File(parent, name == null ? "" : name);
+        if (!isSafeFolderName(name) || !parent.getCanonicalFile().equals(child.getCanonicalFile().getParentFile())) {
+            throw new PackException(PackException.INVALID, "unsafe folder name");
+        }
+        return child;
+    }
+
     private static String clean(String raw) {
         String id = raw == null ? "" : raw.replaceAll("[^A-Za-z0-9_.-]", "_").replaceAll("^[._-]+", "");
         return id;
@@ -1005,7 +1110,7 @@ final class VoicePackHelper {
                                           Map<String, JSONObject> described, JSONObject meta, Analysis analysis,
                                           File dataDir) {
         String language = VoiceCatalog.readVoiceInfoField(info, "language", "");
-        if (language.isEmpty()) {
+        if (!isSafeFolderName(language)) {
             return null;
         }
         String voiceName = VoiceCatalog.readVoiceInfoField(info, "name", "");
@@ -1015,7 +1120,7 @@ final class VoicePackHelper {
         File up1 = root.getParentFile();
         File up2 = up1 == null ? null : up1.getParentFile();
         if (up2 != null && "voices".equalsIgnoreCase(up2.getName())) {
-            layoutLang = up1.getName();
+            layoutLang = isSafeFolderName(up1.getName()) ? up1.getName() : null;
             layoutId = root.getName();
         }
         String id = clean(layoutId);
@@ -1176,18 +1281,24 @@ final class VoicePackHelper {
      * Installs the chosen voices (and the language data they need). Returns how many were installed. The
      * percentage follows the bytes taken out of the archive and each voice's preparation; {@code steps} names
      * what is being done. A voice whose language cannot be downloaded is left out, the others go on
-     * ({@link Analysis#failedLanguage}).
+     * ({@link Analysis#failedLanguage}); so is a voice that is damaged in the pack ({@link Analysis#failed}).
      */
     static int install(Context context, Analysis analysis, List<Candidate> chosen, AtomicBoolean cancelled,
                        Progress progress, Steps steps) throws IOException {
         File dataDir = VoiceCatalog.getDataDir(context);
-        int installed = 0;
+        analysis.installed = 0;
+        analysis.failed = 0;
         // What has to be done, to show one percentage, and the room it needs.
         long total = 0;
         long room = 0;
         Set<String> plannedLanguages = new HashSet<>();
         for (Candidate c : chosen) {
             long bytes = deferredBytes(analysis, c.root);
+            if (c.pack != null) {
+                for (File also : c.pack.alsoNeeded(context, analysis.stage)) {
+                    bytes += deferredBytes(analysis, also);
+                }
+            }
             long q = quantizedUnitsBytes(analysis, c.root);
             total += bytes + q + STEP_WEIGHT;
             room += bytes + q * 2;
@@ -1210,16 +1321,26 @@ final class VoicePackHelper {
                     break;
                 }
                 Candidate c = chosen.get(i);
+                try {
                 if (steps != null) {
                     steps.voice(c, i + 1, chosen.size());
                 }
-                if (c.cadenceLanguage != null) {
+                if (c.pack != null) {
                     materialize(analysis, c.root, cancelled, work);
+                    for (File also : c.pack.alsoNeeded(context, analysis.stage)) {
+                        if (also.isDirectory()) {
+                            materialize(analysis, also, cancelled, work);
+                        }
+                    }
                     if (cancelled != null && cancelled.get()) {
                         break;
                     }
-                    if (CadencePackage.installFrom(context, c.cadenceLanguage, c.root)) {
-                        installed++;
+                    if (c.pack.added() != null ? AddedVoices.installFrom(context, c.root, c.pack.added().key, c.replaces)
+                            : c.pack.installFrom(context, c.root)) {
+                        analysis.installed++;
+                        analysis.lastInstalled = c;
+                    } else {
+                        analysis.failed++;
                     }
                     work.add(STEP_WEIGHT);
                     continue;
@@ -1234,7 +1355,7 @@ final class VoicePackHelper {
                         if (cancelled != null && cancelled.get()) {
                             break;
                         }
-                        VoiceManagerHelper.replaceDirectoryAtomically(packLanguage, new File(dataDir, "languages/" + needed));
+                        VoiceManagerHelper.replaceDirectoryAtomically(packLanguage, folderIn(new File(dataDir, "languages"), needed));
                         EmojiCleanupHelper.cleanupInjectedFallbackEmojisInDir(dataDir);
                     } else if (!c.downloadLanguage.isEmpty()) {
                         if (steps != null) {
@@ -1268,25 +1389,34 @@ final class VoicePackHelper {
                     copySmallFile(c.meta, new File(c.root, VOICE_META));
                 }
                 UnitsPackageHelper.adaptExtractedVoicePackage(c.root, spec);
-                File target = new File(dataDir, "voices/" + c.dirLang + "/" + c.id);
+                File target = folderIn(folderIn(new File(dataDir, "voices"), c.dirLang), c.id);
                 VoiceManagerHelper.replaceDirectoryAtomically(c.root, target);
                 if (!VoiceCatalog.isVoiceFolderValid(target)) {
                     VoiceManagerHelper.deleteRecursive(target);
+                    analysis.failed++;
                     work.add(q + STEP_WEIGHT);
                     continue;
                 }
                 VoiceManagerHelper.prepareBaseAndApplyConsonantRepair(context, target);
                 VoiceVersionHelper.saveInstalledVoiceFromSpec(context, spec);
-                installed++;
+                analysis.installed++;
+                analysis.lastInstalled = c;
                 work.add(q + STEP_WEIGHT);
+                } catch (IOException | RuntimeException e) {
+                    if (isNoSpace(e) || e instanceof PackException && ((PackException) e).kind == PackException.SPACE) {
+                        throw new PackException(PackException.SPACE, "space");
+                    }
+                    android.util.Log.w("Fasih.VoicePack", "Voice left out: " + c.id, e);
+                    analysis.failed++;              // the other voices go on
+                }
             }
         } finally {
             FasihCache.invalidate();
+            if (analysis.installed > 0) {
+                VoiceManagerHelper.notifyEngineReload(context);     // also when a later voice failed
+            }
         }
-        if (installed > 0) {
-            VoiceManagerHelper.notifyEngineReload(context);
-        }
-        return installed;
+        return analysis.installed;
     }
 
     private static void copySmallFile(File from, File to) {
@@ -1310,7 +1440,7 @@ final class VoicePackHelper {
         try {
             for (Map.Entry<String, File> e : analysis.languages.entrySet()) {
                 materialize(analysis, e.getValue(), null, null);
-                VoiceManagerHelper.replaceDirectoryAtomically(e.getValue(), new File(dataDir, "languages/" + e.getKey()));
+                VoiceManagerHelper.replaceDirectoryAtomically(e.getValue(), folderIn(new File(dataDir, "languages"), e.getKey()));
                 names.add(e.getKey());
             }
             if (!names.isEmpty()) {
@@ -1357,8 +1487,13 @@ final class VoicePackHelper {
      * 'Arabic voice "Zayd" (Premium) imported' in English; without a known quality, without that part.
      */
     static String importedMessage(Context context, Candidate c) {
-        if (c.cadenceLanguage != null) {
-            return context.getString(R.string.cadence_imported, VoicePackageActivity.packageName(context, c.cadenceLanguage));
+        if (c.pack != null && c.pack.added() != null) {
+            // under the name it has now: another voice may have had this one
+            AddedVoices.Voice here = AddedVoices.get(c.pack.added().key);
+            return context.getString(R.string.added_voice_imported, (here != null ? here : c.pack.added()).name);
+        }
+        if (c.pack != null && !c.pack.isSingleVoice()) {
+            return context.getString(R.string.cadence_imported, c.pack.fullName(context));
         }
         String name = baseName(shownName(context, c));
         String q = qualityLabel(context, c.quality);
@@ -1396,6 +1531,15 @@ final class VoicePackHelper {
         }
         if (CadenceVoices.isCadenceQuality(quality)) {
             return CadenceVoices.LABEL;
+        }
+        if (NeuralVoices.PHONON.equalsIgnoreCase(quality)) {
+            return NeuralVoices.PHONON;
+        }
+        if (NeuralVoices.TINY.equalsIgnoreCase(quality)) {
+            return NeuralVoices.TINY;
+        }
+        if (NeuralVoices.QUALITY.equalsIgnoreCase(quality)) {
+            return NeuralVoices.qualityWord(context);
         }
         return "";
     }

@@ -3,7 +3,6 @@ package org.pbt.fasih;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
@@ -39,6 +38,8 @@ final class ParallelDownloader {
     static final int CANCELLED = 2;
     /** Nothing arrived for too long: what was written is kept for the next attempt. */
     static final int STALLED = 3;
+    /** The phone has no room left: what was written is kept, or deleted by the caller. */
+    static final int NO_SPACE = 4;
 
     /** Opens a ranged GET (following redirects); answers with the connection, its status already read. */
     interface Opener {
@@ -68,6 +69,7 @@ final class ParallelDownloader {
     private final Progress progress;
 
     private final AtomicBoolean unsupported = new AtomicBoolean(false);
+    private final AtomicBoolean noSpace = new AtomicBoolean(false);
     private final AtomicBoolean stop = new AtomicBoolean(false);
     private final AtomicLong received = new AtomicLong();
     private volatile long lastByteAt;
@@ -168,7 +170,7 @@ final class ParallelDownloader {
         } catch (Throwable t) {
             closeQuietly();
             discard(target);
-            return isCancelled() ? CANCELLED : UNSUPPORTED;
+            return isCancelled() ? CANCELLED : DownloadResilienceHelper.isNoSpace(t) ? NO_SPACE : UNSUPPORTED;
         } finally {
             closeQuietly();
             if (isCancelled()) {
@@ -261,6 +263,8 @@ final class ParallelDownloader {
             t.start();
             workers.add(t);
         }
+        // Not counted while the app was frozen in the background: the download then goes on when it is back.
+        StallClock clock = new StallClock(maxStallMs, 5000L, System.currentTimeMillis());
         try {
             while (true) {
                 boolean alive = false;
@@ -273,6 +277,11 @@ final class ParallelDownloader {
                     joinAll(workers);
                     return CANCELLED;
                 }
+                if (noSpace.get()) {
+                    abort();
+                    joinAll(workers);
+                    return NO_SPACE;
+                }
                 if (unsupported.get()) {
                     abort();
                     joinAll(workers);
@@ -284,7 +293,7 @@ final class ParallelDownloader {
                     }
                 }
                 dropStuck();
-                if (System.currentTimeMillis() - lastByteAt >= maxStallMs) {
+                if (clock.tooLong(System.currentTimeMillis(), lastByteAt)) {
                     abort();
                     joinAll(workers);
                     return STALLED;
@@ -397,9 +406,11 @@ final class ParallelDownloader {
             final Piece cur = piece;
             HttpURLConnection conn = null;
             boolean reusable = false;
+            boolean viaOriginal = false;
             long rangeStart = start;
             try {
                 String via = resolved;
+                viaOriginal = via == null;
                 try {
                     conn = opener.open(via != null ? via : url, start, end);
                 } catch (Throwable t) {
@@ -478,6 +489,14 @@ final class ParallelDownloader {
                 }
             } catch (Throwable t) {
                 if (stop.get() || isCancelled()) {
+                    return;
+                }
+                if (DownloadResilienceHelper.isNoSpace(t)) {
+                    noSpace.set(true);              // asking again cannot help
+                    return;
+                }
+                if (t instanceof DownloadResilienceHelper.GoneException && viaOriginal) {
+                    unsupported.set(true);          // the single connection tries once more, then gives up
                     return;
                 }
                 long pos;

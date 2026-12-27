@@ -1,7 +1,7 @@
 # Privacy Policy
 
 Fasih for Android, by Planet Blind Tech
-Effective date: December 17, 2026
+Effective date: December 27, 2026
 
 [العربية](#سياسة-الخصوصية)
 
@@ -17,7 +17,7 @@ Every text Fasih speaks, and every text or file you diacritize or convert to aud
 
 ## Internet use
 
-Fasih connects to the internet only to download what you ask for: the voice list, voices, language data and voice samples. These files come from GitHub (github.com, raw.githubusercontent.com, api.github.com) and from rhvoice.org. The copy published on GitHub also checks GitHub for new versions of the app.
+Fasih connects to the internet only to download what you ask for: the voice list, voices, language data and voice samples. These files come from GitHub (github.com, raw.githubusercontent.com, api.github.com), from Hugging Face (huggingface.co) and from rhvoice.org. The copy published on GitHub also checks GitHub for new versions of the app, and the copy published on Google Play checks Google Play.
 
 The app sends no personal data with these requests. Like any website, these servers receive your IP address and basic connection details, under their own privacy policies.
 
@@ -52,7 +52,7 @@ https://t.me/PlanetBlindTech
 # سياسة الخصوصية
 
 تطبيق فصيح للأندرويد، من Planet Blind Tech
-تاريخ السريان: 17 ديسمبر 2026
+تاريخ السريان: 27 ديسمبر 2026
 
 فصيح محرك لتحويل النص إلى كلام. تشمل هذه السياسة كل نسخ التطبيق التي ننشرها.
 
@@ -66,7 +66,7 @@ https://t.me/PlanetBlindTech
 
 ## استخدام الإنترنت
 
-يتصل فصيح بالإنترنت فقط لتحميل ما تطلبه: قائمة الأصوات والأصوات وبيانات اللغات وعينات الأصوات. تأتي هذه الملفات من GitHub ومن موقع rhvoice.org. وتتحقق النسخة المنشورة على GitHub أيضًا من وجود إصدارات جديدة للتطبيق.
+يتصل فصيح بالإنترنت فقط لتحميل ما تطلبه: قائمة الأصوات والأصوات وبيانات اللغات وعينات الأصوات. تأتي هذه الملفات من GitHub ومن Hugging Face ومن موقع rhvoice.org. وتتحقق النسخة المنشورة على GitHub أيضًا من وجود إصدارات جديدة للتطبيق فيه، والنسخة المنشورة على Google Play من وجودها في المتجر.
 
 لا يرسل التطبيق أي بيانات شخصية مع هذه الطلبات. وكأي موقع، تستقبل هذه الخوادم عنوان IP وتفاصيل الاتصال الأساسية وفق سياسات الخصوصية الخاصة بها.
 

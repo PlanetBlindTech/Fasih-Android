@@ -27,13 +27,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * One Cadence voice package (Arabic or English): what it is, its size and state, its voices with a sample of each,
- * and the button that downloads it or, once it is downloaded, deletes it. The samples are part of the app.
+ * One voice package (Cadence for Arabic or English, Mixer TTS, Phonon in a language, some voices of Tiny Voca): what it is, its size and state, the button that
+ * downloads it or, once it is downloaded, those that export and delete it, then its voices with a sample of each. The samples are part of the
+ * app, or on the internet for Phonon and Tiny Voca.
  */
-public class VoicePackageActivity extends AppCompatActivity implements CadencePackage.Listener {
-    static final String EXTRA_LANGUAGE = "language";
+public class VoicePackageActivity extends AppCompatActivity implements VoicePackage.Listener {
+    static final String EXTRA_PACKAGE = "package";
 
-    private String language;
+    private VoicePackage pack;
     private TextView statusView;
     private TextView progressText;
     private ProgressBar progressBar;
@@ -45,21 +46,15 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
     private MediaPlayer player;
     private String playingId;
 
-    static Intent intent(Context context, String language) {
-        return new Intent(context, VoicePackageActivity.class).putExtra(EXTRA_LANGUAGE, language);
-    }
-
-    /** The package's name: "Arabic Cadence voice package" or "English Cadence voice package". */
-    static String packageName(Context context, String language) {
-        return context.getString(CadencePackage.ARABIC.equals(language)
-                ? R.string.cadence_package_name_ar : R.string.cadence_package_name_en);
+    static Intent intent(Context context, VoicePackage pack) {
+        return new Intent(context, VoicePackageActivity.class).putExtra(EXTRA_PACKAGE, pack.id());
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        language = CadencePackage.language(getIntent().getStringExtra(EXTRA_LANGUAGE));
-        if (language == null) {
+        pack = VoicePackage.of(getIntent().getStringExtra(EXTRA_PACKAGE));
+        if (pack == null) {
             finish();
             return;
         }
@@ -67,16 +62,15 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
 
         MaterialToolbar toolbar = findViewById(R.id.vp_toolbar);
         if (toolbar != null) {
-            toolbar.setTitle(packageName(this, language));
+            toolbar.setTitle(pack.name(this));
             setSupportActionBar(toolbar);
             toolbar.setNavigationOnClickListener(v -> finish());
             PlayButtonHelper.forceToolbarWhiteTitle(toolbar);
         }
-        setTitle(packageName(this, language));
-        ((TextView) findViewById(R.id.vp_description)).setText(getString(CadencePackage.ARABIC.equals(language)
-                ? R.string.cadence_description_ar : R.string.cadence_description_en, getString(R.string.cadence_team)));
+        setTitle(pack.name(this));
+        ((TextView) findViewById(R.id.vp_description)).setText(pack.description(this));
         ((TextView) findViewById(R.id.vp_size)).setText(getString(R.string.cadence_size,
-                Formatter.formatShortFileSize(this, CadencePackage.totalSize(this, language))));
+                Formatter.formatShortFileSize(this, pack.totalSize(this))));
         statusView = findViewById(R.id.vp_status);
         progressText = findViewById(R.id.vp_progress_text);
         progressBar = findViewById(R.id.vp_progress);
@@ -85,30 +79,43 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
         exportButton = findViewById(R.id.vp_export);
         exportButton.setOnClickListener(v -> {
             stopSample();
-            VoicePackUi.export(this, java.util.Collections.singletonList(
-                    VoicePackUi.cadencePackageItem(this, language)));
+            VoicePackUi.export(this, java.util.Collections.singletonList(pack.asItem(this)));
         });
 
-        List<CadenceVoices.Spec> voices = CadenceVoices.voicesOf(language);
-        TextView heading = findViewById(R.id.vp_voices_heading);
-        heading.setText(getString(R.string.cadence_voices, voices.size()));
-        ViewCompat.setAccessibilityHeading(heading, true);
-        addVoices((LinearLayout) findViewById(R.id.vp_voices), voices);
+        ViewCompat.setAccessibilityHeading(findViewById(R.id.vp_voices_heading), true);
+        showVoices();
 
         actionButton.setOnClickListener(v -> onAction());
-        cancelButton.setOnClickListener(v -> CadencePackage.cancel(language));
+        cancelButton.setOnClickListener(v -> pack.cancel());
+    }
+
+    /** {@link AddedVoices#revision} of the voices shown. */
+    private int shown;
+
+    private void showVoices() {
+        shown = AddedVoices.revision();
+        List<VoicePackage.Member> voices = pack.members(this);
+        ((TextView) findViewById(R.id.vp_voices_heading)).setText(getString(R.string.cadence_voices, voices.size()));
+        LinearLayout container = findViewById(R.id.vp_voices);
+        container.removeAllViews();
+        sampleButtons.clear();
+        useButtons.clear();
+        addVoices(container, voices);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        CadencePackage.addListener(this);
+        VoicePackage.addListener(this);
+        if (shown != AddedVoices.revision()) {
+            showVoices();                       // one was added, renamed or deleted meanwhile
+        }
         refresh();
     }
 
     @Override
     protected void onPause() {
-        CadencePackage.removeListener(this);
+        VoicePackage.removeListener(this);
         stopSample();
         super.onPause();
     }
@@ -117,9 +124,9 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
      * One row per voice: its name and gender, then "Listen to a sample" (the sample inside the app) and, once the
      * package is downloaded, "Use the voice" (the voice in use for its language has none).
      */
-    private void addVoices(LinearLayout container, List<CadenceVoices.Spec> voices) {
-        for (final CadenceVoices.Spec spec : voices) {
-            String name = CadenceVoices.baseName(CadenceVoices.displayName(this, spec));
+    private void addVoices(LinearLayout container, List<VoicePackage.Member> voices) {
+        for (final VoicePackage.Member spec : voices) {
+            String name = spec.name;
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
@@ -128,8 +135,9 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
             row.setLayoutParams(rowParams);
 
             TextView label = new TextView(this);
-            label.setText(name + getString(R.string.voice_label_separator)
-                    + getString("female".equals(spec.gender) ? R.string.cadence_female : R.string.cadence_male));
+            label.setText(spec.label != null ? spec.label : name + getString(R.string.voice_label_separator)
+                    + getString(spec.female ? R.string.cadence_female : R.string.cadence_male)
+                    + (spec.place.isEmpty() ? "" : getString(R.string.voice_label_separator) + spec.place));
             label.setTextAppearance(this, android.R.style.TextAppearance_Medium);
             label.setTextColor(getResources().getColor(R.color.on_surface));
             row.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -150,7 +158,7 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
             use.setAllCaps(false);
             use.setText(R.string.voice_action_use);
             use.setOnClickListener(v -> {
-                if (VoiceListHelper.useEngineVoiceAsDefault(this, spec.isArabic(), spec.id)) {
+                if (VoiceListHelper.useEngineVoiceAsDefault(this, spec.arabic, spec.id)) {
                     refresh();
                 }
             });
@@ -176,14 +184,24 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
     }
 
     private void refresh() {
-        boolean installed = CadencePackage.isInstalled(this, language);
-        boolean downloading = CadencePackage.isDownloading(language);
+        boolean installed = pack.isInstalled(this);
+        boolean downloading = pack.isDownloading();
+        // A button that goes away takes a screen reader's place with it: the one that replaces it gets it.
+        View next = null;
+        if (actionButton.isAccessibilityFocused() && downloading) {
+            next = cancelButton;
+        } else if (cancelButton.isAccessibilityFocused() && !downloading) {
+            next = actionButton;
+        }
         statusView.setText(getString(R.string.cadence_status, getString(installed
                 ? R.string.cadence_state_downloaded : R.string.cadence_state_not_downloaded)));
         for (Map.Entry<String, MaterialButton> e : useButtons.entrySet()) {
-            CadenceVoices.Spec spec = CadenceVoices.find(e.getKey());
-            boolean current = spec != null && VoiceListHelper.isCurrentDefaultEngineVoice(this, spec.isArabic(), spec.id);
-            e.getValue().setVisibility(installed && !current ? View.VISIBLE : View.GONE);
+            boolean current = VoiceListHelper.isCurrentDefaultEngineVoice(this, pack.isArabic() || NeuralVoices.hasOwnRules(e.getKey()), e.getKey());
+            if (e.getValue().isAccessibilityFocused() && (!installed || current)) {
+                next = sampleButtons.get(e.getKey());
+            }
+            NeuralVoices.Spec s = NeuralVoices.find(e.getKey());
+            e.getValue().setVisibility(installed && !current && (s == null || s.added == null || NeuralVoices.isReady(this, s)) ? View.VISIBLE : View.GONE);
         }
         exportButton.setVisibility(installed && !downloading ? View.VISIBLE : View.GONE);
         progressText.setVisibility(downloading ? View.VISIBLE : View.GONE);
@@ -192,7 +210,12 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
         actionButton.setVisibility(downloading ? View.GONE : View.VISIBLE);
         actionButton.setText(installed ? R.string.cadence_delete : R.string.cadence_download);
         if (downloading) {
-            showProgress(CadencePackage.progress(language));
+            showProgress(pack.progress());
+        }
+        if (next != null) {
+            final View focus = next;
+            focus.post(() -> focus.performAccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null));
         }
     }
 
@@ -202,14 +225,21 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
     }
 
     private void onAction() {
-        if (CadencePackage.isInstalled(this, language)) {
+        if (pack.isInstalled(this)) {
             new AlertDialog.Builder(this)
                     .setTitle(R.string.cadence_delete)
-                    .setMessage(getString(R.string.cadence_delete_message, packageName(this, language)))
+                    .setMessage(pack.deleteQuestion(this))
                     .setPositiveButton(R.string.cadence_delete, (d, w) -> {
-                        CadencePackage.delete(this, language);
-                        Toast.makeText(this, R.string.cadence_deleted, Toast.LENGTH_SHORT).show();
-                        refresh();
+                        // Off the main thread: it waits for a voice that is loading or speaking.
+                        new Thread(() -> {
+                            pack.delete(getApplicationContext());
+                            runOnUiThread(() -> {
+                                Toast.makeText(getApplicationContext(), R.string.cadence_deleted, Toast.LENGTH_SHORT).show();
+                                if (!isFinishing() && !isDestroyed()) {
+                                    refresh();
+                                }
+                            });
+                        }, "Fasih-Delete").start();
                     })
                     .setNegativeButton(R.string.cancel, null)
                     .show();
@@ -220,21 +250,26 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
             return;
         }
         stopSample();
-        CadencePackage.download(this, language);
+        pack.download(this);
         refresh();
         progressText.announceForAccessibility(progressText.getText());
     }
 
     @Override
-    public void onProgress(String packageLanguage, int percent) {
-        if (language.equals(packageLanguage)) {
+    public boolean follows(String packageId) {
+        return pack != null && pack.id().equals(packageId);
+    }
+
+    @Override
+    public void onProgress(String packageId, int percent) {
+        if (pack.id().equals(packageId)) {
             showProgress(percent);
         }
     }
 
     @Override
-    public void onFinished(String packageLanguage, boolean installed, int failure) {
-        if (!language.equals(packageLanguage)) {
+    public void onFinished(String packageId, boolean installed, int failure) {
+        if (!pack.id().equals(packageId)) {
             return;
         }
         if (installed) {
@@ -248,14 +283,14 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
     }
 
     /** Plays the voice's sample from the app; from the internet only if the app has no copy of it. */
-    private void toggleSample(CadenceVoices.Spec spec) {
+    private void toggleSample(VoicePackage.Member spec) {
         if (spec.id.equals(playingId)) {
             stopSample();
             return;
         }
         stopSample();
         AssetFileDescriptor asset = null;
-        String assetPath = CadencePackage.sampleAsset(spec.id);
+        String assetPath = pack.sampleAsset(spec.id);
         if (assetPath != null) {
             try {
                 asset = getAssets().openFd(assetPath);
@@ -265,8 +300,13 @@ public class VoicePackageActivity extends AppCompatActivity implements CadencePa
         }
         String url = null;
         if (asset == null) {
-            url = CadencePackage.sampleUrl(this, spec.id);
-            if (url == null || !VoiceCatalog.isNetworkAvailable(this)) {
+            url = pack.sampleUrl(this, spec.id);
+            if (url == null && NeuralVoices.find(spec.id) != null && NeuralVoices.find(spec.id).added != null) {
+                Toast.makeText(this, R.string.added_voice_preparing, Toast.LENGTH_SHORT).show();
+                AddedVoices.settle(this);
+                return;
+            }
+            if (url == null || !url.startsWith("/") && !VoiceCatalog.isNetworkAvailable(this)) {
                 Toast.makeText(this, R.string.voice_internet_required, Toast.LENGTH_SHORT).show();
                 return;
             }

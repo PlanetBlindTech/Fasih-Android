@@ -7,23 +7,9 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.os.Build;
 
-import java.util.Map;
-
 /** Small helpers for APIs that do not exist on every Android version the app supports (API 21+). */
 public final class FasihCompat {
     private FasihCompat() {
-    }
-
-    /** Map.getOrDefault only exists from Android 7.0 (API 24). */
-    public static Object getOrDefault(Map map, Object key, Object fallback) {
-        if (map == null) {
-            return fallback;
-        }
-        Object v = map.get(key);
-        if (v != null || map.containsKey(key)) {
-            return v;
-        }
-        return fallback;
     }
 
     /**

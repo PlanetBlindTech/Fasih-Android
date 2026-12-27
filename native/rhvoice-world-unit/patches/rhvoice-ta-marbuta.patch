@@ -1,0 +1,158 @@
+--- a/src/core/hts_label.cpp
++++ b/src/core/hts_label.cpp
+@@ -146,4 +146,17 @@
+         }
+       return name;
+     }
++
++  // Fasih: a word written with ة, whose last sound is the h said for it at a pause, after a short a. The engines say the
++  // a in full, as it was recorded before that h, and let the h die away, so مدرسة ends in a clear short a and not in ه.
++  // (An a asked for right before a pause is not there in the recordings: it came out 20 to 50 dB down, and was lost.)
++  bool hts_label::is_pausal_ta_marbuta() const
++  {
++    const item& seg=segment->as("Segment");
++    if(!seg.has_next()||!seg.has_prev()||seg.get("name").as<std::string>()!="h"||
++       seg.next().get("name").as<std::string>()!="pau"||seg.prev().get("name").as<std::string>()!="a"||!seg.in("Transcription"))
++      return false;
++    const std::string& w=seg.as("Transcription").parent().get("name").as<std::string>();
++    return w.size()>=2&&w.compare(w.size()-2,2,"\xd8\xa9")==0;
++  }
+ }
+--- a/src/core/hts_vocoder_wrapper.cpp
++++ b/src/core/hts_vocoder_wrapper.cpp
+@@ -73,6 +73,7 @@
+     engine=nullptr;
+     pitch_editor=nullptr;
+     count=0;
++    last_voiced=frame_t();
+     pitch_shift=0;
+     while(!fq.empty())
+       fq.pop();
+@@ -118,6 +119,9 @@
+           f.spec=ms_spec[j];
+         else
+           f.spec.assign(spec, spec+nspec);
++        const bool own=!(j<level.size() && level[j]<0 && last_voiced.voiced && count-last_voiced.index<=60);
++        if(own && j<level.size())
++          f.spec[0]+=level[j];
+         if(dump)
+           {
+             std::vector<float> fv(f.spec.begin(), f.spec.end());
+@@ -132,7 +136,9 @@
+           }
+         if(pitch_editor->has_work())
+           {
+-            if(f.voiced)
++            if(!own)
++              pitch_editor->append(last_voiced.lf0);
++            else if(f.voiced)
+               pitch_editor->append(f.lf0);
+             else
+               pitch_editor->append();
+@@ -147,6 +153,20 @@
+             if(v>1)
+               v=1;    
+           }
++        // Fasih: a frame marked with a level is that of the h of a ta marbuta: the a before it goes on in its place
++        const bool held=(j<level.size() && level[j]<0);
++        if(!held)
++          {
++            if(f.voiced)
++              last_voiced=f;
++          }
++        else if(!own)
++          {
++            const auto at=f.index;
++            f=last_voiced;
++            f.index=at;
++            f.spec[0]+=level[j];
++          }
+         fq.push(std::move(f));
+         ++count;
+       }
+--- a/src/core/str_hts_engine_impl.cpp
++++ b/src/core/str_hts_engine_impl.cpp
+@@ -155,6 +155,7 @@
+     set_frame_ranges();
+     set_label_timing();
+         save_params();
++    soften_ta_marbuta();
+     vocoder.synth(first_frame, num_frames);
+     if(output->is_stopped())
+       return;
+@@ -386,6 +387,32 @@
+          }
+   }
+ 
++  // Fasih: the h of a ta marbuta at a pause dies away right after its a (see hts_label::is_pausal_ta_marbuta)
++  void str_hts_engine_impl::soften_ta_marbuta()
++  {
++    std::vector<double> level;
++    const double frame_ms=1000.0*static_cast<double>(base_frame_shift)/static_cast<double>(HTS_Engine_get_sampling_frequency(engine.get()));
++    const std::size_t end_pos=first_frame_in_utt+num_frames;
++    for(auto lab=input->lbegin(); lab!=input->lend(); ++lab)
++      {
++        if(lab->get_position()<0||lab->get_length()<=0)
++          continue;
++        const std::size_t pos=static_cast<std::size_t>(lab->get_position());
++        if(pos<first_frame_in_utt||pos>=end_pos||!lab->is_pausal_ta_marbuta())
++          continue;
++        const double fade=55.0;
++        if(level.empty())
++          level.assign(first_frame+num_frames, 0.0);
++        for(std::size_t k=0; k<static_cast<std::size_t>(lab->get_length())&&pos+k<end_pos; ++k)
++          {
++            const double t=(static_cast<double>(k)+0.5)*frame_ms/fade;
++            const double g=(t<1)?(0.5+0.5*std::cos(3.14159265358979323846*t)):0.0;
++            level[first_frame+(pos-first_frame_in_utt)+k]=std::log(std::max(g, 1e-3));
++          }
++      }
++    vocoder.set_level(std::move(level));
++  }
++
+   void str_hts_engine_impl::save_params()
+   {
+     if(lab_queue.empty())
+--- a/src/include/core/hts_label.hpp
++++ b/src/include/core/hts_label.hpp
+@@ -90,6 +90,9 @@
+       return *segment;
+ }
+ 
++    // Fasih: the h of a ta marbuta said with a pause after it (مدرسة)
++    bool is_pausal_ta_marbuta() const;
++
+   private:
+     double calculate_speech_param(double absolute_change,double relative_change,const numeric_property<double>& default_value,const numeric_property<double>& min_value,const numeric_property<double>& max_value,bool clip) const;
+ 
+--- a/src/include/core/hts_vocoder_wrapper.hpp
++++ b/src/include/core/hts_vocoder_wrapper.hpp
+@@ -42,6 +42,9 @@
+     void synth(std::size_t i, std::size_t n);
+     void finish();
+ 
++    // Fasih: loudness of the frames of the current window (natural logarithm of the gain, 0 = as they are)
++    void set_level(std::vector<double> v) {level.swap(v);}
++
+   private:
+ 
+     void do_synth();
+@@ -69,6 +72,8 @@
+     double ms_frame_rate{200.0};
+     std::vector<std::vector<double>> ms_spec;   // filtered spectral trajectory of the current window
+     bool ms_spec_valid{false};
++    std::vector<double> level;
++    frame_t last_voiced;                                       // the last voiced frame that had no level set
+     std::vector<std::complex<double>> ms_fft_buf;
+     std::vector<std::size_t> ms_fft_bitrev;
+     std::vector<std::complex<double>> ms_fft_tw[2];
+--- a/src/include/core/str_hts_engine_impl.hpp
++++ b/src/include/core/str_hts_engine_impl.hpp
+@@ -62,6 +62,7 @@
+     void set_speed();
+     void set_frame_ranges();
+     void set_label_timing();
++    void soften_ta_marbuta();
+     void save_params();
+     void restore_params();
+     void check_units();

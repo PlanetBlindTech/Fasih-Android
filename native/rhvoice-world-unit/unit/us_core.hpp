@@ -11,9 +11,15 @@
 #include <mutex>
 #include <list>
 #include <atomic>
+#include <cstdio>
 
 namespace fasih_us
 {
+  // 2.23: where the engine's timings go: stderr with FASIH_PROFILE, or appended to the file FASIH_PROFILE_FILE names
+  // (set by the driver when Fasih-config holds a file named "profile"); nullptr when neither is set
+  std::FILE* prof_out();
+  double prof_ms();     // milliseconds on a steady clock, for timings that span calls
+
   constexpr int JD_MAX=14;
   constexpr int NC_MAX=24;
   float half_to_float(uint16_t h);
@@ -41,7 +47,24 @@ namespace fasih_us
 
   // 2.2: how a streamed piece meets its neighbours: open_start, it carries straight on from the previous piece (no
   // onset fade, no pause); open_end, the next piece carries straight on from it (no release, no fade)
-  struct seam {bool open_start{false}, open_end{false};};
+  struct seam
+  {
+    bool open_start{false}, open_end{false};
+    // Fasih Android 1.2: half-phones (places in the selection) that end the h of a ta marbuta at a pause
+    std::vector<size_t> ta_marbuta;
+    // Fasih Android 1.2: a piece that joins the one before it without carrying on from the same recording. prev is that
+    // piece's last sound: up to place prev_end what it said, then how its recording goes on. The two are joined as two
+    // units inside one piece are (waveform match, a few milliseconds each side); *back receives how many samples of
+    // prev before prev_end the join has said again. prev_f0: that piece's pitch at its end (0: unvoiced)
+    const std::vector<float>* prev{nullptr};
+    size_t prev_end{0};
+    double prev_f0{0};
+    size_t* back{nullptr};
+    // when given (open_end): how the recording goes on after the end of this piece, 10 ms, for the next piece's join
+    std::vector<float>* tail{nullptr};
+    // 3.1: hiss (ms) left out at the end of a phrase, given back to the pause before the next one
+    double* carry{nullptr};
+  };
 
   // 2.2: the join network (after Google's unit embeddings and Apple's learned join costs, trained the way recent
   // contrastive methods are). Once per voice, the engine measures each unit's real sound (log-mel spectra 12 ms in
@@ -58,7 +81,8 @@ namespace fasih_us
     struct mlp { int ni{0},nh{0},no{0}; std::vector<float> w1,b1,w2,b2; };
     // ready to use: the predictor's guess for what follows unit a when the next sound is (phone, half)
     void predict(uint32_t a,int phone,int half,float* z) const;
-    const float* start_code(uint32_t b) const {return &zs[size_t(b)*NZ];}
+    // 3.1.2: the codes stay in memory as they are in the file, in half precision, and are widened where they are used
+    void start_code(uint32_t b,float* z) const {const uint16_t* q=&zs[size_t(b)*NZ]; for(int i=0;i<NZ;++i) z[i]=half_to_float(q[i]);}
     bool ready() const {return ok.load();}
     double scale{1.0};
     double acc_raw{0}, acc_net{0};      // held-out: real successor ranked first among 8, by plain mel distance / by the net
@@ -70,7 +94,7 @@ namespace fasih_us
     std::vector<float> pbias;           // per (phone, half): the predictor's first layer for everything but the unit's code
     void prep();
     std::vector<float> phone_vec;       // phones x NP
-    std::vector<float> ze, zs;          // per unit: code as the unit before a join, and after one
+    std::vector<uint16_t> ze, zs;       // per unit: code as the unit before a join, and after one
     int nphones{0};
     std::atomic<bool> ok{false};
   };
@@ -84,6 +108,7 @@ namespace fasih_us
     bool learned{false};         // reserved: the join bends are added unless a planner says it handled the joins
   };
 
+  enum : uint8_t {PLACE_VOWEL=1, PLACE_DOUBLED=2, PLACE_HISS=3};
   struct unit
   {
     uint16_t phone;
@@ -93,7 +118,7 @@ namespace fasih_us
     uint64_t start, end;      // global sample positions
     uint8_t ctx[NC_MAX];
     uint16_t jl[JD_MAX];            // join features at the start (half precision)
-    uint16_t jr[JD_MAX];            // and at the end
+    int32_t own_end;                // 3.1.2: the features at the end are the next unit's at its start (-1), or a row of voice::jr_own
     float lf0l, lf0r;               // log F0 at the edges (<=0: unvoiced)
     float logdur;                   // log length in samples
   };
@@ -103,11 +128,13 @@ namespace fasih_us
     int phone;       // -1 = pause
     int half;
     int neighbour;   // prev phone for a left half, next phone for a right half
+    int far=-1;      // and the phone on its other side, past its own other half
     uint8_t ctx[NC_MAX];
     bool known[NC_MAX];
     double pause_ms; // for pauses
     bool pred{false};            // statistical targets available
     float pdur, plf0, pspec[JD_MAX];
+    double dur_more{1.0};        // Fasih Android 1.2: how much more than usual the predicted length counts here
   };
 
   struct weights
@@ -120,26 +147,36 @@ namespace fasih_us
     int first_piece=6;    // half-phones before the first piece of a phrase may be cut off and played
     double vocoder=0;   // 1: neural smoothing when installed
     double ling=0.5, dur=1.0, f0=1.0, spec=1.0, quality=1.0;   // hybrid target cost
+    double melody=0.3;         // 3.1: how much a unit's pitch should follow the pitch the voice's tree predicts
+    double join_f0_free=0.03;  // 3.1: a pitch step at a join below this (log F0, about half a semitone) costs nothing
   };
 
   class voice
   {
   public:
-    explicit voice(const std::string& dir);
+    // improvements false: the voice as it spoke before the improvements of 3.1 and after (see without_improvements)
+    explicit voice(const std::string& dir,bool improvements=true);
+    bool improvements() const {return improved;}
     std::string folder;                 // 2.2: where the voice's files are
     uint32_t utt_count() const {return uint32_t(utts.size());}
     int phone_id(const std::string& p) const;
     // label string -> target features; returns false for pauses
     bool parse_label(const std::string& lab, char utt_type, target& left, target& right) const;
     const std::vector<unit>& units() const {return u;}
+    // join features at the end of a unit (x is one of units())
+    const uint16_t* end_features(const unit& x) const {return x.own_end<0?(&x+1)->jl:&jr_own[size_t(x.own_end)*jd];}
     const std::vector<uint32_t>& candidates(int phone,int half,int neighbour) const;
     // the context bytes of a candidate list, contiguous (nctx per candidate), for fast scanning
     const uint8_t* candidate_ctx(const std::vector<uint32_t>& pool) const;
+    // 3.1.2: false for a unit pruned from this voice (quality 255), from a table of its own: the units themselves are far
+    // apart in memory
+    bool usable(uint32_t id) const {return !gone[id];}
     int16_t sample(uint64_t pos) const;
     // samples [a,b) (global positions inside recording utt) as floats in [-1,1)
     void read(uint32_t utt,uint64_t a,uint64_t b,float* out) const;
     const int16_t* samples(uint64_t pos) const;
     uint64_t total_samples() const {return n_samples;}
+    const std::string& phone_name(int i) const {return phones[size_t(i)];}
     int sample_rate() const {return sr;}
     int nctx() const {return nc;}
     int jdim() const {return jd;}
@@ -147,10 +184,14 @@ namespace fasih_us
     uint64_t utt_start(uint32_t i) const {return utts[i].first;}
     uint64_t utt_end(uint32_t i) const {return utts[i].first+utts[i].second;}
     // pitch marks of an utterance: positions relative to its start, *2, +1 when voiced
-    const uint32_t* marks(uint32_t i,uint32_t& n) const
+    // (3.1.2: kept as the distances the file holds, and added up into buf, half the memory)
+    const uint32_t* marks(uint32_t i,uint32_t& n,std::vector<uint32_t>& buf) const
     {
       if(mark_off.empty()){n=0;return nullptr;}
-      n=mark_off[i+1]-mark_off[i]; return mark_data.data()+mark_off[i];
+      n=uint32_t(mark_off[i+1]-mark_off[i]); buf.resize(n+1);      // never empty: the pointer is always a real one
+      const uint16_t* d=mark_data.data()+mark_off[i]; uint32_t x=mark_first[i];
+      for(uint32_t j=0;j<n;++j){ if(j) x+=d[j]; buf[j]=x; }
+      return buf.data();
     }
     bool has_marks() const {return !mark_off.empty();}
     // spectrum voices (mel.bin): recordings stored as 100-band log-mel frames for the vocoder
@@ -176,6 +217,9 @@ namespace fasih_us
     void load_context(const std::string& path);
     void load_weights(const std::string& path);
     void build_index();
+    void restore_pitch();        // 3.1
+    void without_improvements(); // Fasih Android 1.2
+    const bool improved;
     void load_marks(const std::string& path);
     void load_models(const std::string& path);
     void load_phonesim(const std::string& path);
@@ -199,40 +243,59 @@ namespace fasih_us
     std::vector<char> is_vowel;  // by phone id
     std::vector<char> is_stop;   // by phone id
     std::vector<char> is_closure;
+    std::vector<float> puff_limit; // by phone id: the usual loudness of its hiss beside its vowel, dB; 0: not looked at
+    std::vector<char> is_hiss;   // by phone id, the unvoiced sounds held as a hiss
+    std::vector<char> is_noise;  // 3.1: by phone id, unvoiced consonants (joined with an equal-power fade)
     float creak_lf0{0};          // log F0 below which a unit counts as creaky (speaker's 10th percentile)// unvoiced stops: silent closure, safe place to cut for streaming   // -1 previous side, +1 next side, 0 other
     const float* predict(int t,const std::vector<std::string>& v,int half,char utt_type) const;
-    // 2.2: the voice's join network, learned once (train_join_net, normally on a background thread); null until ready
+    // 2.2: the voice's join network, learned once in the Voice networks window; null until ready
     // used only when the user has switched it on for this voice (a file "join.on" in the voice's folder, set from
     // Fasih's menu); null otherwise or until ready
     const join_net* join_model() const {return (net_on.load()&&net.ready())?&net:nullptr;}
     bool join_ready() const {return net.ready();}
-    // 2.2: may_build false only loads join.fasihnet (quick), so a network that was already learned is used from the
-    // first sentence after it is switched on; true also learns it when it is missing (about a minute, once)
-    void train_join_net(bool may_build=true) const;
-    // 2.23: learning in the background on a thread of its own, which stop_background_nets() stops and waits for
-    static void start_background_net(std::shared_ptr<const voice> v);
-    static void stop_background_nets();
-    // reads the switch (at most every 2 s); true when the network should now be loaded or built (once)
-    bool update_net_switch() const;      // loads join.fasihnet, or builds it (about a minute, once)
+    // reads join.fasihnet when it is there and right for this voice (quick). 3.1.1: it never learns
+    void load_join_net() const;
+    // reads the switch (at most every 2 s); true when the network is on and not loaded yet
+    bool update_net_switch() const;
+    // Fasih Android 1.2: a file named intonation.off in the voice's folder (the app's "Phrase intonation" switch) turns
+    // the phrase intonation off: the voice then keeps its recorded melody, and pitch is changed by resampling
+    bool intonation_off() const;
+    // Fasih Android 1.2: a file named whole.on in the voice's folder (the app's "Prepare the whole sentence before
+    // speaking it"): a phrase is chosen whole before any of it is spoken, as before 2.2, instead of piece by piece
+    bool whole_sentence() const;
     float mean_lf0{0};
   private:
     mutable join_net net;
-    mutable std::atomic<bool> net_on{false}, net_started{false};
+    std::vector<uint8_t> gone;
+    mutable std::atomic<bool> net_on{false}, net_missing_said{false};
     mutable std::atomic<long long> net_checked{-100000};
+    mutable std::atomic<bool> into_off{false}, whole_on{false};
+    mutable std::atomic<long long> whole_checked{-100000};
+    mutable std::atomic<long long> into_checked{-100000};
     mutable std::mutex net_mutex;
-    std::vector<uint32_t> mark_data;
+    std::vector<uint16_t> mark_data;    // the distance from the mark before; the first of a recording is in mark_first
+    std::vector<uint32_t> mark_first;
     std::vector<uint64_t> mark_off;
 
     int sr{24000}, jd{13}, nc{0};
     std::vector<unit> u;
+    std::vector<uint16_t> jr_own;       // jd per unit whose end is not the start of the next one
     std::vector<std::pair<uint64_t,uint32_t>> utts;
   public:
     std::vector<float> utt_pace, utt_lf0;   // log phones per second, log median F0
+    // what a consonant's half was recorded against: 0, another consonant or a pause; PLACE_VOWEL; PLACE_DOUBLED, itself;
+    // PLACE_HISS: a vowel or a voiced consonant whose second half was recorded before a hissed sound (س ش ف ح…)
+    std::vector<uint8_t> place;
+    std::vector<uint8_t> weak;      // 1: a consonant recorded more like its plain or emphatic twin (mark_weak)
+    std::vector<int8_t> colour;     // of a half vowel, 32 = as beside ط, -32 = as beside ت (mark_colour); 0: not known
+    std::vector<uint8_t> dark_kind; // by phone id: 1 ط ص ض ظ, 2 ت س د ذ
   private:
     std::vector<std::string> phones;
     std::unordered_map<std::string,int> phone_ids;
     mutable std::vector<uint8_t> name_mark; mutable std::once_flag name_once; mutable bool name_any{false};
     void mark_name_units() const;
+    void mark_weak();
+    void mark_colour();
     struct field {std::string name,left,right;};
     std::vector<field> layout;
     struct ctxdef {std::string name; int clip; std::unordered_map<std::string,int> vals; int field;};
@@ -268,8 +331,12 @@ namespace fasih_us
     int unsupported{0};           // and half-phones it has nothing close to
   };
 
+  // 3.1: how much the half-phones are a letter's name or a very short word said by itself (1 up to five sounds, 0 from seven);
+  // the predicted length of its inner consonants is kept to what the voice usually says
+  double mark_lone(const voice& v,std::vector<target>& t);
   // prev_unit: the unit already spoken just before t[0] (chunked streaming), or -1
-  select_result select_units(const voice& v,const std::vector<target>& t,int64_t exclude_utt=-1,int64_t prev_unit=-1);
+  // Fasih Android 1.2: meanwhile, when given, is called now and then on this thread while the choice is being made
+  select_result select_units(const voice& v,const std::vector<target>& t,int64_t exclude_utt=-1,int64_t prev_unit=-1,const std::function<void()>& meanwhile=nullptr);
 
   // concatenate the selected units into 16-bit samples (pauses scaled by pause_scale); pr: the pitch to play them at
   void concatenate(const voice& v,const select_result& sel,std::vector<float>& out,double pause_scale=1.0,std::vector<size_t>* joins=nullptr,seam sm=seam(),const prosody* pr=nullptr);

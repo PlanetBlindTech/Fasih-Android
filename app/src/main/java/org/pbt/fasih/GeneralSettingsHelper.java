@@ -41,6 +41,7 @@ public final class GeneralSettingsHelper {
         SettingsBinder.bindScreenReaderControl(activity, R.id.switch_allow_screen_reader_rate_pitch, prefs,
                 "allow_screen_reader_rate_pitch", changed);
         ConsonantRepairHelper.setupCard(activity);
+        PieceLimit.bind(activity);
         BatteryOptimizationHelper.bind(activity);
         SettingsActivityHelper.setup(activity);
         bindPerVoiceSwitch(activity);

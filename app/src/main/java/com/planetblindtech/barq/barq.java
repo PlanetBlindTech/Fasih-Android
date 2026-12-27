@@ -166,6 +166,16 @@ public final class barq implements Closeable, AutoCloseable {
      * @throws IOException if reading or writing the asset fails
      */
     public static barq fromAssets(Context context, String assetName) throws IOException {
+        // One extraction at a time in the whole app: the engine and the diacritization screen each open Barq,
+        // and two copies written at once could leave no model file at all.
+        synchronized (EXTRACT_LOCK) {
+            return fromAssetsLocked(context, assetName);
+        }
+    }
+
+    private static final Object EXTRACT_LOCK = new Object();
+
+    private static barq fromAssetsLocked(Context context, String assetName) throws IOException {
         if (context == null) {
             throw new IllegalArgumentException("context must not be null");
         }
@@ -184,11 +194,13 @@ public final class barq implements Closeable, AutoCloseable {
         AssetManager assets = context.getAssets();
 
         long expectedSize = probeAssetLength(assets, assetName);
-        if (isCacheValid(outFile, sizeMarker, expectedSize)) {
+        // The copy belongs to one installation of the app: after an update the model inside it can be another one.
+        String install = installStamp(context);
+        if (isCacheValid(outFile, sizeMarker, expectedSize, install)) {
             return new barq(outFile);
         }
 
-        File tmpFile = new File(cacheDir, safeName + ".tmp");
+        File tmpFile = new File(cacheDir, safeName + "." + android.os.Process.myTid() + ".tmp");
         long written = 0L;
         byte[] buffer = new byte[IO_BUFFER_BYTES];
         try (InputStream in = assets.open(assetName);
@@ -205,21 +217,33 @@ public final class barq implements Closeable, AutoCloseable {
             // Best-effort cleanup of incomplete temp file
             //noinspection ResultOfMethodCallIgnored
             tmpFile.delete();
+            if (isCacheValid(outFile, sizeMarker, expectedSize, null)) {
+                return new barq(outFile);         // no room for the new one: the whole copy of before still works
+            }
             throw e;
         }
 
-        if (outFile.exists() && !outFile.delete()) {
-            //noinspection ResultOfMethodCallIgnored
-            tmpFile.delete();
-            throw new IOException("Unable to replace cached model file: " + outFile);
-        }
+        // The new copy replaces the old one in one step (no moment without a model).
         if (!tmpFile.renameTo(outFile)) {
             //noinspection ResultOfMethodCallIgnored
-            tmpFile.delete();
-            throw new IOException("Unable to move temporary model file into place: " + outFile);
+            outFile.delete();
+            if (!tmpFile.renameTo(outFile)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+                throw new IOException("Unable to move temporary model file into place: " + outFile);
+            }
         }
-        writeSizeMarker(sizeMarker, written);
+        writeSizeMarker(sizeMarker, written, install);
         return new barq(outFile);
+    }
+
+    /** When the installed app was last updated, or 0 when Android does not say. */
+    private static String installStamp(Context context) {
+        try {
+            return Long.toString(context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime);
+        } catch (Throwable t) {
+            return "0";
+        }
     }
 
     private static long probeAssetLength(AssetManager assets, String assetName) {
@@ -231,12 +255,11 @@ public final class barq implements Closeable, AutoCloseable {
         }
     }
 
-    private static boolean isCacheValid(File modelFile, File sizeMarker, long expectedSize) {
-        if (!modelFile.isFile() || modelFile.length() <= 0L) {
+    /** {@code install}: null when the copy of any installation will do. */
+    private static boolean isCacheValid(File modelFile, File sizeMarker, long expectedSize, String install) {
+        if (!modelFile.isFile() || modelFile.length() <= 0L
+                || expectedSize > 0L && modelFile.length() != expectedSize) {
             return false;
-        }
-        if (expectedSize > 0L) {
-            return modelFile.length() == expectedSize;
         }
         if (!sizeMarker.isFile()) {
             return false;
@@ -245,16 +268,19 @@ public final class barq implements Closeable, AutoCloseable {
             byte[] buf = new byte[64];
             int n = in.read(buf);
             if (n <= 0) return false;
-            long recorded = Long.parseLong(new String(buf, 0, n, StandardCharsets.UTF_8).trim());
-            return recorded > 0L && modelFile.length() == recorded;
+            String[] recorded = new String(buf, 0, n, StandardCharsets.UTF_8).trim().split(" ", 2);
+            // The compressed asset does not tell its size, so a marker without the installation (Fasih 1.1 and before)
+            // says nothing: the model of that version stayed in use for ever, whatever came with the updates.
+            return modelFile.length() == Long.parseLong(recorded[0])
+                    && (install == null || recorded.length == 2 && recorded[1].equals(install));
         } catch (IOException | NumberFormatException ignored) {
             return false;
         }
     }
 
-    private static void writeSizeMarker(File markerFile, long size) {
+    private static void writeSizeMarker(File markerFile, long size, String install) {
         try (FileOutputStream out = new FileOutputStream(markerFile, false)) {
-            out.write(Long.toString(size).getBytes(StandardCharsets.UTF_8));
+            out.write((size + " " + install).getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         } catch (IOException ignored) {
             // Non-fatal: asset extraction itself succeeded.
@@ -295,6 +321,29 @@ public final class barq implements Closeable, AutoCloseable {
             lock.readLock().unlock();
         }
     }
+
+    /**
+     * As {@link #diacritize}, with the marks already in {@code text} kept and used: a word written with a shadda alone
+     * («مفعّلة») is read as a word that has it (مُفَعَّلَة), not as the commonest word of the same letters.
+     *
+     * @return the diacritized text, or null when this library cannot do it
+     */
+    public String diacritizeKeepingMarks(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        lock.readLock().lock();
+        try {
+            return nativeDiacritizeEx(ensureOpen(), text, OPT_RESTORE_SPELLING | OPT_PRESERVE_INPUT_DIAC, 0);
+        } catch (UnsatisfiedLinkError e) {
+            return null;
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    private static final int OPT_RESTORE_SPELLING = 1;
+    private static final int OPT_PRESERVE_INPUT_DIAC = 1 << 1;
 
     /**
      * Diacritizes an array of strings in a single JNI boundary crossing for lower overhead.
@@ -453,6 +502,7 @@ public final class barq implements Closeable, AutoCloseable {
     private static native long nativeCreate(String modelPath);
     private static native void nativeDestroy(long handle);
     private static native String nativeDiacritize(long handle, String text);
+    private static native String nativeDiacritizeEx(long handle, String text, int options, int style);
     private static native String[] nativeDiacritizeBatch(long handle, String[] texts);
     private static native int nativeVocabSize(long handle);
     private static native boolean nativeHasNeuralIrab(long handle);

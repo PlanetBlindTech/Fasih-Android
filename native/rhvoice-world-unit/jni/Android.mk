@@ -2,11 +2,9 @@ LOCAL_PATH := $(call my-dir)
 
 MY_PACKAGE := RHVoice
 MY_VERSION := 1.5.10
-MY_COMMON_DEFINES := -DENABLE_PKG=1 -DBOOST_NO_CXX23_HDR_STDFLOAT=1 -O3 -fno-math-errno -ffp-contract=fast
-ifneq ($(PKG_DIR_URL),)
-MY_COMMON_DEFINES += -DPKG_DIR_URL=\"$(PKG_DIR_URL)\"
-endif
-MY_CORE_DEFINES := -DPACKAGE=\"$(MY_PACKAGE)\" -DVERSION=\"$(MY_VERSION)\" -DDATA_PATH=\"\" -DCONFIG_PATH=\"\" -DENABLE_SONIC=0 -DFASIH_US_OPUS=1 -DHTS_EMBEDDED -DMAX_VOLUME=MAX_MAX_VOLUME -DDEFAULT_PUNCTUATION_MODE=RHVoice_punctuation_none -DMAX_RATE=3
+# The app downloads its voices itself: without the package client, its libcurl and BoringSSL stay out too.
+MY_COMMON_DEFINES := -DENABLE_PKG=0 -DBOOST_NO_CXX23_HDR_STDFLOAT=1 -O3 -fno-math-errno -ffp-contract=fast -ffunction-sections -fdata-sections
+MY_CORE_DEFINES := -DPACKAGE=\"$(MY_PACKAGE)\" -DVERSION=\"$(MY_VERSION)\" -DDATA_PATH=\"\" -DCONFIG_PATH=\"\" -DENABLE_SONIC=0 -DFASIH_US_OPUS=1 -DHTS_EMBEDDED -DMAX_VOLUME=MAX_MAX_VOLUME -DDEFAULT_PUNCTUATION_MODE=RHVoice_punctuation_none -DMAX_RATE=5
 MY_SRC_DIR := ../../../../..
 MY_INCLUDE_DIR := $(MY_SRC_DIR)/include
 MY_BOOST_INCLUDE_DIR := $(MY_SRC_DIR)/../external/libs/boost/include
@@ -16,7 +14,6 @@ MY_HTS_ENGINE_DIR := $(MY_SRC_DIR)/hts_engine
 MY_UTF8_DIR := $(MY_THIRD_PARTY_DIR)/utf8
 MY_RAPIDXML_DIR := $(MY_THIRD_PARTY_DIR)/rapidxml
 MY_CORE_DIR := $(MY_SRC_DIR)/core
-MY_PKG_DIR := $(MY_SRC_DIR)/pkg
 
 include $(CLEAR_VARS)
 LOCAL_MODULE := fasih_opus
@@ -28,7 +25,7 @@ include $(CLEAR_VARS)
 LOCAL_MODULE := hts_engine
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/$(MY_INCLUDE_DIR)
 LOCAL_SRC_FILES := $(patsubst $(LOCAL_PATH)/%, %, $(wildcard $(LOCAL_PATH)/$(MY_HTS_ENGINE_DIR)/*.c))
-LOCAL_CFLAGS := -O3 -fno-math-errno -ffp-contract=fast
+LOCAL_CFLAGS := -O3 -fno-math-errno -ffp-contract=fast -ffunction-sections -fdata-sections
 ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
 LOCAL_ARM_NEON := true
 endif
@@ -40,7 +37,6 @@ LOCAL_MODULE := RHVoice_core
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/$(MY_INCLUDE_DIR) $(LOCAL_PATH)/$(MY_UTF8_DIR) $(LOCAL_PATH)/$(MY_RAPIDXML_DIR) $(LOCAL_PATH)/$(MY_HTS_ENGINE_DIR) $(LOCAL_PATH)/$(MY_BOOST_INCLUDE_DIR) $(LOCAL_PATH)/generated $(LOCAL_PATH)/$(MY_CORE_DIR) $(LOCAL_PATH)/$(MY_CORE_DIR)/world $(LOCAL_PATH)/$(MY_SONIC_DIR) $(LOCAL_PATH)/$(MY_CORE_DIR)/miniz
 LOCAL_SRC_FILES := $(patsubst $(LOCAL_PATH)/%, %, $(filter-out $(LOCAL_PATH)/$(MY_CORE_DIR)/unidata.cpp $(LOCAL_PATH)/$(MY_CORE_DIR)/emoji_data.cpp, $(wildcard $(LOCAL_PATH)/$(MY_CORE_DIR)/*.cpp)))
 LOCAL_SRC_FILES += $(patsubst $(LOCAL_PATH)/%, %, $(wildcard $(LOCAL_PATH)/$(MY_CORE_DIR)/world/*.cpp))
-LOCAL_SRC_FILES += $(patsubst $(LOCAL_PATH)/%, %, $(wildcard $(LOCAL_PATH)/$(MY_PKG_DIR)/*.cpp))
 LOCAL_SRC_FILES += $(MY_SONIC_DIR)/sonic.c $(MY_CORE_DIR)/miniz/miniz.c
 LOCAL_CFLAGS := $(MY_CORE_DEFINES) $(MY_COMMON_DEFINES)
 # Fasih 2.2's unit-selection code (generic lambdas, std::make_unique) needs C++17; the rest builds the same
@@ -49,7 +45,7 @@ ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
 LOCAL_ARM_NEON := true
 endif
 LOCAL_EXPORT_C_INCLUDES := $(LOCAL_C_INCLUDES)
-LOCAL_STATIC_LIBRARIES := curl_static fasih_opus
+LOCAL_STATIC_LIBRARIES := fasih_opus
 include $(BUILD_STATIC_LIBRARY)
 
 include $(CLEAR_VARS)
@@ -57,11 +53,11 @@ LOCAL_MODULE := RHVoice_jni
 LOCAL_SRC_FILES := native.cpp
 LOCAL_WHOLE_STATIC_LIBRARIES := RHVoice_core hts_engine
 LOCAL_STATIC_LIBRARIES := fasih_opus
-LOCAL_CFLAGS := $(MY_COMMON_DEFINES)
+LOCAL_CFLAGS := $(MY_COMMON_DEFINES) -fvisibility=hidden
 LOCAL_CPPFLAGS := -std=c++17
+# Only the JNI functions are visible, and what they never reach is left out.
+LOCAL_LDFLAGS := -Wl,--gc-sections -Wl,--exclude-libs,ALL
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
 LOCAL_LDFLAGS += -Wl,-z,max-page-size=16384
 endif
 include $(BUILD_SHARED_LIBRARY)
-
-$(call import-module,prefab/curl)

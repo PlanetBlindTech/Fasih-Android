@@ -17,11 +17,11 @@ final class CadenceText {
     private static final String PREFIX = "\u0648\u0641\u0628\u0643\u0644";
 
     private static final Pattern SHADDA_FIRST = Pattern.compile("([\u064B-\u0650])\u0651");
-    private static final Pattern WAW_ALIF = Pattern.compile("\u064F\u0648\u0652?\u0627(?=$|\\s|" + P + ")", Pattern.UNICODE_CHARACTER_CLASS);
+    private static final Pattern WAW_ALIF = Pattern.compile("\u064F\u0648\u0652?\u0627(?=$|\\s|" + P + ")", UnicodeRegex.FLAG);
     private static final Pattern AN_AT_PAUSE = Pattern.compile("(?:\u064B\u0627|\u0627\u064B)(?=$|" + P + ")");
     private static final Pattern ANY_PAUSE = Pattern.compile("(?:\u064B\u0649|\u0649\u064B)(?=$|" + P + ")");
     private static final Pattern TOKEN = Pattern.compile("^(" + P + "*)(.*?)(" + P + "*)$", Pattern.DOTALL);
-    private static final Pattern SPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+    private static final Pattern SPACE = Pattern.compile("\\s+", UnicodeRegex.FLAG);
     private static final Pattern ALLAH = Pattern.compile(
             "^([\u0648\u0641\u062A\u0628][\u064E\u0650]?)?(\u0644\u0650?)?[\u0671\u0627]?\u0644\u0644?[\u064E\u0651\u0670]*\u0627?\u0647([\u064B-\u0652]*)$");
     private static final Pattern LAKIN = Pattern.compile(
@@ -108,6 +108,9 @@ final class CadenceText {
     /** A word from SAID, with up to two one-letter prefixes, as it is said; else the word unchanged. */
     private static String said(String w, boolean pause) {
         String bare = bare(w);
+        if (bare.equals("\u0623\u0648\u0644\u0648") && w.startsWith("\u0623\u064E\u0648\u064E")) {
+            return w;                                       // أَوَلَوْ, "even if", is not أُولُو
+        }
         String hit = SAID.get(bare);
         String pre = "";
         int k = 0;
@@ -196,6 +199,8 @@ final class CadenceText {
             if (first && w.length() > 2 && (w.charAt(0) == '\u0671' || w.charAt(0) == '\u0627')) {
                 if (w.charAt(1) == '\u0644') {
                     w = "\u0623\u064E" + w.substring(1);
+                } else if (w.charAt(1) == '\u064F') {
+                    w = "\u0623" + w.substring(1);              // اُنْظُرْ: أُنْظُرْ
                 } else if (w.charAt(2) == '\u0652' || w.charAt(2) == '\u0651') {
                     w = "\u0625\u0650" + w.substring(1);
                 }

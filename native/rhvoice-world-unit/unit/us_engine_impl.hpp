@@ -23,7 +23,7 @@ namespace RHVoice
     bool supports_quality(quality_t q) const override;
 
   private:
-    void start_net_if_wanted();
+    void load_net_if_wanted();
     pointer do_create() const override;
     void do_initialize() override;
     void do_synthesize() override;
@@ -31,7 +31,8 @@ namespace RHVoice
     sample_rate_t get_sample_rate_for_quality(quality_t q) const override;
     bool vocoder_off() const;
 
-    std::shared_ptr<const fasih_us::voice> db;
+    std::shared_ptr<const fasih_us::voice> db;   // only while it is speaking
+    bool holds=false;
     std::shared_ptr<fasih_us::vocoder> voc;   // neural smoothing, when installed and enabled
   };
 }

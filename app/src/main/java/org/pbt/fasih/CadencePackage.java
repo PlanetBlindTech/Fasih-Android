@@ -3,8 +3,6 @@ package org.pbt.fasih;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
 
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
@@ -21,7 +19,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -76,30 +73,10 @@ final class CadencePackage {
         SAMPLE_NAMES.put("Claire-Legacy-Cadence", "English/Claire-Legacy.mp3");
     }
 
-    /** Download progress and its end for one package, on the main thread. */
-    interface Listener {
-        void onProgress(String language, int percent);
-
-        void onFinished(String language, boolean installed, int failure);
-    }
-
-    private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<String, AtomicBoolean> RUNNING = new ConcurrentHashMap<>();
     private static final Map<String, Integer> PROGRESS = new ConcurrentHashMap<>();
 
     private CadencePackage() {
-    }
-
-    /** The package language ("Arabic", "English") for a language id of the voice manager, or null. */
-    static String language(String languageId) {
-        if (ARABIC.equalsIgnoreCase(languageId)) {
-            return ARABIC;
-        }
-        if (ENGLISH.equalsIgnoreCase(languageId)) {
-            return ENGLISH;
-        }
-        return null;
     }
 
     private static String code(String language) {
@@ -108,20 +85,6 @@ final class CadencePackage {
 
     static String id(String language) {
         return DIR + "-" + code(language);
-    }
-
-    /** The package language of a package id ("cadence-ar", "cadence-en"), or null. */
-    static String languageOfId(String id) {
-        if (id == null) {
-            return null;
-        }
-        if (id.equalsIgnoreCase(id(ARABIC))) {
-            return ARABIC;
-        }
-        if (id.equalsIgnoreCase(id(ENGLISH))) {
-            return ENGLISH;
-        }
-        return null;
     }
 
     /** The folder of an installed package, as it goes into an export ("cadence/ar"). */
@@ -178,7 +141,7 @@ final class CadencePackage {
         return true;
     }
 
-    private static void copy(File src, File dst) throws java.io.IOException {
+    static void copy(File src, File dst) throws java.io.IOException {
         try (java.io.InputStream in = new java.io.FileInputStream(src);
              java.io.OutputStream out = new java.io.FileOutputStream(dst)) {
             byte[] b = new byte[1 << 16];
@@ -259,11 +222,7 @@ final class CadencePackage {
 
     private static JSONObject catalogEntry(Context context, String id) {
         try {
-            String json = UnitsPackageHelper.readCatalogJson(context);
-            if (json == null) {
-                return null;
-            }
-            JSONArray packages = new JSONObject(json).optJSONArray("voicePackages");
+            JSONArray packages = UnitsPackageHelper.catalogPackages(context, "voicePackages");
             if (packages == null) {
                 return null;
             }
@@ -304,16 +263,6 @@ final class CadencePackage {
     static int progress(String language) {
         Integer p = language == null ? null : PROGRESS.get(language);
         return p == null ? 0 : p;
-    }
-
-    static void addListener(Listener listener) {
-        if (listener != null) {
-            LISTENERS.addIfAbsent(listener);
-        }
-    }
-
-    static void removeListener(Listener listener) {
-        LISTENERS.remove(listener);
     }
 
     /** Starts the download of one package unless it is running; it goes on when the package screen is closed. */
@@ -396,11 +345,7 @@ final class CadencePackage {
             if (installed) {
                 changed(app);
             }
-            MAIN.post(() -> {
-                for (Listener l : LISTENERS) {
-                    l.onFinished(language, installed, reason);
-                }
-            });
+            VoicePackage.notifyFinished(id(language), installed, reason);
         }, "Cadence-Download-" + code(language)).start();
     }
 
@@ -417,11 +362,7 @@ final class CadencePackage {
         if (last != null && last == percent) {
             return;
         }
-        MAIN.post(() -> {
-            for (Listener l : LISTENERS) {
-                l.onProgress(language, percent);
-            }
-        });
+        VoicePackage.notifyProgress(id(language), percent);
     }
 
     private static File staging(Context context, String language) {
@@ -493,7 +434,7 @@ final class CadencePackage {
         }
     }
 
-    private static String sha256(File file) {
+    static String sha256(File file) {
         try (java.io.InputStream in = new java.io.BufferedInputStream(new java.io.FileInputStream(file), 1 << 16)) {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[1 << 16];

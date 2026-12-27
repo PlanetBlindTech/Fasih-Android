@@ -120,34 +120,6 @@ final class EnglishTimeReader {
         return words.toString();
     }
 
-    /** {@code text} with only its durations ("0:04") in words; times of day are left as they are. */
-    static String durations(String text) {
-        if (text == null || text.indexOf(':') < 0) {
-            return text;
-        }
-        Matcher m = TIME.matcher(text);
-        StringBuffer out = null;
-        while (m.find()) {
-            if (!isDuration(m, text)) {
-                continue;
-            }
-            int minute = Integer.parseInt(m.group(2));
-            int second = m.group(3) != null ? Integer.parseInt(m.group(3)) : -1;
-            if (minute > 59 || second > 59) {
-                continue;
-            }
-            if (out == null) {
-                out = new StringBuffer(text.length() + 16);
-            }
-            m.appendReplacement(out, Matcher.quoteReplacement(durationOf(minute, second)));
-        }
-        if (out == null) {
-            return text;
-        }
-        m.appendTail(out);
-        return out.toString();
-    }
-
     /** The text ends at {@code index}, or a new sentence starts there ("p.m. Then"). */
     static boolean endsSentence(String text, int index) {
         int i = index;
@@ -182,6 +154,26 @@ final class EnglishTimeReader {
             words.append(' ').append(period);
         }
         return words.toString();
+    }
+
+    /** The "p m" of a time in words, and the "P M" of {@link EnPrep}: only after a number, "seconds" or a digit. */
+    private static final Pattern AP_M = Pattern.compile("(?<![\\w'])((?:" + String.join("|", ONES) + "|twenty|thirty|forty|fifty|seconds?"
+            + "|\\d+) )([ap]) m(?![\\w'])", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * "six fifty two PM" for "six fifty two p m": the voices of Fasih's engine say two letters, a neural voice made one
+     * strange word of them ("pemium"), or took the a of "a m" for the article.
+     */
+    static String joined(String text) {
+        if (text == null || text.length() < 5) {
+            return text;
+        }
+        Matcher m = AP_M.matcher(text);
+        StringBuffer out = new StringBuffer(text.length());
+        while (m.find()) {
+            m.appendReplacement(out, Matcher.quoteReplacement(m.group(1) + m.group(2).toUpperCase(Locale.ROOT) + "M"));
+        }
+        return m.appendTail(out).toString();
     }
 
     /** 0–59 in words. */

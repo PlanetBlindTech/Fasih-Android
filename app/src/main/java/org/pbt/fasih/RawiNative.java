@@ -80,10 +80,20 @@ final class RawiNative {
      * not null how sure the model is of each one (0 to 1). False when the model could not run.
      */
     synchronized boolean run(long[] ids, int n, int[] classes, float[] confidence) {
-        if (handle == 0) {
-            return false;
+        int rc = STOPPED;
+        for (int attempt = 0; rc == STOPPED; attempt++) {
+            if (handle == 0) {
+                return false;
+            }
+            // Read before asking whether the text is still wanted: a stop that comes in between is noticed by one or the
+            // other. One meant for another text (a sound file being made, a request that has just begun) is not for this one:
+            // it is done again, the last time to the end.
+            int stops = SpeechRequests.isBound() && attempt < 5 ? nativeStops() : -1;
+            if (SpeechRequests.isStale()) {
+                return false;
+            }
+            rc = nativeRun(handle, ids, n, classes, confidence, stops);
         }
-        int rc = nativeRun(handle, ids, n, classes, confidence);
         if (rc != 0) {
             Log.e(TAG, "Rawi failed (" + rc + ") on " + n + " characters");
         }
@@ -97,11 +107,29 @@ final class RawiNative {
         }
     }
 
+    /** Speech was stopped: what the model is working on for it is given up at once, so the next text does not wait for it. */
+    static void stop() {
+        if (libraryLoaded) {
+            try {
+                nativeStop();
+            } catch (Throwable t) {
+                Log.w(TAG, "Rawi could not be stopped", t);
+            }
+        }
+    }
+
+    /** What nativeRun returns when it was stopped. */
+    private static final int STOPPED = 1;
+
     private static native long nativeOpen(String path, int threads);
+
+    private static native int nativeStops();
+
+    private static native void nativeStop();
 
     private static native int nativeVocabSize(long handle);
 
-    private static native int nativeRun(long handle, long[] ids, int n, int[] classes, float[] confidence);
+    private static native int nativeRun(long handle, long[] ids, int n, int[] classes, float[] confidence, int stops);
 
     private static native void nativeClose(long handle);
 }

@@ -1,0 +1,18 @@
+// AssetPacker packs the largest data files of the APK. The app's own PackedData is compiled here too, so the build
+// can unpack each file it packs and compare it with the original.
+plugins {
+    id 'java'
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir '../app/src/main/java'
+            include 'org/pbt/fasih/AssetPacker.java', 'org/pbt/fasih/PackedData.java'
+        }
+    }
+}
+
+dependencies {
+    implementation files('../app/libs/xz-1.10.jar')
+}

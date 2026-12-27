@@ -61,6 +61,14 @@ jobs:
           patch -p1 < ../patches/rhvoice-skip-bad-words.patch
           patch -p1 < ../patches/rhvoice-bilingual.patch
           patch -p1 < ../patches/rhvoice-hts-safe-load.patch
+          patch -p1 < ../patches/rhvoice-fast-labels.patch
+          patch -p1 < ../patches/rhvoice-ta-marbuta.patch
+          patch -p1 < ../patches/rhvoice-push-output.patch
+          patch -p1 < ../patches/rhvoice-english-forms.patch
+          patch -p1 < ../patches/rhvoice-quick-vocoder.patch
+          patch -p1 < ../patches/rhvoice-release-voice.patch
+          patch -p1 < ../patches/rhvoice-hts-bounds.patch
+          patch -p1 < ../patches/rhvoice-h-onset.patch
           cp ../arabic_lang/arabic.hpp src/include/core/arabic.hpp
           cp ../arabic_lang/arabic.cpp src/core/arabic.cpp
           cp ../unit/us_core.hpp src/include/core/us_core.hpp

@@ -7,7 +7,7 @@ import java.util.List;
 /**
  * Cleans up engine output between chunks:
  * <ul>
- *   <li>trims leading silence (keeping 8 ms before the first sound),</li>
+ *   <li>trims leading silence (keeping 2 ms before the first sound of an utterance, 8 ms elsewhere),</li>
  *   <li>holds back trailing silence so only a short tail is played at a
  *       chunk end (15 ms between segments, 60 ms at the very end),</li>
  *   <li>runs a look-ahead peak limiter in blocks of {@value #BLOCK} samples
@@ -31,6 +31,8 @@ public final class FasihAudioGate {
     private int sampleRate = 24000;
     /** True until the first non-silent sample of a segment. */
     private boolean leading = true;
+    /** True until the first sound of the utterance: nothing has been heard yet. */
+    private boolean first = true;
     private final List<short[]> heldSilence = new ArrayList<>();
 
     // Limiter state.
@@ -46,6 +48,7 @@ public final class FasihAudioGate {
     public synchronized void reset(int sampleRate) {
         this.sampleRate = sampleRate <= 0 ? 24000 : sampleRate;
         leading = true;
+        first = true;
         heldSilence.clear();
         heldBlock = null;
         useBufA = true;
@@ -129,9 +132,11 @@ public final class FasihAudioGate {
                     break;
                 }
             }
-            // Keep 8 ms (1/125 s) before the first sound.
-            int start = Math.max(0, firstSound - sampleRate / 125);
+            // Keep 8 ms (1/125 s) before the sound, 2 ms where someone waits for it (as in Fasih for NVDA 3.1.2).
+            boolean waitedFor = first && !ConvertSettings.converting();
+            int start = Math.max(0, firstSound - sampleRate / (waitedFor ? 500 : 125));
             leading = false;
+            first = false;
             if (start != 0) {
                 samples = Arrays.copyOfRange(samples, start, samples.length);
             }

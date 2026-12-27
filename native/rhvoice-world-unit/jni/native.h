@@ -103,12 +103,6 @@ JNIEXPORT void JNICALL Java_org_pbt_fasih_TTSEngine_doSpeak
 JNIEXPORT jboolean JNICALL Java_org_pbt_fasih_TTSEngine_doConfigure
 (JNIEnv *, jobject, jstring, jstring);
 
-JNIEXPORT jstring JNICALL Java_org_pbt_fasih_TTSEngine_doGetCachedPackageDir
-  (JNIEnv *, jobject);
-
-JNIEXPORT jstring JNICALL Java_org_pbt_fasih_TTSEngine_doGetPackageDirFromServer
-  (JNIEnv *, jobject);
-
 #ifdef __cplusplus
 }
 #endif

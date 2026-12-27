@@ -146,18 +146,43 @@ public final class CrashReporterHelper {
         return true;
     }
 
+    /** On the disk when this returns: for a process that is about to die. */
     public static void savePending(Context context, SharedPreferences prefs, String payload) {
+        SharedPreferences.Editor edit = pending(context, prefs, payload);
+        if (edit != null) {
+            edit.commit();
+        }
+    }
+
+    /** The same without waiting for the disk, for an error the app goes on after (often on the speech thread). */
+    static void savePendingSoon(Context context, SharedPreferences prefs, String payload) {
+        SharedPreferences.Editor edit = pending(context, prefs, payload);
+        if (edit != null) {
+            edit.apply();
+        }
+    }
+
+    /** True when this very error is saved already and waits to be seen. */
+    static boolean isPending(SharedPreferences prefs, int key) {
+        String payload = prefs == null ? null : prefs.getString(PREF_PENDING_CRASH, null);
+        long age = System.currentTimeMillis() - (prefs == null ? 0L : prefs.getLong(PREF_PENDING_TIMESTAMP_MS, 0L));
+        return payload != null && age >= 0 && age < RENEW_PENDING_MS && reportKey(payload) == key;
+    }
+
+    /** After this long a report still unseen gets a new time, so that it does not grow too old while the error lasts. */
+    private static final long RENEW_PENDING_MS = 60L * 60L * 1000L;
+
+    private static SharedPreferences.Editor pending(Context context, SharedPreferences prefs, String payload) {
         if (prefs == null || payload == null || payload.isEmpty()) {
-            return;
+            return null;
         }
         long currentVersion = getCurrentVersionCode(context);
         long currentUpdateTime = getLastUpdateTime(context);
         long now = System.currentTimeMillis();
-        prefs.edit()
+        return prefs.edit()
                 .putString(PREF_PENDING_CRASH, payload)
                 .putLong(PREF_PENDING_VERSION_CODE, currentVersion)
                 .putLong(PREF_PENDING_UPDATE_TIME, currentUpdateTime)
-                .putLong(PREF_PENDING_TIMESTAMP_MS, now)
-                .commit();
+                .putLong(PREF_PENDING_TIMESTAMP_MS, now);
     }
 }

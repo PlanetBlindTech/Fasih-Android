@@ -28,6 +28,7 @@ struct rawi {
     unsigned char *tblok[2];
     size_t cap;                 /* buffers below hold cap symbols */
     float *x0, *y0, *y1, *proj[2], *lg;
+    int32_t stops;              /* rawi_stops() when the text being read began; negative: it is not to be stopped */
 };
 
 /* ---------------------------------------------------------------- kernels: out[r] = W[r,:] . x */
@@ -301,6 +302,15 @@ uint32_t rawi_class_count(const rawi *m) { return m ? m->D : 0; }
 
 /* ---------------------------------------------------------------- inference */
 
+/* how often speech was stopped (never negative), and what it was when the text being read began */
+static int32_t stop_count;
+int32_t rawi_stops(void) { return __atomic_load_n(&stop_count, __ATOMIC_ACQUIRE); }
+void rawi_stop(void) {
+    int32_t was = rawi_stops();
+    while (!__atomic_compare_exchange_n(&stop_count, &was, was == INT32_MAX ? 0 : was + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { }
+}
+static inline int stopped(const rawi *m) { return m->stops >= 0 && m->stops != rawi_stops(); }
+
 /* one direction of one layer. x: n x in (row-major); y: n x 2H, this direction's half written */
 static void dirpass(rawi *m, int l, int d, const float *x, int in, int n, float *y, float *pr, const int64_t *ids) {
     const float *W = m->wih[l][d], *U = m->whh[l][d], *B = m->bb[l][d];
@@ -316,12 +326,16 @@ static void dirpass(rawi *m, int l, int d, const float *x, int in, int n, float 
             memcpy(pr + (size_t)t * G, e, G * sizeof(float));
         }
     } else {
-        proj(W, G, in, x, n, pr);
+        for (int t = 0; t < n; t += 32) {        /* in slices, to notice a stop: groups of 4 stay whole, the same numbers */
+            if (stopped(m)) return;
+            proj(W, G, in, x + (size_t)t * in, n - t < 32 ? n - t : 32, pr + (size_t)t * G);
+        }
         for (int t = 0; t < n; t++) { float *pt = pr + (size_t)t * G; for (int g = 0; g < G; g++) pt[g] += B[g]; }
     }
     float hs[H], cs[H], z[G];
     memset(hs, 0, sizeof hs); memset(cs, 0, sizeof cs);
     for (int s = 0; s < n; s++) {
+        if (!(s & 15) && stopped(m)) return;
         int t = d ? n - 1 - s : s;
         const float *pt = pr + (size_t)t * G;
         rows(U, G, H, hs, z);
@@ -369,13 +383,20 @@ static int reserve(rawi *m, size_t n) {
 }
 
 int rawi_run(rawi *m, const int64_t *ids, uint32_t n, int32_t *cls, float *conf) {
+    return rawi_run_until(m, ids, n, cls, conf, -1);
+}
+
+int rawi_run_until(rawi *m, const int64_t *ids, uint32_t n, int32_t *cls, float *conf, int32_t stops) {
     if (!m || (n && (!ids || !cls)) || n > MAX_SYMBOLS) return -1;
     if (n == 0) return 0;
     for (uint32_t i = 0; i < n; i++) if (ids[i] < 0 || ids[i] >= (int64_t)m->V) return -2;
     if (!reserve(m, n)) return -3;
+    m->stops = stops;
     for (uint32_t i = 0; i < n; i++) memcpy(m->x0 + (size_t)i * m->E, m->emb + (size_t)ids[i] * m->E, m->E * sizeof(float));
     layer(m, 0, m->x0, (int)m->E, (int)n, m->y0, ids);
+    if (stopped(m)) return 1;
     layer(m, 1, m->y0, 2 * H, (int)n, m->y1, ids);
+    if (stopped(m)) return 1;
     for (uint32_t i = 0; i < n; i++) {
         const float *hh = m->y1 + (size_t)i * 2 * H;
         float p0, mx = -1e30f;

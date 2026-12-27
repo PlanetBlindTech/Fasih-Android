@@ -67,6 +67,20 @@ public class VoiceDownloadActivity extends AppCompatActivity implements VoiceDow
             finish();
             return;
         }
+        if (savedInstanceState != null && VoiceDownloadService.getActiveTask(voiceSpec.id) == null) {
+            // This screen is made again after its download ended: never start the same download a second time.
+            VoiceDownloadService.TaskInfo ended = VoiceDownloadService.takeOutcome(this, voiceSpec.id);
+            if (ended != null || VoiceCatalog.isVoiceInstalled(this, voiceSpec)
+                    && !(this.isUpdate && VoiceCatalog.hasUpdateAvailable(this, voiceSpec))) {
+                this.finished = true;
+                if (ended != null) {
+                    this.isUpdate = ended.isUpdate;
+                    showOutcome(ended);
+                }
+                finish();
+                return;
+            }
+        }
         VoiceDownloadService.TaskInfo task = VoiceDownloadService.startOrAttach(this, langSpec, voiceSpec, this.isUpdate);
         if (task == null) {
             Toast.makeText(this, R.string.voice_download_failed, Toast.LENGTH_SHORT).show();
@@ -143,6 +157,10 @@ public class VoiceDownloadActivity extends AppCompatActivity implements VoiceDow
         VoiceDownloadService.TaskInfo active = VoiceDownloadService.getActiveTask(this.voiceId);
         if (active == null) {
             this.finished = true;
+            VoiceDownloadService.TaskInfo ended = VoiceDownloadService.takeOutcome(this, this.voiceId);
+            if (ended != null) {
+                showOutcome(ended);
+            }
             finish();
             return;
         }
@@ -168,8 +186,9 @@ public class VoiceDownloadActivity extends AppCompatActivity implements VoiceDow
         if (isFinishing() && !isChangingConfigurations() && !this.promotedToBackground && !this.finished && this.voiceId != null) {
             VoiceDownloadService.TaskInfo active = VoiceDownloadService.getActiveTask(this.voiceId);
             if (active != null && !active.backgrounded) {
+                // Closed by something else than Back or Cancel (another voice's notification was opened): it goes on.
                 this.finished = true;
-                VoiceDownloadService.cancelDownload(this, this.voiceId);
+                VoiceDownloadService.promoteToBackground(this, this.voiceId);
             }
         }
         super.onDestroy();
@@ -269,11 +288,8 @@ public class VoiceDownloadActivity extends AppCompatActivity implements VoiceDow
         }
         if (task.finished) {
             this.finished = true;
-            if (task.success) {
-                Toast.makeText(this, this.isUpdate ? R.string.voice_update_success : R.string.voice_download_success, Toast.LENGTH_SHORT).show();
-            } else {
-                Toast.makeText(this, VoiceDownloadService.failureMessage(this, task), Toast.LENGTH_LONG).show();
-            }
+            VoiceDownloadService.takeOutcome(this, task.voiceId);
+            showOutcome(task);
             finish();
             return;
         }
@@ -287,7 +303,15 @@ public class VoiceDownloadActivity extends AppCompatActivity implements VoiceDow
         }
     }
 
-    /** Bytes downloaded so far, then "installing" once the download is complete. */
+    private void showOutcome(VoiceDownloadService.TaskInfo task) {
+        if (task.success) {
+            Toast.makeText(this, this.isUpdate ? R.string.voice_update_success : R.string.voice_download_success, Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, VoiceDownloadService.failureMessage(this, task), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Waiting for its turn, bytes downloaded so far, then "installing" once the download is complete. */
     private void showTaskState(VoiceDownloadService.TaskInfo task) {
         if (task.installing) {
             if (!this.installingShown) {
@@ -308,7 +332,13 @@ public class VoiceDownloadActivity extends AppCompatActivity implements VoiceDow
             }
             return;
         }
-        if (this.statusText != null && task.downloadedBytes > 0L) {
+        if (this.statusText != null && task.queued) {
+            this.statusText.setText(getString(task.isUpdate ? R.string.notif_waiting_update_voice
+                    : R.string.notif_waiting_download_voice, task.displayName));
+        } else if (this.statusText != null && task.downloadedBytes <= 0L) {
+            this.statusText.setText(getString(task.isUpdate ? R.string.voice_updating_title
+                    : R.string.voice_downloading_title, task.displayName));
+        } else if (this.statusText != null) {
             this.statusText.setText(VoiceDownloadService.formatDownloadedBytes(this, task));
         }
     }

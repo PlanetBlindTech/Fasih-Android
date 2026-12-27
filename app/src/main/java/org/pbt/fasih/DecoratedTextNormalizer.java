@@ -90,6 +90,7 @@ public final class DecoratedTextNormalizer {
                 || (cp >= 0x1EE00 && cp <= 0x1EEFF)          // Arabic mathematical letters
                 || isFullWidthAlphanumeric(cp)
                 || isEnclosedAlphanumeric(cp)
+                || isFilledNumber(cp)
                 || isEnclosedSupplementLetter(cp)
                 || SMALL_CAPS.indexOf(cp) >= 0
                 || isModifierLetter(cp)
@@ -123,6 +124,24 @@ public final class DecoratedTextNormalizer {
     /** ①–⑳, ⑴–⒇, ⒈–⒛, ⒜–⒵, Ⓐ–ⓩ, ⓪–⓿. */
     private static boolean isEnclosedAlphanumeric(int cp) {
         return cp >= 0x2460 && cp <= 0x24FF;
+    }
+
+    /** ❶–❿, ➀–➉, ➊–➓: numbers in circles that Unicode gives no plain form of. */
+    private static boolean isFilledNumber(int cp) {
+        return cp >= 0x2776 && cp <= 0x2793;
+    }
+
+    /** The number inside a circle, or -1 for a letter. */
+    private static int enclosedNumber(int cp) {
+        return cp >= 0x24B6 && cp <= 0x24E9 || cp >= 0x249C && cp <= 0x24B5 || cp > 0x2793 ? -1 : Character.getNumericValue(cp);
+    }
+
+    /** True when a word follows, with or without spaces between: "② خيار". The number then numbers an item, it does not count it. */
+    private static boolean wordFollows(String text, int from) {
+        while (from < text.length() && (text.charAt(from) == ' ' || text.charAt(from) == '\u00A0')) {
+            from++;
+        }
+        return from < text.length() && Character.isLetter(text.codePointAt(from));
     }
 
     /** 🄐–🄩 (parenthesized), 🄰–🅉 (squared), 🅐–🅩 (negative circled), 🅰–🆉 (negative squared). */
@@ -189,9 +208,15 @@ public final class DecoratedTextNormalizer {
                 } else {
                     out.append(Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC));
                 }
-            } else if (isEnclosedAlphanumeric(cp) || (cp >= 0x1F110 && cp <= 0x1F149)) {
+            } else if (isEnclosedAlphanumeric(cp) || isFilledNumber(cp) || (cp >= 0x1F110 && cp <= 0x1F149)) {
+                int number = enclosedNumber(cp);
                 if (drop) {
                     out.append(DROPPED);
+                } else if (number >= 0) {
+                    out.append(number);
+                    if (wordFollows(text, next)) {
+                        out.append(next < length && Character.isLetter(text.codePointAt(next)) ? ") " : ")");
+                    }
                 } else {
                     out.append(stripEnclosure(Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKC)));
                 }

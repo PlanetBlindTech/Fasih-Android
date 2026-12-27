@@ -24,10 +24,6 @@ public final class ArabicCurrencyHelper {
     private static final Set<String> AMBIGUOUS_PRE_CODES = Collections.unmodifiableSet(
             new java.util.HashSet<>(java.util.Arrays.asList("TRY", "MAD")));
 
-    /** Abbreviations read on their own, without a number. */
-    private static final Map<String, String> STANDALONE_DOTTED;
-    private static final Pattern STANDALONE_DOTTED_PATTERN;
-
     /** Currency tables and patterns, replaced as a whole so readers never see a half-built set. */
     private static final class Tables {
         final Map<String, String> all;          // every currency, longest name first
@@ -62,52 +58,10 @@ public final class ArabicCurrencyHelper {
     }
 
     static {
-        Map<String, String> dotted = new LinkedHashMap<>();
-        putWithDot(dotted, "ر.س", "رِيَال سُعُودِي");
-        putWithDot(dotted, "ر.ي", "رِيَال يَمَنِي");
-        putWithDot(dotted, "د.إ", "دِرْهَم إِمَارَاتِي");
-        putWithDot(dotted, "ج.م", "جُنَيْه مِصْرِي");
-        putWithDot(dotted, "د.ك", "دِينَار كُوَيْتِي");
-        putWithDot(dotted, "ر.ق", "رِيَال قَطَرِي");
-        putWithDot(dotted, "ر.ع", "رِيَال عُمَانِي");
-        putWithDot(dotted, "د.ب", "دِينَار بَحْرَيْنِي");
-        putWithDot(dotted, "د.أ", "دِينَار أُرْدُنِي");
-        putWithDot(dotted, "د.ع", "دِينَار عِرَاقِي");
-        putWithDot(dotted, "ل.ل", "لِيرَة لُبْنَانِيَّة");
-        putWithDot(dotted, "ل.س", "لِيرَة سُورِيَّة");
-        putWithDot(dotted, "د.م", "دِرْهَم مَغْرِبِي");
-        putWithDot(dotted, "د.ت", "دِينَار تُونُسِي");
-        putWithDot(dotted, "د.ج", "دِينَار جَزَائِرِي");
-        putWithDot(dotted, "د.ل", "دِينَار لِيبِي");
-        putWithDot(dotted, "ج.س", "جُنَيْه سُودَانِي");
-        putWithDot(dotted, "أ.م", "أُوقِيَّة مُورِيتَانِيَّة");        STANDALONE_DOTTED = Collections.unmodifiableMap(dotted);
-        STANDALONE_DOTTED_PATTERN = compileStandaloneDotted();
         tables = buildTables(Collections.<String, String>emptyMap());
     }
 
     private ArabicCurrencyHelper() {
-    }
-
-    /** Reads every amount of money and standalone abbreviation in {@code text}. */
-    public static String xCurrency(String text) {
-        if (text == null || text.isEmpty()) {
-            return text;
-        }
-        Tables t = currentTables();
-        String out = replaceAmounts(text, t.afterNumberPattern, t.all, 2, 1);
-        if (t.beforeNumberPattern != null) {
-            out = replaceAmounts(out, t.beforeNumberPattern, t.beforeNumber, 1, 2);
-        }
-        return replaceStandaloneDotted(out);
-    }
-
-    /** Reads abbreviations such as "ر.س" written without a number. */
-    public static String xStandaloneDotted(String text) {
-        if (text == null || text.isEmpty() || text.indexOf('.') < 0) {
-            return text;
-        }
-        currentTables();
-        return replaceStandaloneDotted(text);
     }
 
     /** The amounts of money in {@code text}, in order, without overlaps (after-number forms win). */
@@ -160,37 +114,6 @@ public final class ArabicCurrencyHelper {
             }
         }
         return false;
-    }
-
-    /** Replaces each match by its reading; unknown currencies are left as written. */
-    private static String replaceAmounts(String text, Pattern pattern, Map<String, String> units,
-                                         int currencyGroup, int amountGroup) {
-        Matcher m = pattern.matcher(text);
-        if (!m.find()) {
-            return text;
-        }
-        StringBuffer out = new StringBuffer();
-        do {
-            String unit = units.get(m.group(currencyGroup));
-            String reading = unit != null ? ArabicNumberHelper.amountWords(m.group(amountGroup), unit) : m.group();
-            m.appendReplacement(out, Matcher.quoteReplacement(reading));
-        } while (m.find());
-        m.appendTail(out);
-        return out.toString();
-    }
-
-    private static String replaceStandaloneDotted(String text) {
-        Matcher m = STANDALONE_DOTTED_PATTERN.matcher(text);
-        if (!m.find()) {
-            return text;
-        }
-        StringBuffer out = new StringBuffer();
-        do {
-            String name = STANDALONE_DOTTED.get(m.group(1));
-            m.appendReplacement(out, Matcher.quoteReplacement(name != null ? name : m.group()));
-        } while (m.find());
-        m.appendTail(out);
-        return out.toString();
     }
 
     /** Rebuilds the tables when the default dictionary's currencies changed. */
@@ -284,22 +207,6 @@ public final class ArabicCurrencyHelper {
             }
         }
         return chars.length() == 0 ? "" : "(?=[" + chars + "])";
-    }
-
-    private static Pattern compileStandaloneDotted() {
-        List<String> names = sortLongestFirst(STANDALONE_DOTTED.keySet());
-        StringBuilder alternatives = new StringBuilder(names.size() * 10);
-        for (int i = 0; i < names.size(); i++) {
-            if (i > 0) {
-                alternatives.append('|');
-            }
-            String name = names.get(i);
-            alternatives.append(Pattern.quote(name));
-            if (isWordChar(name.charAt(name.length() - 1))) {
-                alternatives.append(WORD_RIGHT_BOUNDARY);
-            }
-        }
-        return Pattern.compile(firstCharLookahead(names) + WORD_LEFT_BOUNDARY + "(" + alternatives + ")");
     }
 
     /** Symbols ($, €), a few written names, and ISO codes other than the ambiguous ones. */

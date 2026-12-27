@@ -53,6 +53,7 @@
             <RadioButton android:id="@+id/rb_quality_all" style="@style/FilterOption" android:text="@string/voice_filter_all" />
             <RadioButton android:id="@+id/rb_quality_compact" style="@style/FilterOption" android:text="Compact" />
             <RadioButton android:id="@+id/rb_quality_premium" style="@style/FilterOption" android:text="Premium" />
+            <RadioButton android:id="@+id/rb_quality_neural" style="@style/FilterOption" android:text="@string/voice_quality_neural" />
         </RadioGroup>
 
         <com.google.android.material.materialswitch.MaterialSwitch

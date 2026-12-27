@@ -41,14 +41,14 @@ public final class FasihQualityHelper {
     public static final boolean DEFAULT_REPAIR = false;
     public static final String EXTRA_SECONDARY_MODE = "secondary_mode";
     public static final String EXTRA_SHOW_REPAIR = "show_repair";
-    // Fasih 2.2 exactly (its French language and Elise), not whatever the repository holds later.
-    private static final String FASIH_RAW_BASE = "https://raw.githubusercontent.com/riadassoum/Fasih/v2.2/";
+    // Fasih 3.1 exactly (its French language and Elise), not whatever the repository holds later.
+    private static final String FASIH_RAW_BASE = "https://raw.githubusercontent.com/riadassoum/Fasih/66aa5eab2fbd9199465b77cd0a53053fa85e097a/";
     /** Size estimate used for the progress bar when the tree API gives no sizes. */
-    private static final long FALLBACK_TOTAL_BYTES = 96285417L;
+    private static final long FALLBACK_TOTAL_BYTES = 104305714L;
     public static final String FASIH_REPO_VOICE_PREFIX = "https://github.com/riadassoum/Fasih/tree/main/voices/";
     /** Repository files from this size are downloaded over several connections. */
     private static final long LARGE_REPO_FILE_BYTES = 8L * 1024L * 1024L;
-    private static final String FASIH_TREE_API = "https://api.github.com/repos/riadassoum/Fasih/git/trees/v2.2?recursive=1";
+    private static final String FASIH_TREE_API = "https://api.github.com/repos/riadassoum/Fasih/git/trees/66aa5eab2fbd9199465b77cd0a53053fa85e097a?recursive=1";
     private static final long MIN_MEANINGFUL_REPAIR_BYTES = 64;
     public static final String PREF_BREATHINESS = "fasih_breathiness";
     public static final String PREF_CLARITY = "fasih_clarity";
@@ -58,7 +58,7 @@ public final class FasihQualityHelper {
     public static final String PREF_SEC_CLARITY = "sec_fasih_clarity";
     public static final String PREF_SEC_MODULATION = "sec_fasih_modulation_postfilter";
     private static final String TAG = "FasihQualityHelper";
-    private static final String[] FRENCH_LANG_FILES = {"downcase.fst", "g2p.fst", "gpos.fst", "graph.txt", "key.fst", "labelling.xml", "language.conf", "language.info", "locale.info", "lseq.fst", "msg.fst", "numbers.fst", "phonemes.xml", "phrasing.dt", "spell.fst", "syl.fst", "tok.fst"};
+    private static final String[] FRENCH_LANG_FILES = {"downcase.fst", "dur-mod.dt", "g2p.fst", "gpos.fst", "graph.txt", "key.fst", "labelling.xml", "language.conf", "language.info", "locale.info", "lseq.fst", "msg.fst", "numbers.fst", "phonemes.xml", "phrasing.dt", "spell.fst", "syl.fst", "tok.fst"};
     private static final String[] ELISE_VOICE_FILES = {"24000/bpf.txt", "variants/b12.patch", "variants/b20.patch", "variants/b6.patch", "variants/base.data", "variants/gain.txt", "variants/ms_gain.txt", "variants/repair.patch", "voice.info", "voice.params"};
     private static final Object STATE_LOCK = new Object();
     private static final Object FS_LOCK = new Object();
@@ -155,10 +155,6 @@ public final class FasihQualityHelper {
             return VoiceSettings.qualityState(context, voiceDir.getName(), arabic);
         }
         return arabic ? primary : secondary;
-    }
-
-    public static QualityState readStateFromPrefs(Context context) {
-        return readPrimaryState(context);
     }
 
     public static QualityState readPrimaryState(Context context) {
@@ -360,8 +356,20 @@ public final class FasihQualityHelper {
         if (context == null) {
             return false;
         }
-        return applyState(context, currentWantedState(context), currentWantedSecondaryState(context), true);
+        QualityState primary = currentWantedState(context);
+        QualityState secondary = currentWantedSecondaryState(context);
+        // At a start this is asked several times. Nothing wrote a voice's files since the last time, and nothing else
+        // is wanted: they are as they were. (Voices with settings of their own are looked at each time.)
+        String wanted = VoiceSettings.isEnabled(context) ? null : FasihCache.generation() + "\n" + primary.stamp() + secondary.stamp();
+        if (wanted != null && wanted.equals(syncedFor)) {
+            return false;
+        }
+        boolean changed = applyState(context, primary, secondary, true);
+        syncedFor = changed ? null : wanted;
+        return changed;
     }
+
+    private static volatile String syncedFor;
 
     public static void prepareVoiceAfterInstall(Context context, File file) {
         try {
@@ -394,6 +402,7 @@ public final class FasihQualityHelper {
      */
     private static boolean applyState(Context context, QualityState primary, QualityState secondary,
                                       boolean onlyIfChanged) {
+        boolean changed = true;
         try {
             if (context == null || primary == null || secondary == null) {
                 return false;
@@ -455,10 +464,13 @@ public final class FasihQualityHelper {
                         marker.delete();
                     }
                 }
-                return anyApplied || primaryChanged || secondaryChanged || repairChanged;
+                changed = anyApplied || primaryChanged || secondaryChanged || repairChanged;
+                return changed;
             }
         } finally {
-            FasihCache.invalidate();
+            if (changed) {
+                FasihCache.invalidate();
+            }
         }
     }
 
@@ -626,8 +638,9 @@ public final class FasihQualityHelper {
         File downloadDir = VoiceManagerHelper.getDownloadWorkDir(context);
         File languageStage = new File(downloadDir, "fasih_lang_" + voiceName);
         File voiceStage = new File(downloadDir, "fasih_voice_" + voiceName);
-        VoiceManagerHelper.deleteRecursive(languageStage);
-        VoiceManagerHelper.deleteRecursive(voiceStage);
+        // What an earlier try brought is kept: the files are those of one fixed commit.
+        boolean keepStages = false;
+        boolean downloading = true;
         languageStage.mkdirs();
         voiceStage.mkdirs();
         try {
@@ -648,6 +661,9 @@ public final class FasihQualityHelper {
             if (totalBytes <= 0) {
                 totalBytes = FALLBACK_TOTAL_BYTES;
             }
+            if (!VoiceManagerHelper.checkSpace(dataDir, totalBytes + (16L << 20))) {
+                return false;
+            }
             List<RepoFile> files = new ArrayList<>();
             for (RepoFile file : languageFiles) {
                 file.destRoot = languageStage;
@@ -667,7 +683,9 @@ public final class FasihQualityHelper {
                 RepoFile file = files.get(i);
                 File dest = new File(file.destRoot, file.relPath);
                 long n;
-                if (file.size >= LARGE_REPO_FILE_BYTES) {
+                if (file.size > 0 && dest.isFile() && dest.length() == file.size && !new File(dest.getPath() + ".meta").exists()) {
+                    n = file.size;                          // here since an earlier try
+                } else if (file.size >= LARGE_REPO_FILE_BYTES) {
                     // Large files over several connections, with retries (see DownloadResilienceHelper).
                     final long before = doneBytes;
                     final long all = totalBytes;
@@ -693,6 +711,8 @@ public final class FasihQualityHelper {
                             buffer, cancelled, doneBytes, totalBytes, progressCallback);
                 }
                 if (n < 0) {
+                    keepStages = (cancelled == null || !cancelled.get())
+                            && DownloadResilienceHelper.lastFailure() != VoiceManagerHelper.FAIL_NO_SPACE;
                     return false;
                 }
                 doneBytes += n;
@@ -705,6 +725,7 @@ public final class FasihQualityHelper {
                 return false;
             }
 
+            downloading = false;
             File baseData = new File(voiceStage, "variants/base.data");
             File voiceData = new File(voiceStage, "24000/voice.data");
             if (baseData.isFile() && !voiceData.isFile()) {
@@ -716,10 +737,10 @@ public final class FasihQualityHelper {
                 copyFileAtomically(variantGain, activeGain);
             }
             if (!languageFiles.isEmpty()) {
-                replaceDirectoryAtomically(languageStage, new File(new File(dataDir, "languages"), languageSpec.id));
+                VoiceManagerHelper.replaceDirectoryAtomically(languageStage, new File(new File(dataDir, "languages"), languageSpec.id));
             }
             File voiceFolder = VoiceCatalog.getVoiceFolder(context, voiceSpec);
-            replaceDirectoryAtomically(voiceStage, voiceFolder);
+            VoiceManagerHelper.replaceDirectoryAtomically(voiceStage, voiceFolder);
             if (!languageSpec.isArabic) {
                 EmojiCleanupHelper.cleanupInjectedFallbackEmojisInDir(dataDir);
             }
@@ -735,10 +756,13 @@ public final class FasihQualityHelper {
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "Failed downloading Fasih repo voice " + voiceSpec.id, t);
+            keepStages = downloading && (cancelled == null || !cancelled.get()) && !DownloadResilienceHelper.isNoSpace(t);
             return false;
         } finally {
-            VoiceManagerHelper.deleteRecursive(languageStage);
-            VoiceManagerHelper.deleteRecursive(voiceStage);
+            if (!keepStages) {
+                VoiceManagerHelper.deleteRecursive(languageStage);
+                VoiceManagerHelper.deleteRecursive(voiceStage);
+            }
         }
     }
 
@@ -858,38 +882,6 @@ public final class FasihQualityHelper {
             if (part.exists()) {
                 part.delete();
             }
-        }
-    }
-
-    /**
-     * Moves {@code source} to {@code target}. An existing target is kept aside until the move has
-     * worked and is put back if it fails.
-     */
-    private static void replaceDirectoryAtomically(File source, File target) throws IOException {
-        try {
-            File parent = target.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
-            }
-            File backup = null;
-            if (target.exists()) {
-                backup = new File(parent, target.getName() + ".bak_" + System.currentTimeMillis());
-                VoiceManagerHelper.deleteRecursive(backup);
-                if (!target.renameTo(backup)) {
-                    throw new IOException("Cannot backup directory " + target);
-                }
-            }
-            if (!source.renameTo(target)) {
-                if (backup != null && backup.exists()) {
-                    backup.renameTo(target);
-                }
-                throw new IOException("Cannot move staged directory to " + target);
-            }
-            if (backup != null && backup.exists()) {
-                VoiceManagerHelper.deleteRecursive(backup);
-            }
-        } finally {
-            FasihCache.invalidate();
         }
     }
 
@@ -1093,7 +1085,7 @@ public final class FasihQualityHelper {
     }
 
     /** The folder of an installed voice given by folder or engine name, among Arabic or among other voices. */
-    private static File findInstalledVoiceDirByName(Context context, String voice, boolean arabic) {
+    static File findInstalledVoiceDirByName(Context context, String voice, boolean arabic) {
         if (context == null || voice == null || voice.trim().isEmpty()) {
             return null;
         }
@@ -1132,6 +1124,16 @@ public final class FasihQualityHelper {
         return null;
     }
 
+    /** The folder of {@code voice} when it is an installed Premium voice; else null. */
+    static File premiumFolder(Context context, String voice, boolean arabic) {
+        try {
+            File dir = findInstalledVoiceDirByName(context, voice, arabic);
+            return PremiumSettingsActivity.isPremiumFolder(dir) ? dir : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     public static boolean isPrimaryVoiceCompatible(Context context) {
         if (context == null || UnitsPackageHelper.isPrimaryUnitVoice(context)) {
             return false;
@@ -1156,53 +1158,89 @@ public final class FasihQualityHelper {
         updateGeneralSettingsCard(activity);
     }
 
+    /** The advanced settings of one voice: its name, for the choice between two, and the screen that has them. */
+    private static final class Advanced {
+        final String name;
+        final Intent screen;
+        /** The settings that every compact voice shares, when nothing is separate. */
+        final boolean compact;
+
+        Advanced(String name, Intent screen, boolean compact) {
+            this.name = name;
+            this.screen = screen;
+            this.compact = compact;
+        }
+    }
+
+    /** The advanced settings of the primary or the secondary voice, or null when it has none. */
+    private static Advanced advancedOf(Context context, boolean secondary, boolean secondaryScreen) {
+        String voice = secondary ? VoiceSelectorHelper.resolveSecondaryVoice(context)
+                : VoiceSelectorHelper.getDefaultPrimaryVoice(context);
+        NeuralVoices.Spec neural = NeuralVoices.find(voice);
+        VoiceCatalog.InstalledVoice installed = VoiceCatalog.findInstalled(context, voice);
+        // "عمار، Phonon، العربية", as in every list of voices
+        String name = installed == null ? voice : VoiceSelectorHelper.pickerLabel(context, installed);
+        if (neural != null) {
+            return installed == null ? null : new Advanced(name, NeuralSettingsActivity.intentFor(context, neural), false);
+        }
+        File premium = premiumFolder(context, voice, !secondary);
+        if (premium != null) {
+            return new Advanced(name, PremiumSettingsActivity.intentFor(context, premium), false);
+        }
+        boolean primaryCompatible = !secondary && isPrimaryVoiceCompatible(context);
+        if (!primaryCompatible && !(secondary && isSecondaryVoiceCompatible(context))) {
+            return null;
+        }
+        Intent intent = new Intent(context, AdvancedSettingsActivity.class);
+        intent.putExtra(EXTRA_SECONDARY_MODE, secondaryScreen);
+        intent.putExtra(EXTRA_SHOW_REPAIR, primaryCompatible);
+        return new Advanced(name, intent, true);
+    }
+
     /**
-     * "Advanced settings" on the general screen: shown when the primary voice supports them, or
-     * the secondary voice does and shares the general settings.
+     * "Advanced settings" on the general screen: those of the primary voice, and of the secondary one while it has no
+     * settings apart. When both have some, of different kinds, the card asks which voice's; two compact voices share theirs.
      */
     public static void updateGeneralSettingsCard(final Activity activity) {
         View card = activity != null ? activity.findViewById(R.id.card_advanced_settings) : null;
         if (card == null) {
             return;
         }
-        final boolean primaryCompatible = isPrimaryVoiceCompatible(activity);
-        boolean secondaryShared = !isSeparateSecondaryActive(activity) && isSecondaryVoiceCompatible(activity);
-        boolean visible = primaryCompatible || secondaryShared;
-        card.setVisibility(visible ? View.VISIBLE : View.GONE);
-        if (!visible) {
+        final Advanced first = advancedOf(activity, false, false);
+        boolean secondaryHere = !isSeparateSecondaryActive(activity)
+                && PreferenceManager.getDefaultSharedPreferences(activity).getBoolean("use_bilingual", true)
+                && !VoiceCatalog.isBilingualVoice(activity, VoiceSelectorHelper.getDefaultPrimaryVoice(activity));
+        final Advanced second = secondaryHere ? advancedOf(activity, true, false) : null;
+        showCard(activity, card, first, second != null && first != null && first.compact && second.compact ? null : second);
+    }
+
+    private static void showCard(final Activity activity, View card, final Advanced first, final Advanced second) {
+        final Advanced only = second == null ? first : first == null ? second : null;
+        card.setVisibility(first != null || second != null ? View.VISIBLE : View.GONE);
+        if (only != null) {
+            card.setOnClickListener(v -> activity.startActivity(only.screen));
+        } else if (first != null) {
+            card.setOnClickListener(v -> new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                    .setTitle(R.string.advanced_which_voice)
+                    .setItems(new CharSequence[]{first.name, second.name},
+                            (dialog, which) -> activity.startActivity(which == 0 ? first.screen : second.screen))
+                    .setNegativeButton(R.string.cancel, null)
+                    .show());
+        } else {
             card.setOnClickListener(null);
-            return;
         }
-        card.setOnClickListener(v -> {
-            Intent intent = new Intent(activity, AdvancedSettingsActivity.class);
-            intent.putExtra(EXTRA_SECONDARY_MODE, false);
-            intent.putExtra(EXTRA_SHOW_REPAIR, primaryCompatible);
-            activity.startActivity(intent);
-        });
     }
 
     public static void setupSecondarySettingsCard(Activity activity) {
         updateSecondarySettingsCard(activity);
     }
 
-    /** "Advanced settings" on the secondary voice screen, for a compatible secondary voice. */
+    /** "Advanced settings" on the secondary voice screen, for a secondary voice that has some. */
     public static void updateSecondarySettingsCard(final Activity activity) {
         View card = activity != null ? activity.findViewById(R.id.card_advanced_settings) : null;
-        if (card == null) {
-            return;
+        if (card != null) {
+            showCard(activity, card, advancedOf(activity, true, true), null);
         }
-        boolean compatible = isSecondaryVoiceCompatible(activity);
-        card.setVisibility(compatible ? View.VISIBLE : View.GONE);
-        if (!compatible) {
-            card.setOnClickListener(null);
-            return;
-        }
-        card.setOnClickListener(v -> {
-            Intent intent = new Intent(activity, AdvancedSettingsActivity.class);
-            intent.putExtra(EXTRA_SECONDARY_MODE, true);
-            intent.putExtra(EXTRA_SHOW_REPAIR, false);
-            activity.startActivity(intent);
-        });
     }
 
     /** The label of a breathiness level ("b0", "b6", "b12" or "b20"). */

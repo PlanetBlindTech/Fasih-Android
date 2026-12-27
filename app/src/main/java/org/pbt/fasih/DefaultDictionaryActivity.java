@@ -48,11 +48,35 @@ public class DefaultDictionaryActivity extends AppCompatActivity {
         final String original;
         String reading;
         int state;
+        /** Its place in the whole dictionary: the row keeps it, so a screen reader stays where it was. */
+        long id;
+        // For the search: in lower case, and without diacritics or hamzas (VoiceSearch.fold).
+        final String lowerTerm;
+        final String bareTerm;
+        private String searched;
+        private String lowerReading;
+        private String bareReading;
 
         Row(String term, String original) {
             this.term = term;
             this.original = original;
             this.reading = original;
+            this.lowerTerm = term.toLowerCase(Locale.ROOT);
+            this.bareTerm = VoiceSearch.fold(term);
+        }
+
+        /** Whether the term or its reading has {@code q} (in lower case), or {@code bare} (without diacritics). */
+        boolean matches(String q, String bare) {
+            if (q.isEmpty()) {
+                return true;
+            }
+            if (!reading.equals(searched)) {
+                lowerReading = reading.toLowerCase(Locale.ROOT);
+                bareReading = VoiceSearch.fold(reading);
+                searched = reading;
+            }
+            return lowerTerm.contains(q) || lowerReading.contains(q)
+                    || !bare.isEmpty() && (bareTerm.contains(bare) || bareReading.contains(bare));
         }
     }
 
@@ -93,7 +117,9 @@ public class DefaultDictionaryActivity extends AppCompatActivity {
             final DictionaryManager.UserDict dict = new DictionaryManager.UserDict(app);
             final List<Row> rows = new ArrayList<>();
             for (String[] rule : DictionaryManager.getDefaultWordRules()) {
-                rows.add(new Row(rule[0], rule[1]));
+                Row row = new Row(rule[0], rule[1]);
+                row.id = rows.size();
+                rows.add(row);
             }
             main.post(() -> {
                 if (destroyed) return;
@@ -204,12 +230,9 @@ public class DefaultDictionaryActivity extends AppCompatActivity {
     private void filter() {
         shown.clear();
         String q = query.toLowerCase(Locale.ROOT);
-        String bare = DictionaryManager.canonicalBare(q);
+        String bare = VoiceSearch.fold(q);
         for (Row row : allRows) {
-            if (q.isEmpty() || row.term.toLowerCase(Locale.ROOT).contains(q)
-                    || row.reading.toLowerCase(Locale.ROOT).contains(q)
-                    || (!bare.isEmpty() && (DictionaryManager.canonicalBare(row.term).contains(bare)
-                    || DictionaryManager.canonicalBare(row.reading).contains(bare)))) {
+            if (row.matches(q, bare)) {
                 shown.add(row);
             }
         }
@@ -402,6 +425,16 @@ public class DefaultDictionaryActivity extends AppCompatActivity {
     }
 
     private final class RowAdapter extends RecyclerView.Adapter<RowAdapter.VH> {
+        RowAdapter() {
+            setHasStableIds(true);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            Row row = rowAt(position);
+            return row == null ? RecyclerView.NO_ID : row.id;
+        }
+
         @NonNull
         @Override
         public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {

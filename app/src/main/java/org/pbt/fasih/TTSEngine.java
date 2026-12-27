@@ -15,12 +15,12 @@
 
 package org.pbt.fasih;
 
-import android.text.TextUtils;
-
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public final class TTSEngine {
@@ -36,11 +36,7 @@ public final class TTSEngine {
 
     private native void doSpeak(String text, SynthesisParameters params, TTSClient client) throws RHVoiceException;
 
-    private native boolean doConfigure(String key, String value);
-
-    private native String doGetCachedPackageDir();
-
-    private native String doGetPackageDirFromServer();
+    private native boolean doReleaseVoice(String name);
 
     /** Progress of a voice network being learned (0 to 1); returning false stops the work. */
     public interface LearnListener {
@@ -48,7 +44,7 @@ public final class TTSEngine {
     }
 
     /**
-     * Fasih 2.2: learns a Premium voice's join network into join.fasihnet in {@code voiceDir}. Returns {accuracy with
+     * Learns a Premium voice's join network into join.fasihnet in {@code voiceDir}. Returns {accuracy with
      * the network, without it}, or null when it was stopped, failed, or did not learn better than the plain cost.
      */
     private static native double[] doLearnJoinNet(String voiceDir, LearnListener listener);
@@ -78,8 +74,8 @@ public final class TTSEngine {
         onShutdown();
     }
 
-    /** The voices this engine has spoken with: each stays loaded in memory until the engine is shut down. */
-    private final Set<String> usedVoices = new HashSet<>();
+    /** The voices loaded in memory (those this engine has spoken with), each with the time it last began to speak. */
+    private final Map<String, Long> usedVoices = new HashMap<>();
 
     private void noteVoices(String profile) {
         if (profile == null) {
@@ -89,7 +85,7 @@ public final class TTSEngine {
             for (String part : profile.split("\\+")) {
                 String name = part.trim().toLowerCase(Locale.ROOT);
                 if (!name.isEmpty()) {
-                    usedVoices.add(name);
+                    usedVoices.put(name, android.os.SystemClock.uptimeMillis());
                 }
             }
         }
@@ -98,7 +94,30 @@ public final class TTSEngine {
     /** A copy of {@link #usedVoices}, names in lower case. */
     public Set<String> usedVoices() {
         synchronized (usedVoices) {
-            return new HashSet<>(usedVoices);
+            return new HashSet<>(usedVoices.keySet());
+        }
+    }
+
+    /** How long ago each of {@link #usedVoices} last began to speak, in milliseconds. */
+    Map<String, Long> silentFor() {
+        long now = android.os.SystemClock.uptimeMillis();
+        Map<String, Long> out = new HashMap<>();
+        synchronized (usedVoices) {
+            for (Map.Entry<String, Long> e : usedVoices.entrySet()) {
+                out.put(e.getKey(), now - e.getValue());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Frees the memory of one of {@link #usedVoices}; it loads again when it next speaks. Only for whoever holds the
+     * engine: never while it speaks.
+     */
+    void releaseVoice(String name) {
+        doReleaseVoice(name);
+        synchronized (usedVoices) {
+            usedVoices.remove(name);
         }
     }
 
@@ -147,21 +166,5 @@ public final class TTSEngine {
             }
             throw e;
         }
-    }
-
-    public boolean configure(String key, String value) {
-        if (TextUtils.isEmpty(key))
-            return false;
-        if (TextUtils.isEmpty(value))
-            return false;
-        return doConfigure(key, value);
-    }
-
-    public String getCachedPackageDir() {
-        return doGetCachedPackageDir();
-    }
-
-    public String getPackageDirFromServer() {
-        return doGetPackageDirFromServer();
     }
 }

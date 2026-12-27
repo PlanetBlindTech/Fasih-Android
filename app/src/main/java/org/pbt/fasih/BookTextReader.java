@@ -256,7 +256,9 @@ final class BookTextReader {
                 .replaceAll("(?m)^\\s*>\\s?", "")
                 .replaceAll("!\\[([^\\]]*)\\]\\([^)]*\\)", "$1")
                 .replaceAll("\\[([^\\]]*)\\]\\([^)]*\\)", "$1")
-                .replaceAll("(\\*\\*|__|\\*|_|`{1,3}|~~)(?=\\S)(.+?)(?<=\\S)\\1", "$2")
+                .replaceAll("(\\*\\*|\\*|`{1,3}|~~)(?=\\S)(.+?)(?<=\\S)\\1", "$2")
+                // an underscore inside a word (my_file_name) is part of it
+                .replaceAll("(?<![\\p{L}\\p{N}_])(__|_)(?=\\S)(.+?)(?<=\\S)\\1(?![\\p{L}\\p{N}_])", "$2")
                 .replaceAll("(?m)^\\s*(```|~~~).*$", "");
     }
 

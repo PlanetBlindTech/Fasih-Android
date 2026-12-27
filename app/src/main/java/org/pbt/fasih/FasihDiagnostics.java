@@ -115,7 +115,7 @@ public final class FasihDiagnostics {
             }
             sb.append("========================================\n");
             CrashReporterHelper.savePending(context, android.preference.PreferenceManager.getDefaultSharedPreferences(context), sb.toString());
-            ErrorReportHelper.notifyError(context);
+            CrashReporter.announce(context, sb.toString());
         } catch (Throwable ignored) {
         }
     }

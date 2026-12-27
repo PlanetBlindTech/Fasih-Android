@@ -67,6 +67,8 @@ public class BackgroundJobService extends Service {
         volatile boolean ok;
         /** True once the person sent it to the background or left its page: its end is then notified. */
         volatile boolean background;
+        /** Stopped by Android's time limit, not by the person, who is told. */
+        volatile boolean timedOut;
         /** Run when it is cancelled, to stop what it is waiting for. */
         volatile Runnable onCancel;
 
@@ -204,6 +206,26 @@ public class BackgroundJobService extends Service {
         super.onDestroy();
     }
 
+    /** Android 15 gives such a service six hours a day; past them it must stop at once, or the app is closed. */
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        stopForegroundCompat();
+        stopSelf();
+        // Without the service Android would close the app sooner or later in the middle of the work.
+        List<Job> running = new java.util.ArrayList<>();
+        synchronized (BackgroundJobService.class) {
+            for (Job j : JOBS.values()) {
+                if (!j.finished) {
+                    running.add(j);
+                }
+            }
+        }
+        for (Job j : running) {
+            j.timedOut = !j.isCancelled();
+            j.cancel();
+        }
+    }
+
     @Override
     public IBinder onBind(Intent intent) {
         return null;
@@ -290,7 +312,7 @@ public class BackgroundJobService extends Service {
             releaseWakeLock();
             stopSelf();
         }
-        if (job.background && !job.isCancelled() && nm != null) {
+        if ((job.timedOut || job.background && !job.isCancelled()) && nm != null) {
             try {
                 nm.notify(idOf(job.kind) + 1, endNotification(job));
             } catch (Throwable ignored) {

@@ -63,7 +63,8 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_github"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
                 android:layout_marginBottom="14dp"
                 android:contentDescription="@string/btn_github_desc"
                 android:text="@string/btn_github"
@@ -75,7 +76,8 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_youtube"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
                 android:layout_marginBottom="14dp"
                 android:contentDescription="@string/btn_youtube_desc"
                 android:text="@string/btn_youtube"
@@ -87,7 +89,8 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_telegram"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
                 android:layout_marginBottom="14dp"
                 android:contentDescription="@string/btn_telegram_desc"
                 android:text="@string/btn_telegram"
@@ -99,7 +102,8 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_support"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
                 android:layout_marginBottom="14dp"
                 android:contentDescription="@string/btn_support_desc"
                 android:text="@string/btn_support"
@@ -111,7 +115,8 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_email"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
                 android:layout_marginBottom="24dp"
                 android:contentDescription="@string/btn_email_desc"
                 android:text="@string/btn_email"

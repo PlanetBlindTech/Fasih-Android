@@ -5,5 +5,5 @@
     <files-path name="rules" path="Rules/" />
     <cache-path name="voicepacks" path="voicepacks/" />
     <cache-path name="diacritized" path="diacritized/" />
-    <cache-path name="converted" path="converted/" />
+    <files-path name="converted" path="converted/" />
 </paths>

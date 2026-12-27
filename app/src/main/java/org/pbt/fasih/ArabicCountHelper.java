@@ -720,7 +720,11 @@ final class ArabicCountHelper {
                 duration = !(before != null && CLOCK_WORDS.contains(bare(before))) && !latinBefore(text, start)
                         && !PAT_DATE_BEFORE.matcher(text.substring(Math.max(0, start - 16), start)).find();
             } else {
-                duration = isDurationContext(text, start, false);
+                // "0:04" (the length of a recording) as the normalizer reads it; midnight is written 00:04
+                duration = isDurationContext(text, start, false) || m.group(1).equals("0")
+                        && (!(before != null && CLOCK_WORDS.contains(bare(before)))
+                                || !out.isEmpty() && start - out.get(out.size() - 1).end <= 8)      // "0:04 من 0:12"
+                        && !after.matches("(?s)\\s*[-\u2013]\\s*\\d.*");
             }
             if (!duration) {
                 continue;
@@ -745,11 +749,6 @@ final class ArabicCountHelper {
 
     private static boolean isLatinLetter(char c) {
         return Character.isLetter(c) && c < 0x0250;
-    }
-
-    /** Writes out the durations of {@link #findDurations} (normalizer; ASCII digits). */
-    static String expandDurations(String text) {
-        return expand(text, findDurations(text));
     }
 
     /**

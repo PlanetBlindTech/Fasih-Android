@@ -48,12 +48,22 @@ final class PronunciationRules {
     static final String COLON = "colon";
     static final String ELLIPSIS = "ellipsis";
     static final String DASH = "dash";
+    static final String BRACKET = "bracket";
     static final String NEWLINE = "newline";
     static final String PARAGRAPH = "paragraph";
     static final String LIST = "list";
 
     static final String PAUSE_SUKOON = "pause_sukoon";
-    static final String FULL_CASE = "full_case_endings";
+    /** The ends of the words inside a sentence; its last word has PAUSE_SUKOON. */
+    static final String ENDINGS = "rule.word_endings";
+    static final String ENDINGS_FULL = "full";
+    static final String ENDINGS_LIGHT = "light";
+    static final String ENDINGS_SUKOON = "sukoon";
+    /** Two switches that became {@link #ENDINGS}. */
+    private static final String WAS_FULL_CASE = "full_case_endings";
+    private static final String WAS_SUKOON_ALL = "rule.sukoon_all";
+    static final String NUMBER_CASE = "rule.number_case";
+    static final String CODES = "rule.codes";
     static final String PHRASE_BREAKS = "rule.phrase_breaks";
     static final String PHRASE_AMOUNT = "rule.phrase_breaks.amount";
     static final String WASL = "rule.wasl";
@@ -126,6 +136,7 @@ final class PronunciationRules {
             {COLON, 300, true, R.string.rule_mark_colon},
             {ELLIPSIS, 300, true, R.string.rule_mark_ellipsis},
             {DASH, 150, true, R.string.rule_mark_dash},
+            {BRACKET, 130, true, R.string.rule_mark_bracket},
             {NEWLINE, 500, true, R.string.rule_mark_newline},
             {PARAGRAPH, 720, false, R.string.rule_mark_paragraph},
             {LIST, 160, false, R.string.rule_mark_list},
@@ -134,13 +145,11 @@ final class PronunciationRules {
     /** A punctuation mark of the rules screen: its name, and whether it has a behaviour besides its length. */
     static final class Mark {
         final String name;
-        final int defaultMs;
         final boolean hasMode;
         final int titleRes;
 
         Mark(Object[] row) {
             name = (String) row[0];
-            defaultMs = (Integer) row[1];
             hasMode = (Boolean) row[2];
             titleRes = (Integer) row[3];
         }
@@ -252,7 +261,12 @@ final class PronunciationRules {
                                 context.getString(R.string.rule_amount_many)}},
                 v -> v.bool(PHRASE_BREAKS), new String[]{AMOUNT_FEW, AMOUNT_NORMAL, AMOUNT_MANY}));
         rules.add(toggle(WASL, GROUP_PAUSES, true, R.string.rule_wasl, R.string.rule_wasl_summary, always));
-        rules.add(toggle(FULL_CASE, GROUP_PAUSES, false, R.string.rule_full_case, R.string.rule_full_case_summary, always));
+        rules.add(new Rule(ENDINGS, GROUP_PAUSES, false, ENDINGS_FULL, res(R.string.rule_endings), res(R.string.rule_endings_summary),
+                (context, values) -> new String[][]{
+                        {ENDINGS_FULL, ENDINGS_LIGHT, ENDINGS_SUKOON},
+                        {context.getString(R.string.rule_endings_full), context.getString(R.string.rule_endings_light),
+                                context.getString(R.string.rule_endings_sukoon)}},
+                always, new String[]{ENDINGS_FULL, ENDINGS_LIGHT, ENDINGS_SUKOON}));
         rules.add(toggle(PROOFREADING, GROUP_PAUSES, false, R.string.rule_proofreading, R.string.rule_proofreading_summary,
                 always));
 
@@ -286,7 +300,7 @@ final class PronunciationRules {
             }
             rules.add(new Rule(msKey(name), GROUP_PUNCTUATION, false, String.valueOf(defaultMs),
                     context -> context.getString(R.string.rule_pause_length_of, context.getString(nameRes)),
-                    null,
+                    LIST.equals(name) ? res(R.string.rule_mark_list_summary) : null,
                     (context, values) -> {
                         String[] labels = new String[lengths.length];
                         for (int i = 0; i < lengths.length; i++) {
@@ -311,11 +325,13 @@ final class PronunciationRules {
                         {context.getString(R.string.time_reading_literal), context.getString(R.string.time_reading_natural)}},
                 always, AddonNumbers.TIME_STYLES));
 
+        rules.add(toggle(NUMBER_CASE, GROUP_NUMBERS, true, R.string.rule_number_case, R.string.rule_number_case_summary, always));
         rules.add(toggle(DUAL, GROUP_NUMBERS, true, R.string.rule_dual, R.string.rule_dual_summary, always));
         rules.add(toggle(TAMYIZ, GROUP_NUMBERS, true, R.string.rule_tamyiz, R.string.rule_tamyiz_summary, always));
         rules.add(toggle(NEGATIVE, GROUP_NUMBERS, true, R.string.rule_negative, R.string.rule_negative_summary, always));
         rules.add(toggle(RANGES, GROUP_NUMBERS, true, R.string.rule_ranges, R.string.rule_ranges_summary, always));
         rules.add(toggle(ROMAN, GROUP_NUMBERS, true, R.string.rule_roman, R.string.rule_roman_summary, always));
+        rules.add(toggle(CODES, GROUP_NUMBERS, true, R.string.rule_codes, R.string.rule_codes_summary, always));
         rules.add(new Rule(PhoneNumberHelper.PREF_STYLE, GROUP_NUMBERS, false, PhoneNumberHelper.STYLE_DIGITS,
                 res(R.string.phone_numbers_title), null,
                 (context, values) -> new String[][]{PhoneNumberHelper.STYLES,
@@ -323,10 +339,10 @@ final class PronunciationRules {
                                 context.getString(R.string.phone_numbers_groups), context.getString(R.string.phone_numbers_plain)}},
                 always, PhoneNumberHelper.STYLES));
 
-        rules.add(toggle(CURRENCY_CODES, GROUP_SYMBOLS, true, R.string.rule_currency_codes, 0, always));
-        rules.add(toggle(DEGREES, GROUP_SYMBOLS, true, R.string.rule_degrees, 0, always));
+        rules.add(toggle(CURRENCY_CODES, GROUP_SYMBOLS, true, R.string.rule_currency_codes, R.string.rule_currency_codes_summary, always));
+        rules.add(toggle(DEGREES, GROUP_SYMBOLS, true, R.string.rule_degrees, R.string.rule_degrees_summary, always));
         rules.add(toggle(UNITS, GROUP_SYMBOLS, true, R.string.rule_units, R.string.rule_units_summary, always));
-        rules.add(toggle(PAGE_PART, GROUP_SYMBOLS, true, R.string.rule_page_part, 0, always));
+        rules.add(toggle(PAGE_PART, GROUP_SYMBOLS, true, R.string.rule_page_part, R.string.rule_page_part_summary, always));
         rules.add(toggle(TITLE_DR, GROUP_SYMBOLS, true, R.string.rule_title_dr, R.string.rule_title_dr_summary, always));
         rules.add(toggle(LIST_LETTERS, GROUP_SYMBOLS, true, R.string.rule_list_letters, R.string.rule_list_letters_summary, always));
         rules.add(toggle(DECORATED, GROUP_SYMBOLS, true, R.string.rule_decorated, R.string.rule_decorated_summary, always));
@@ -436,6 +452,7 @@ final class PronunciationRules {
      */
     static boolean isCustom(SharedPreferences prefs) {
         try {
+            joinEndings(prefs);
             if (!prefs.contains(PREF_CUSTOM)) {
                 boolean custom = anyChanged(prefs);
                 prefs.edit().putBoolean(PREF_CUSTOM, custom).apply();
@@ -447,7 +464,30 @@ final class PronunciationRules {
         }
     }
 
+    /** The two old switches of the word endings, stored by an earlier version, as the one choice they became. */
+    private static void joinEndings(SharedPreferences prefs) {
+        if (!prefs.contains(WAS_FULL_CASE) && !prefs.contains(WAS_SUKOON_ALL)) {
+            return;
+        }
+        SharedPreferences.Editor editor = prefs.edit();
+        if (!prefs.contains(ENDINGS)) {
+            Map<String, ?> all = prefs.getAll();
+            String endings = endingsOf(all.get(WAS_FULL_CASE), all.get(WAS_SUKOON_ALL));
+            if (!ENDINGS_FULL.equals(endings)) {
+                editor.putString(ENDINGS, endings);
+            }
+        }
+        editor.remove(WAS_FULL_CASE).remove(WAS_SUKOON_ALL).apply();
+    }
+
+    private static String endingsOf(Object fullCase, Object sukoonAll) {
+        return Boolean.TRUE.equals(sukoonAll) ? ENDINGS_SUKOON : Boolean.FALSE.equals(fullCase) ? ENDINGS_LIGHT : ENDINGS_FULL;
+    }
+
     static boolean isObsolete(String key) {
+        if (WAS_FULL_CASE.equals(key) || WAS_SUKOON_ALL.equals(key)) {
+            return true;
+        }
         for (String old : OBSOLETE) {
             if (old.equals(key)) {
                 return true;
@@ -474,6 +514,7 @@ final class PronunciationRules {
                 cleanup.apply();
             }
             Map<String, Object> map = new HashMap<>();
+            joinEndings(prefs);
             for (Rule rule : isCustom(prefs) ? RULES : Collections.<Rule>emptyList()) {
                 if (prefs.contains(rule.key)) {
                     map.put(rule.key, rule.isSwitch ? (Object) prefs.getBoolean(rule.key, (Boolean) rule.defaultValue)
@@ -526,6 +567,16 @@ final class PronunciationRules {
     static String pauseMode(String mark) {
         String mode = choice(modeKey(mark));
         return mode != null ? mode : MODE_STOP;
+    }
+
+    /** True when some mark is set to keep the vowel of the word before it. */
+    static boolean keepsVowelAtAMark() {
+        for (Object[] row : MARKS) {
+            if ((Boolean) row[2] && MODE_KEEP.equals(pauseMode((String) row[0]))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The pause model's threshold for the chosen number of automatic pauses. */
@@ -584,6 +635,9 @@ final class PronunciationRules {
             if (root.opt("custom") instanceof Boolean) {
                 custom = root.getBoolean("custom");
             }
+            if (!rules.has(ENDINGS) && (rules.has(WAS_FULL_CASE) || rules.has(WAS_SUKOON_ALL))) {
+                rules.put(ENDINGS, endingsOf(rules.opt(WAS_FULL_CASE), rules.opt(WAS_SUKOON_ALL)));
+            }
             Iterator<String> keys = rules.keys();
             while (keys.hasNext()) {
                 String key = keys.next();
@@ -625,9 +679,9 @@ final class PronunciationRules {
                 editor.remove(rule.key);
             }
         }
-        editor.commit();
+        editor.apply();
         if (custom != null || anyChanged(prefs)) {
-            prefs.edit().putBoolean(PREF_CUSTOM, custom != null ? custom : true).commit();
+            prefs.edit().putBoolean(PREF_CUSTOM, custom != null ? custom : true).apply();
         }
         reload(context);
         return accepted.size();

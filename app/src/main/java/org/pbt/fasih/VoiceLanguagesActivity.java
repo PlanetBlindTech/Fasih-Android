@@ -43,8 +43,7 @@ public class VoiceLanguagesActivity extends AppCompatActivity {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");
-            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed",
-                    "application/octet-stream", "application/vnd.nvda.addon"});
+            // every file: some file managers know no type for an add-on or a Phonon voice, and would not let it be chosen
             try {
                 importLauncher.launch(intent);
             } catch (Exception ignored) {
@@ -93,13 +92,18 @@ public class VoiceLanguagesActivity extends AppCompatActivity {
         if (this.listView != null) {
             this.listView.setAdapter(this.adapter);
         }
-        reloadLanguages();
     }
 
     @Override
     public void onResume() {
         super.onResume();
+        AssetExtractor.whenReady(this, this::reloadLanguages);
         reloadLanguages();
+        CatalogAutoRefreshHelper.refreshOnResume(this, () -> {
+            if (!isFinishing() && !isDestroyed()) {
+                reloadLanguages();
+            }
+        });
     }
 
     private void reloadLanguages() {

@@ -31,7 +31,6 @@ public final class UserDictEngine {
     private static final String AR_FOLLOWING = "[\\u0621-\\u064A\\u0670\\u0671]";
 
     private static final Pattern PAT_HAS_AR_DIAC = Pattern.compile("[\\u064B-\\u0652\\u0670]");
-    private static final Pattern PAT_USER_PUA = Pattern.compile("[\\uE800-\\uEFFF]");
 
     private static final char SHADDA = 'ّ';
     private static final char TATWEEL = 'ـ';
@@ -47,7 +46,8 @@ public final class UserDictEngine {
     public static final class CompiledUserRule {
         public final String original;
         public final String replacement;
-        public final Pattern pattern;
+        /** Only of a regular expression entry; a plain one has its pattern built when a text may hold it ({@link #pattern()}). */
+        private final Pattern pattern;
         /** Length of the key without diacritics; longer keys win. */
         public final int strippedLength;
         public final int diacriticCount;
@@ -72,6 +72,145 @@ public final class UserDictEngine {
             this.diacriticCount = diacriticCount;
             this.order = order;
             this.isPureSymbolOrEmoji = isPureSymbolOrEmoji;
+        }
+
+        /** The pattern of the entry, or null when it can match nothing. */
+        public Pattern pattern() {
+            return pattern != null || regex ? pattern : patternOf(this);
+        }
+    }
+
+    /**
+     * The patterns built last. A pattern takes several kilobytes, so a dictionary of tens of thousands of words, each with
+     * its own kept, took all the memory of the app.
+     */
+    private static final int KEPT_PATTERNS = 512;
+    private static final java.util.LinkedHashMap<CompiledUserRule, Pattern> PATTERNS =
+            new java.util.LinkedHashMap<CompiledUserRule, Pattern>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<CompiledUserRule, Pattern> eldest) {
+                    return size() > KEPT_PATTERNS;
+                }
+            };
+
+    private static Pattern patternOf(CompiledUserRule rule) {
+        synchronized (PATTERNS) {
+            Pattern kept = PATTERNS.get(rule);
+            if (kept == null && !PATTERNS.containsKey(rule)) {
+                kept = buildUserPattern(rule.original, rule.isPureSymbolOrEmoji);
+                PATTERNS.put(rule, kept);
+            }
+            return kept;
+        }
+    }
+
+    /**
+     * The entries in the order they are applied, with those that a text may hold found by its words instead of trying
+     * every entry on it: an entry that begins with a letter begins a word of the text, and one that begins with another
+     * character needs that character.
+     */
+    public static final class RuleSet {
+        static final RuleSet EMPTY = new RuleSet(Collections.<CompiledUserRule>emptyList());
+        final List<CompiledUserRule> rules;
+        private final java.util.Map<String, int[]> byWord = new java.util.HashMap<>();
+        private final java.util.Map<Character, int[]> byFirst = new java.util.HashMap<>();
+        private final List<CompiledUserRule> regexRules = new ArrayList<>();
+
+        RuleSet(List<CompiledUserRule> rules) {
+            this.rules = rules;
+            for (int i = 0; i < rules.size(); i++) {
+                CompiledUserRule rule = rules.get(i);
+                if (rule.regex) {
+                    regexRules.add(rule);
+                    continue;
+                }
+                String key = rule.isPureSymbolOrEmoji ? rule.original : normalizeForDuplicateCheck(rule.original);
+                int at = 0;
+                while (at < key.length() && isArabicDiacritic(key.charAt(at)) && !rule.isPureSymbolOrEmoji) {
+                    at++;                                    // a mark before the first letter is not in the pattern
+                }
+                if (at >= key.length()) {
+                    continue;
+                }
+                char first = key.charAt(at);
+                if (!rule.isPureSymbolOrEmoji && isWordStart(first)) {
+                    add(byWord, wordAt(key, at), i);
+                } else {
+                    add(byFirst, lower(first), i);
+                }
+            }
+        }
+
+        private static <K> void add(java.util.Map<K, int[]> map, K key, int rule) {
+            int[] old = map.get(key);
+            int[] grown = old == null ? new int[1] : java.util.Arrays.copyOf(old, old.length + 1);
+            grown[grown.length - 1] = rule;
+            map.put(key, grown);
+        }
+
+        /** The plain entries that may match {@code text}, in their order. */
+        List<CompiledUserRule> candidates(String text) {
+            java.util.TreeSet<Integer> found = new java.util.TreeSet<>();
+            java.util.Set<Character> firsts = new java.util.HashSet<>();
+            int len = text.length();
+            for (int i = 0; i < len; i++) {
+                char c = text.charAt(i);
+                if (!byFirst.isEmpty() && firsts.add(lower(c))) {
+                    addAll(found, byFirst.get(lower(c)));
+                }
+                if (!byWord.isEmpty() && isWordStart(c) && (i == 0 || !sameWord(text.charAt(i - 1), c))) {
+                    addAll(found, byWord.get(wordAt(text, i)));
+                }
+            }
+            List<CompiledUserRule> out = new ArrayList<>(found.size());
+            for (int i : found) {
+                out.add(rules.get(i));
+            }
+            return out;
+        }
+
+        private static void addAll(java.util.TreeSet<Integer> found, int[] rules) {
+            if (rules != null) {
+                for (int rule : rules) {
+                    found.add(rule);
+                }
+            }
+        }
+
+        private static boolean isWordStart(char c) {
+            return isArabicBaseLetter(c) || isAsciiWordChar(c);
+        }
+
+        /** Whether {@code before} keeps an entry that begins with {@code c} from matching at {@code c}. */
+        private static boolean sameWord(char before, char c) {
+            return isAsciiWordChar(c) ? isAsciiWordChar(before)
+                    : isArabicBaseLetter(before) || isArabicDiacritic(before);
+        }
+
+        /** The word of {@code text} that begins at {@code from}, in one form for all the ways an entry matches it. */
+        private static String wordAt(String text, int from) {
+            boolean ascii = isAsciiWordChar(text.charAt(from));
+            StringBuilder out = new StringBuilder();
+            for (int i = from; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (ascii) {
+                    if (!isAsciiWordChar(c)) {
+                        break;
+                    }
+                    out.append(lower(c));
+                } else if (isArabicBaseLetter(c)) {
+                    if (c != TATWEEL) {
+                        out.append(c == 'ٱ' ? 'ا' : c);
+                    }
+                } else if (!isArabicDiacritic(c)) {
+                    break;
+                }
+            }
+            return out.toString();
+        }
+
+        private static char lower(char c) {
+            return c >= 'A' && c <= 'Z' ? (char) (c + 32) : c;
         }
     }
 
@@ -294,9 +433,9 @@ public final class UserDictEngine {
      * diacritized keys before plain ones, then by the user's order. Regular
      * expression entries come after all of them, in the user's order.
      */
-    public static List<CompiledUserRule> compileRules(List<DictionaryManager.UserEntry> entries) {
+    public static RuleSet compileRules(List<DictionaryManager.UserEntry> entries) {
         if (entries == null || entries.isEmpty()) {
-            return Collections.emptyList();
+            return RuleSet.EMPTY;
         }
         List<CompiledUserRule> rules = new ArrayList<>();
         List<CompiledUserRule> regexRules = new ArrayList<>();
@@ -331,10 +470,7 @@ public final class UserDictEngine {
                 }
             }
             boolean symbolOnly = isPureSymbolOrEmojiString(key);
-            Pattern pattern = buildUserPattern(key, symbolOnly);
-            if (pattern != null) {
-                rules.add(new CompiledUserRule(key, replacement, pattern, stripped.length(), diacritics, i, symbolOnly));
-            }
+            rules.add(new CompiledUserRule(key, replacement, null, stripped.length(), diacritics, i, symbolOnly));
         }
         Collections.sort(rules, (a, b) -> {
             int byLength = Integer.compare(b.strippedLength, a.strippedLength);
@@ -353,12 +489,12 @@ public final class UserDictEngine {
             return Integer.compare(a.order, b.order);
         });
         rules.addAll(regexRules);
-        return rules;
+        return new RuleSet(rules);
     }
 
     /** Applies the rules and protects each replacement with a placeholder. */
-    public static String applyProtected(String text, List<CompiledUserRule> rules) {
-        if (text == null || text.isEmpty() || rules == null || rules.isEmpty()) {
+    public static String applyProtected(String text, RuleSet rules) {
+        if (text == null || text.isEmpty() || rules == null || rules.rules.isEmpty()) {
             return text;
         }
         List<SpanMatch> matches = findNonOverlappingMatches(text, rules);
@@ -376,44 +512,18 @@ public final class UserDictEngine {
         return sb.toString();
     }
 
-    /** Applies the rules and inserts the replacement text directly. */
-    public static String applyDirect(String text, List<CompiledUserRule> rules) {
-        if (text == null || text.isEmpty() || rules == null || rules.isEmpty()) {
-            return text;
-        }
-        List<SpanMatch> matches = findNonOverlappingMatches(text, rules);
-        if (matches.isEmpty()) {
-            return text;
-        }
-        StringBuilder sb = new StringBuilder(text.length() + 16);
-        int last = 0;
-        for (SpanMatch match : matches) {
-            sb.append(text, last, match.start);
-            sb.append(match.replacement);
-            last = match.end;
-        }
-        sb.append(text, last, text.length());
-        return sb.toString();
-    }
-
     /** Matches of all rules in priority order; a character is used by one match only. */
-    private static List<SpanMatch> findNonOverlappingMatches(String text, List<CompiledUserRule> rules) {
+    private static List<SpanMatch> findNonOverlappingMatches(String text, RuleSet ruleSet) {
         int len = text.length();
         boolean[] taken = new boolean[len];
         List<SpanMatch> matches = new ArrayList<>();
-        List<CompiledUserRule> regexRules = null;
-        for (CompiledUserRule rule : rules) {
-            if (rule.pattern == null) {
+        List<CompiledUserRule> regexRules = ruleSet.regexRules;
+        for (CompiledUserRule rule : ruleSet.candidates(text)) {
+            Pattern pattern = rule.pattern();
+            if (pattern == null) {
                 continue;
             }
-            if (rule.regex) {
-                if (regexRules == null) {
-                    regexRules = new ArrayList<>();
-                }
-                regexRules.add(rule);
-                continue;
-            }
-            Matcher matcher = rule.pattern.matcher(text);
+            Matcher matcher = pattern.matcher(text);
             while (matcher.find()) {
                 int start = matcher.start();
                 int end = matcher.end();
@@ -439,7 +549,7 @@ public final class UserDictEngine {
                 matches.add(new SpanMatch(start, end, rule.replacement));
             }
         }
-        if (regexRules != null) {
+        if (!regexRules.isEmpty()) {
             for (List<RegexRuleHelper.RegexMatch> found : RegexRuleHelper.findAll(text, regexRules)) {
                 for (RegexRuleHelper.RegexMatch match : found) {
                     if (match.start < 0 || match.end > len || match.start >= match.end) {
@@ -676,15 +786,6 @@ public final class UserDictEngine {
             }
         }
         return !text.isEmpty();
-    }
-
-    private static boolean isWhitespaceOrZero(String text) {
-        for (int i = 0; i < text.length(); i++) {
-            if (!Character.isWhitespace(text.charAt(i))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static boolean isArabicBaseLetter(char c) {

@@ -116,7 +116,7 @@ public final class VoiceManagerHelper {
         return total;
     }
 
-    private static boolean checkSpace(File dir, long required) {
+    static boolean checkSpace(File dir, long required) {
         if (UnitsPackageHelper.hasEnoughFreeSpace(dir, required)) {
             return true;
         }
@@ -126,7 +126,8 @@ public final class VoiceManagerHelper {
     }
 
     public interface SampleStateListener {
-        void onSampleStateChanged(String voiceId, boolean playing);
+        /** {@code voiceId}: the voice whose sample plays, or null; {@code failed}: the sample could not be played. */
+        void onSampleStateChanged(String voiceId, boolean failed);
     }
 
     private static boolean downloadFile(String url, File target, String sha256, String md5, long expectedSize,
@@ -166,6 +167,15 @@ public final class VoiceManagerHelper {
         }
         LAST_FAILURE.set(FAIL_DOWNLOAD);
         LAST_REQUIRED_BYTES.remove();
+        NeuralVoices.Spec neural = NeuralVoices.find(voiceSpec.id);
+        if (neural != null) {
+            int failure = NeuralPackage.fetch(context.getApplicationContext(), neural.pack, cancelled, progressCallback);
+            if (failure == FAIL_NO_SPACE) {
+                LAST_REQUIRED_BYTES.set(NeuralPackage.downloadSize(context, neural.pack) + (16L << 20));
+            }
+            LAST_FAILURE.set(failure);
+            return failure == 0;
+        }
         File downloadDir = getDownloadWorkDir(context);
         File dataDir = VoiceCatalog.getDataDir(context);
         if (!dataDir.exists()) {
@@ -205,7 +215,7 @@ public final class VoiceManagerHelper {
                             }
                         });
                 if (!ok || isCancelled(cancelled)) {
-                    LAST_FAILURE.set(DownloadResilienceHelper.lastFailure());
+                    downloadFailed(required);
                     return false;
                 }
                 LAST_FAILURE.set(FAIL_INSTALL);
@@ -258,7 +268,7 @@ public final class VoiceManagerHelper {
                         }
                     });
             if (!ok || isCancelled(cancelled)) {
-                LAST_FAILURE.set(DownloadResilienceHelper.lastFailure());
+                downloadFailed(required);
                 return false;
             }
             if (progressCallback != null) {
@@ -315,7 +325,9 @@ public final class VoiceManagerHelper {
             return true;                 // nothing newer is known: the installed language is used
         }
         File marker = new File(dataDir, "languages/" + id + "/" + PACKAGE_MARKER);
-        return pack.version.equals(readSmallText(marker));
+        String installed = readSmallText(marker);
+        // newer than the catalog: the bilingual language is brought up to date from the files bundled with the app
+        return !installed.isEmpty() && VoiceVersionHelper.compareVersions(installed, pack.version) >= 0;
     }
 
     private static String readSmallText(File file) {
@@ -395,7 +407,7 @@ public final class VoiceManagerHelper {
                             });
                     new File(dest.getPath() + ".meta").delete();
                     if (!ok || isCancelled(cancelled)) {
-                        LAST_FAILURE.set(DownloadResilienceHelper.lastFailure());
+                        downloadFailed(total * 2 + SPACE_MARGIN_BYTES);
                         return false;
                     }
                 }
@@ -412,6 +424,7 @@ public final class VoiceManagerHelper {
                 out.write(pack.version.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             replaceDirectoryAtomically(stage, new File(dataDir, "languages/" + id));
+            AssetExtractor.refreshBilingualG2p(new File(dataDir, "languages"));
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "Language " + id + " could not be installed", t);
@@ -450,8 +463,18 @@ public final class VoiceManagerHelper {
         }
     }
 
+    /** Keeps why the last download on this thread failed, with the room it needs when the storage was full. */
+    private static void downloadFailed(long required) {
+        int reason = DownloadResilienceHelper.lastFailure();
+        LAST_FAILURE.set(reason);
+        if (reason == FAIL_NO_SPACE) {
+            LAST_REQUIRED_BYTES.set(required);
+        }
+    }
+
     private static void deletePartial(File file) {
         file.delete();
+        ParallelDownloader.discard(file);
         new File(file.getPath() + ".meta").delete();
     }
 
@@ -543,15 +566,8 @@ public final class VoiceManagerHelper {
             }
             deleteRecursive(staging);
             staging.mkdirs();
-            byte[] buffer = new byte[16384];
             for (String name : files) {
-                try (InputStream in = AssetExtractor.openAsset(assets, assetDir + "/" + name);
-                     FileOutputStream out = new FileOutputStream(new File(staging, AssetExtractor.targetName(name)))) {
-                    int read;
-                    while ((read = in.read(buffer)) != -1) {
-                        out.write(buffer, 0, read);
-                    }
-                }
+                AssetExtractor.copyAsset(assets, assetDir + "/" + name, new File(staging, AssetExtractor.targetName(name)));
             }
             deleteRecursive(target);
             if (!staging.renameTo(target)) {
@@ -638,18 +654,22 @@ public final class VoiceManagerHelper {
     }
 
     /**
-     * Deletes a voice. Returns 0 when deleted, 1 when it is the only Arabic voice (not deleted),
-     * 2 on failure. Settings that pointed at the voice move to another installed voice.
+     * Deletes a voice: DELETE_OK, DELETE_ERR_LAST_ARABIC (the only Arabic voice stays) or DELETE_ERR_FAILED. Settings that pointed at the voice move to another installed voice.
      */
     public static int deleteVoice(Context context, VoiceCatalogData.LanguageSpec languageSpec, VoiceCatalogData.VoiceSpec voiceSpec) {
         if (context == null || languageSpec == null || voiceSpec == null) {
-            return 2;
+            return DELETE_ERR_FAILED;
         }
         if (CadenceVoices.isCadence(voiceSpec)) {
-            return 2;
+            return DELETE_ERR_FAILED;
+        }
+        if (NeuralVoices.isNeural(voiceSpec)) {
+            NeuralVoices.Spec neural = NeuralVoices.find(voiceSpec.id);
+            return (neural.added != null ? AddedVoices.delete(context, neural.added.key) : NeuralPackage.delete(context, neural.pack))
+                    ? DELETE_OK : DELETE_ERR_FAILED;
         }
         if (languageSpec.isArabic && CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) <= 1) {
-            return 1;
+            return DELETE_ERR_LAST_ARABIC;
         }
         File folder = VoiceCatalog.getVoiceFolder(context, voiceSpec);
         // Settings store the engine's name of a voice, which can differ from its catalog id.
@@ -657,12 +677,12 @@ public final class VoiceManagerHelper {
         boolean deleted = deleteRecursive(folder);
         FasihCache.invalidate();
         if (!deleted) {
-            return 2;
+            return DELETE_ERR_FAILED;
         }
         VoiceCatalog.clearInstalledVersion(context, voiceSpec.id);
         reconcilePreferencesAfterDelete(context, voiceSpec, engineName);
         notifyEngineReload(context);
-        return 0;
+        return DELETE_OK;
     }
 
     /** Points the default voices and the number / emoji voices away from a deleted voice. */
@@ -699,8 +719,10 @@ public final class VoiceManagerHelper {
                 changed = true;
             }
             if (changed) {
-                editor.commit();
+                editor.apply();
             }
+            ScriptVoices.afterDelete(context, engineName);
+            ScriptVoices.afterDelete(context, voiceSpec.id);
         } catch (Throwable ignored) {
         }
     }
@@ -730,6 +752,7 @@ public final class VoiceManagerHelper {
             }
         } finally {
             FasihCache.invalidate();
+            ScriptVoices.settle(context);
         }
     }
 
@@ -740,12 +763,33 @@ public final class VoiceManagerHelper {
             if (parent != null && !parent.exists()) {
                 parent.mkdirs();
             }
+            // The old copy is moved out of the way in one step, outside the folders the engine reads, and only
+            // deleted once the new one is in place: the engine, starting meanwhile, never finds half a language
+            // or voice (it once failed on a graph.txt already deleted).
+            File old = null;
             if (target.exists()) {
-                deleteRecursive(target);
+                File outside = parent != null && parent.getParentFile() != null ? parent.getParentFile() : parent;
+                old = new File(outside, ".old_" + target.getName() + "_" + System.nanoTime());
+                if (!target.renameTo(old)) {
+                    old = null;
+                    deleteRecursive(target);
+                }
             }
             if (!source.renameTo(target)) {
-                copyDirectory(source, target);
+                try {
+                    copyDirectory(source, target);
+                } catch (IOException | RuntimeException e) {
+                    // Half a copy is worth nothing: the old one comes back.
+                    deleteRecursive(target);
+                    if (old != null && !old.renameTo(target)) {
+                        Log.e(TAG, "The old " + target.getName() + " could not be put back");
+                    }
+                    throw e;
+                }
                 deleteRecursive(source);
+            }
+            if (old != null) {
+                deleteRecursive(old);
             }
         } finally {
             FasihCache.invalidate();
@@ -785,22 +829,26 @@ public final class VoiceManagerHelper {
 
     /** Deletes a file or folder with everything in it; true when nothing is left. */
     public static boolean deleteRecursive(File file) {
+        if (file == null || !file.exists()) {
+            return true;
+        }
         try {
-            if (file == null || !file.exists()) {
-                return true;
-            }
-            File[] children = file.isDirectory() ? file.listFiles() : null;
-            if (children != null) {
-                for (File child : children) {
-                    if (!deleteRecursive(child)) {
-                        return false;
-                    }
+            return deleteTree(file);
+        } finally {
+            FasihCache.invalidate();            // once, not for every file
+        }
+    }
+
+    private static boolean deleteTree(File file) {
+        File[] children = file.isDirectory() ? file.listFiles() : null;
+        if (children != null) {
+            for (File child : children) {
+                if (!deleteTree(child)) {
+                    return false;
                 }
             }
-            return file.delete();
-        } finally {
-            FasihCache.invalidate();
         }
+        return file.delete();
     }
 
     /** A name safe to use in a file name. */
@@ -821,6 +869,19 @@ public final class VoiceManagerHelper {
         private MediaPlayer mediaPlayer;
         private TextToSpeech tts;
         private boolean ttsReady;
+        /** The speech engine did not start: let go of it, so the next sample tries again. */
+        private void dropTts() {
+            TextToSpeech failed = tts;
+            tts = null;
+            ttsReady = false;
+            if (failed != null) {
+                try {
+                    failed.shutdown();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
         /** The sample to speak once the speech engine is ready. */
         private String pendingTtsVoiceId;
         private String pendingTtsLangId;
@@ -847,7 +908,7 @@ public final class VoiceManagerHelper {
             stop();
             if (VoiceCatalog.isVoiceInstalled(context, voice)) {
                 playLocalTtsSample(language, voice);
-            } else if (TextUtils.isEmpty(voice.sampleUrl) || !VoiceCatalog.isNetworkAvailable(context)) {
+            } else if (TextUtils.isEmpty(voice.sampleUrl) || !voice.sampleUrl.startsWith("/") && !VoiceCatalog.isNetworkAvailable(context)) {
                 notifyState(null, true);
             } else {
                 playRemoteSample(voice);
@@ -908,6 +969,7 @@ public final class VoiceManagerHelper {
             pendingTtsLangId = language.id;
             tts = new TextToSpeech(context, status -> mainHandler.post(() -> {
                 if (status != TextToSpeech.SUCCESS) {
+                    dropTts();
                     stopInternal(true);
                     return;
                 }

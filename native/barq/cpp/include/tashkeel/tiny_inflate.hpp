@@ -1,21 +1,3 @@
-/*
- * BARQ — High-Speed Hybrid Arabic Diacritization Engine
- * Copyright (C) 2026 Planet BlindTech
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
-
 #pragma once
 
 #include <cstddef>
@@ -154,7 +136,7 @@ struct BitReader {
             pos += static_cast<size_t>((63 - cnt) >> 3);
             cnt |= 56;
         } else {
-            while (cnt <= 56 && pos < len) {
+            while (cnt < 56 && pos < len) {
                 buf |= static_cast<uint64_t>(src[pos++]) << cnt;
                 cnt += 8;
             }

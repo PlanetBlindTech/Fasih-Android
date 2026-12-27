@@ -15,6 +15,13 @@ final class ConvertSettings {
     /** Marks every request of Convert text to audio (with or without its own settings). */
     static final String EXTRA_CONVERTING = "org.pbt.fasih.converting";
     private static final ThreadLocal<Boolean> CONVERTING = new ThreadLocal<>();
+    /** The request is cut out of a longer text that goes on after it: the pause of its last mark belongs to its sound. */
+    static final String EXTRA_GOES_ON = "org.pbt.fasih.goes_on";
+    private static final ThreadLocal<Boolean> GOES_ON = new ThreadLocal<>();
+
+    static boolean goesOn() {
+        return Boolean.TRUE.equals(GOES_ON.get());
+    }
 
     /** True on a thread working for a conversion request. */
     static boolean converting() {
@@ -66,6 +73,13 @@ final class ConvertSettings {
         } catch (Throwable ignored) {
         }
         setConverting(conv);
+        GOES_ON.remove();
+        try {
+            if (conv && params.getBoolean(EXTRA_GOES_ON, false)) {
+                GOES_ON.set(Boolean.TRUE);
+            }
+        } catch (Throwable ignored) {
+        }
         ConvertSettings s = null;
         if (params != null) {
             try {
@@ -91,6 +105,7 @@ final class ConvertSettings {
     static void end() {
         ACTIVE.remove();
         CONVERTING.remove();
+        GOES_ON.remove();
     }
 
     Bundle toBundle() {

@@ -127,14 +127,22 @@ public class DiacritizeActivity extends AppCompatActivity {
         });
         bindPickers();
         updateButton();
+        LongTextState.restore(this, input, "diacritize", savedInstanceState);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        LongTextState.save(this, input, "diacritize", outState);
+        super.onSaveInstanceState(outState);
     }
 
     @Override
     protected void onDestroy() {
         cancelled.set(true);
-        final ArabicDiacritizer d = diacritizer;
-        diacritizer = null;
         worker.execute(() -> {
+            // Read here, after any work still going on: a model loaded meanwhile is released too.
+            final ArabicDiacritizer d = diacritizer;
+            diacritizer = null;
             if (d != null) {
                 try {
                     d.release();

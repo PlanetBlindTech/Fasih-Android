@@ -140,7 +140,9 @@ public final class KeyboardDiacriticHelper {
         }
         String single = ArabicTextNormalizer.getSingleCharName(segment);
         if (single != null && !single.isEmpty()) {
-            return single;
+            String foreign = foreignLanguage(segment, 0, segment.length());
+            String name = foreign != null ? SymbolNames.lone(segment, foreign) : null;
+            return name != null ? name : single;
         }
         return expandStandaloneMarksInContext(segment);
     }
@@ -154,11 +156,14 @@ public final class KeyboardDiacriticHelper {
         if (text == null || text.isEmpty()) {
             return text;
         }
+        // in a foreign text the marks have their names in its language
+        String foreign;
 
         // A leading comma: read it ("،، نص") or drop it as a separator ("، نص").
         Matcher m = PAT_LEADING_COMMA_TOKEN.matcher(text);
         if (m.find()) {
-            String name = resolveNonLetterMarkName(m.group(2));
+            foreign = foreignLanguage(text, m.start(2), m.end(2));
+            String name = markName(m.group(2), foreign);
             if (name != null) {
                 text = m.group(1) + name + text.substring(m.end(2));
             }
@@ -173,7 +178,8 @@ public final class KeyboardDiacriticHelper {
         boolean leadingDone = false;
         m = PAT_LEADING_TOKEN_BEFORE_COMMA_OR_NL.matcher(text);
         if (m.find()) {
-            String name = resolveNonLetterMarkName(m.group(2));
+            foreign = foreignLanguage(text, m.start(2), m.end(2));
+            String name = markName(m.group(2), foreign);
             if (name != null) {
                 text = m.group(1) + name + text.substring(m.end(2));
                 leadingDone = true;
@@ -182,10 +188,11 @@ public final class KeyboardDiacriticHelper {
         if (!leadingDone) {
             m = PAT_LEADING_PUNCT_BEFORE_SPACE.matcher(text);
             if (m.find()) {
-                String name = resolveNonLetterMarkName(m.group(2));
+                foreign = foreignLanguage(text, m.start(2), m.end(2));
+                String name = markName(m.group(2), foreign);
                 if (name != null) {
                     // A comma after the name gives a short pause before the text.
-                    text = m.group(1) + name + "،" + text.substring(m.end(2));
+                    text = m.group(1) + name + comma(name) + text.substring(m.end(2));
                 }
             }
         }
@@ -195,7 +202,8 @@ public final class KeyboardDiacriticHelper {
         if (m.find()) {
             StringBuffer sb = new StringBuffer(text.length() + 16);
             do {
-                String name = resolveNonLetterMarkName(m.group(2));
+                foreign = foreignLanguage(text, m.start(2), m.end(2));
+                String name = markName(m.group(2), foreign);
                 String replacement;
                 if (name == null) {
                     replacement = m.group(0);
@@ -203,7 +211,7 @@ public final class KeyboardDiacriticHelper {
                     int end = m.end();
                     boolean needsPause = end < text.length()
                             && text.charAt(end) != '،' && text.charAt(end) != ',' && text.charAt(end) != '\n';
-                    replacement = m.group(1) + name + (needsPause ? "،" : "");
+                    replacement = m.group(1) + name + (needsPause ? comma(name) : "");
                 }
                 m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
             } while (m.find());
@@ -215,7 +223,8 @@ public final class KeyboardDiacriticHelper {
         if (m.find()) {
             StringBuffer sb = new StringBuffer(text.length() + 16);
             do {
-                String name = resolveNonLetterMarkName(m.group(2));
+                foreign = foreignLanguage(text, m.start(2), m.end(2));
+                String name = markName(m.group(2), foreign);
                 String replacement = name != null ? m.group(1) + name : m.group(0);
                 m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
             } while (m.find());
@@ -226,12 +235,35 @@ public final class KeyboardDiacriticHelper {
         // The token after the last comma.
         m = PAT_END_COMMA_TOKEN.matcher(text);
         if (m.find()) {
-            String name = resolveNonLetterMarkName(m.group(2));
+            foreign = foreignLanguage(text, m.start(2), m.end(2));
+            String name = markName(m.group(2), foreign);
             if (name != null) {
                 text = text.substring(0, m.start(2)) + name + text.substring(m.end(2));
             }
         }
         return nameLoneLetters(text);
+    }
+
+    /** The language of the foreign voice when it names the mark at [start, end), or null for the Arabic one. */
+    private static String foreignLanguage(String text, int start, int end) {
+        android.content.Context context = FasihCache.app();
+        int chosen = SymbolNames.chosenScriptOf(context, text.substring(start, end));
+        int script = chosen != 0 ? chosen : SymbolNames.scriptAt(text, start, end, BilingualSegmenter.getContextScript());
+        return script == BilingualSegmenter.SCRIPT_SECONDARY && SymbolNames.foreignIsRead(context)
+                ? SymbolNames.foreignLanguage(context) : null;
+    }
+
+    private static String comma(String name) {
+        return BilingualSegmenter.hasArabic(name) ? "\u060C" : ",";
+    }
+
+    private static String markName(String token, String foreign) {
+        String arabic = resolveNonLetterMarkName(token);
+        if (arabic == null || foreign == null) {
+            return arabic;
+        }
+        String name = SymbolNames.lone(token, foreign);
+        return name != null ? name : arabic;
     }
 
     // Letters standing on their own
@@ -284,7 +316,7 @@ public final class KeyboardDiacriticHelper {
                     if (out == null) {
                         out = new StringBuilder(n + 16);
                     }
-                    out.append(text, last, start).append(FasihPrepHelper.alifFatha(name));
+                    out.append(text, last, start).append(isLabelAlif(text, start, i) ? "أَلِفْ" : letterName(name));
                     last = end;
                 }
             }
@@ -295,6 +327,29 @@ public final class KeyboardDiacriticHelper {
         }
         out.append(text, last, n);
         return out.toString();
+    }
+
+    private static final Pattern LABELLED = Pattern.compile("(?:^|[^\u0621-\u0652])[\u0648\u0641]?(?:[\u0627\u0628\u0643]\u0644[\u0621-\u0652]{2,}|\u0644\u0644[\u0621-\u0652]{2,}"
+            + "|فيتامين|قسم|خيار|بند|نموذج|مجموعة|فئة|ملحق|جدول|شكل|سؤال|فصل|باب|نقطة|مستوى)[\\s(\\[{\u00AB\"'\u201C\u2018]*$");
+
+    /** Fasih 3.1: «القسم أ», «الخيار (أ)»: a label, read by its abjad name; the hamza is told only for a letter typed. */
+    private static boolean isLabelAlif(String text, int start, int letterAt) {
+        int k = letterAt + 1;
+        boolean list = k + 1 < text.length() && isSpace(text.charAt(k)) && isArabicLetterChar(text.charAt(k + 1))
+                && (k + 2 == text.length() || isSpace(text.charAt(k + 2)));             // أ ب ج
+        return text.charAt(letterAt) == '\u0623' && (list || LABELLED.matcher(text.substring(Math.max(0, start - 40), start)).find());
+    }
+
+    /**
+     * A letter's name inside a text ends in a sukoon (كَافْ تَاءْ أَلِفْ بَاءْ): without it the diacritizer gave each name a
+     * case ending («كَافٍ تَاءَ أَلِفِ بَاء»). A name of several words is left as it is.
+     */
+    static String letterName(String name) {
+        name = FasihPrepHelper.alifFatha(name.trim());
+        int n = name.length();
+        char c = name.charAt(n - 1);
+        boolean letter = c >= '\u0621' && c <= '\u064A' && c != '\u0627' && c != '\u0649' && c != '\u0629';
+        return !letter || name.indexOf(' ') >= 0 || n > 1 && c == '\u064A' && name.charAt(n - 2) == '\u0650' ? name : name + "\u0652";
     }
 
     private static boolean isLoneLetter(String text, int start, int end, int letterAt, boolean tatweel) {
@@ -349,7 +404,9 @@ public final class KeyboardDiacriticHelper {
             if (tatweel || "\u0648".equals(letter) || "\u0641".equals(letter)) {
                 return false;
             }
-            if (bracket && ("\u0628".equals(letter) || "\u0644".equals(letter) || "\u0643".equals(letter))) {
+            // "ب Windows": a prefix written apart from a Latin word
+            if ((bracket || isWordLike(text.charAt(k)) && !isArabicLetterChar(text.charAt(k)))
+                    && ("\u0628".equals(letter) || "\u0644".equals(letter) || "\u0643".equals(letter))) {
                 return false;
             }
         }

@@ -112,6 +112,18 @@ public final class DownloadResilienceHelper {
         return 6;
     }
 
+    /** True when {@code t} says that the phone's storage is full. */
+    static boolean isNoSpace(Throwable t) {
+        int depth = 0;
+        for (Throwable c = t; c != null && depth < 10; c = c.getCause(), depth++) {
+            String m = c.getMessage();
+            if (m != null && (m.contains("ENOSPC") || m.contains("No space left"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static int lastFailure() {
         Integer reason = LAST_FAILURE.get();
         return reason == null ? VoiceManagerHelper.FAIL_DOWNLOAD : reason;
@@ -183,6 +195,11 @@ public final class DownloadResilienceHelper {
                     // What arrived stays (with its list of ranges) for the next attempt.
                     return false;
                 }
+                if (result == ParallelDownloader.NO_SPACE) {
+                    deleteQuietly(outFile, metaFile, pdl, pdlDone);     // it only takes the room that is missing
+                    LAST_FAILURE.set(VoiceManagerHelper.FAIL_NO_SPACE);
+                    return false;
+                }
                 if (result == ParallelDownloader.DONE) {
                     String fileHash = checksumMismatch(outFile, sha256, md5);
                     if (fileHash == null) {
@@ -199,7 +216,7 @@ public final class DownloadResilienceHelper {
                     ACTIVE_CONNS.remove(cancelled);
                 }
             }
-            long lastProgressAt = System.currentTimeMillis();
+            StallClock clock = new StallClock(MAX_STALL_MS, 45000L, System.currentTimeMillis());
             long lastLength = outFile.isFile() ? outFile.length() : 0L;
             for (int attempt = 1; ; attempt++) {
                 if (isCancelled(cancelled)) {
@@ -266,7 +283,7 @@ public final class DownloadResilienceHelper {
                         }
                         fos.write(buf, 0, n);
                         downloaded += n;
-                        lastProgressAt = System.currentTimeMillis();
+                        clock.progress(System.currentTimeMillis());
                         if (cb != null) {
                             cb.onBytes(downloaded, progressTotal);
                             if (progressTotal > 0L) {
@@ -307,7 +324,7 @@ public final class DownloadResilienceHelper {
                         } else if (firstBadHash == null) {
                             firstBadHash = fileHash;
                             outFile.delete();
-                            lastProgressAt = System.currentTimeMillis();
+                            clock.progress(System.currentTimeMillis());
                             continue;
                         } else {
                             outFile.delete();
@@ -327,12 +344,22 @@ public final class DownloadResilienceHelper {
                         return false;
                     }
                     Log.w(TAG, "Download attempt " + attempt + " failed for " + urlStr, t);
+                    if (t instanceof GoneException && attempt >= 2) {
+                        return false;
+                    }
+                    if (isNoSpace(t)) {
+                        closeQuietly(fos);
+                        fos = null;
+                        deleteQuietly(outFile, metaFile, pdl, pdlDone);
+                        LAST_FAILURE.set(VoiceManagerHelper.FAIL_NO_SPACE);
+                        return false;
+                    }
                     long length = outFile.isFile() ? outFile.length() : 0L;
                     if (length > lastLength) {
                         lastLength = length;
-                        lastProgressAt = System.currentTimeMillis();
+                        clock.progress(System.currentTimeMillis());
                     }
-                    if (System.currentTimeMillis() - lastProgressAt >= MAX_STALL_MS) {
+                    if (clock.tooLong(System.currentTimeMillis())) {
                         // Give up for now; the partial file and its .meta stay for the next attempt.
                         return false;
                     }
@@ -483,6 +510,13 @@ public final class DownloadResilienceHelper {
         }
     }
 
+    /** The file is not at its address (404, 410): waiting does not bring it back, unlike a network that dropped. */
+    static final class GoneException extends IOException {
+        GoneException(int code) {
+            super("HTTP " + code);
+        }
+    }
+
     private static HttpURLConnection openWithRedirectsAndRange(
             String urlStr,
             long rangeStart,
@@ -553,7 +587,7 @@ public final class DownloadResilienceHelper {
                     ACTIVE_CONNS.remove(cancelled, conn);
                 }
                 conn.disconnect();
-                throw new IOException("HTTP " + code);
+                throw code == 404 || code == 410 ? new GoneException(code) : new IOException("HTTP " + code);
             } catch (Throwable t) {
                 if (cancelled != null) {
                     ACTIVE_CONNS.remove(cancelled, conn);
@@ -780,20 +814,5 @@ public final class DownloadResilienceHelper {
         if (entries == 0) {
             throw new IOException("Empty or corrupt zip archive");
         }
-    }
-
-    public static String formatActiveItemSubtitle(Context ctx, String displayName, VoiceDownloadService.TaskInfo task) {
-        if (ctx == null || task == null) {
-            return displayName != null ? displayName : "";
-        }
-        if (task.queued) {
-            int resId = task.isUpdate ? R.string.voice_state_queued_update : R.string.voice_state_queued_download;
-            return ctx.getString(resId, displayName);
-        }
-        if (task.installing) {
-            return ctx.getString(R.string.voice_state_installing, displayName);
-        }
-        int resId = task.isUpdate ? R.string.voice_state_updating : R.string.voice_state_downloading;
-        return ctx.getString(resId, displayName, task.progress);
     }
 }

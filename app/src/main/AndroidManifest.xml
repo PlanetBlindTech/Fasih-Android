@@ -5,7 +5,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -97,6 +96,18 @@
             android:parentActivityName=".ConvertAudioActivity"
             android:theme="@style/Theme.RHVoice" />
         <activity
+            android:name=".PremiumSettingsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/advanced_settings_title"
+            android:theme="@style/Theme.RHVoice" />
+        <activity
+            android:name=".NeuralSettingsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/advanced_settings_title"
+            android:theme="@style/Theme.RHVoice" />
+        <activity
             android:name=".VoiceNetworksActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="false"
@@ -104,6 +115,7 @@
             android:theme="@style/Theme.RHVoice" />
         <activity
             android:name=".BackupRestoreActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:label="@string/backup_restore_title"
             android:theme="@style/Theme.RHVoice" />
@@ -120,6 +132,13 @@
             android:label="@string/secondary_voice_settings"
             android:theme="@style/Theme.RHVoice" />
 
+
+        <activity
+            android:name=".VoiceCustomizationActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:exported="false"
+            android:label="@string/voice_customization"
+            android:theme="@style/Theme.RHVoice" />
 
         <activity
             android:name=".PreprocessingSettingsActivity"
@@ -155,20 +174,9 @@
 
         <activity
             android:name=".DictionaryActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/dictionary"
-            android:theme="@style/Theme.RHVoice">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="application/json" android:scheme="content" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="application/json" android:scheme="file" />
-            </intent-filter>
-        </activity>
+            android:theme="@style/Theme.RHVoice" />
 
         <activity
             android:name=".DiacritizeResultActivity"
@@ -184,11 +192,22 @@
             android:theme="@style/Theme.RHVoice" />
 
         <activity
-            android:name=".VoicePackImportActivity"
+            android:name=".DataImportActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="@string/voice_import_app_label"
+            android:label="@string/import_data"
             android:theme="@style/Theme.RHVoice.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" android:scheme="file" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -198,7 +217,7 @@
                 <data android:mimeType="application/zip" android:scheme="file" />
                 <data android:mimeType="application/x-zip-compressed" android:scheme="file" />
             </intent-filter>
-            <!-- NVDA add-ons (.nvda-addon): a file manager knows no type for them, only their name. -->
+            <!-- NVDA add-ons (.nvda-addon) and Phonon voices (.safetensors): a file manager knows no type for them, only their name. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -211,11 +230,38 @@
                 <data android:pathPattern=".*\\..*\\.nvda-addon" />
                 <data android:pathPattern=".*\\..*\\..*\\.nvda-addon" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.nvda-addon" />
+                <data android:pathPattern=".*\\.safetensors" />
+                <data android:pathPattern=".*\\..*\\.safetensors" />
+                <data android:pathPattern=".*\\..*\\..*\\.safetensors" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.safetensors" />
+            </intent-filter>
+            <!-- Phonon voices (.safetensors): some apps give a type of their own, and some none at all. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/safetensors" />
+                <data android:mimeType="application/x-safetensors" />
+                <data android:mimeType="application/vnd.safetensors" />
+                <data android:mimeType="model/safetensors" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.safetensors" />
+                <data android:pathPattern=".*\\..*\\.safetensors" />
+                <data android:pathPattern=".*\\..*\\..*\\.safetensors" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.safetensors" />
             </intent-filter>
         </activity>
 
         <activity
             android:name=".ErrorReportActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:excludeFromRecents="true"
             android:exported="false"
             android:taskAffinity=""
@@ -229,6 +275,7 @@
 
         <activity
             android:name=".VoiceLanguagesActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:label="@string/choose_language_title"
             android:theme="@style/Theme.RHVoice" />
@@ -241,6 +288,17 @@
 
         <activity
             android:name=".VoicePackageActivity"
+            android:exported="false"
+            android:label=""
+            android:theme="@style/Theme.RHVoice" />
+        <activity
+            android:name=".AddedVoiceActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:exported="false"
+            android:label=""
+            android:theme="@style/Theme.RHVoice" />
+        <activity
+            android:name=".TinyVocaActivity"
             android:exported="false"
             android:label=""
             android:theme="@style/Theme.RHVoice" />
@@ -275,10 +333,6 @@
             android:name=".BackgroundJobService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
-
-        <service
-            android:name=".ImportConfigService"
-            android:exported="false" />
 
     </application>
 </manifest>

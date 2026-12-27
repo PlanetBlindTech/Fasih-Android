@@ -25,7 +25,6 @@ final class CadenceVoices {
 
     static final String QUALITY = "cadence";
     static final String LABEL = "Cadence";
-    private static final int CADENCE_RATE = 16000;
 
     static final class Spec {
         final String id;
@@ -93,12 +92,12 @@ final class CadenceVoices {
         return null;
     }
 
-    /** How many of {@code voices} are voices of Fasih's own engine (not Cadence voices). */
+    /** How many of {@code voices} are voices of Fasih's own engine (not Cadence or neural voices). */
     static int engineVoiceCount(List<VoiceCatalog.InstalledVoice> voices) {
         int count = 0;
         if (voices != null) {
             for (VoiceCatalog.InstalledVoice voice : voices) {
-                if (voice != null && !isCadence(voice.engineName)) {
+                if (voice != null && !NeuralVoices.isOutsideEngine(voice.engineName)) {
                     count++;
                 }
             }
@@ -174,7 +173,7 @@ final class CadenceVoices {
 
     /** True when the voices of {@code language} can be used: the phone runs them and their package is downloaded. */
     static boolean isAvailable(Context context, String language) {
-        return isSupported() && CadencePackage.isInstalled(context, language);
+        return CadencePackage.isInstalled(context, language) && isSupported();   // the library is loaded only for an installed package
     }
 
     /** True when the package can be offered for {@code languageId}: a language it has, on a phone that runs it. */
@@ -258,7 +257,7 @@ final class CadenceVoices {
                 engine = created;
             } catch (Throwable t) {
                 Log.e(TAG, "Cadence voices could not be loaded", t);
-                CrashReporter.reportProblem(context, "CadenceVoices.load", String.valueOf(t));
+                CrashReporter.reportProblem(context, "CadenceVoices.load", Log.getStackTraceString(t));
                 return null;
             }
             return engine;
@@ -274,61 +273,100 @@ final class CadenceVoices {
         if (spec == null) {
             return false;
         }
-        if (TextUtils.isEmpty(text) || text.trim().isEmpty() || client == null
-                || !isAvailable(context, spec.language)) {
+        if (TextUtils.isEmpty(text) || text.trim().isEmpty() || client == null) {
+            return true;
+        }
+        if (!isAvailable(context, spec.language)) {
+            fail(context, spec, "not available", "supported=" + isSupported() + ", installed="
+                    + (context != null && CadencePackage.isInstalled(context, spec.language)) + files(context, spec));
             return true;
         }
         synchronized (SPEAK_LOCK) {
             CadenceEngine cadence = engine(context);
             if (cadence == null) {
+                fail(context, spec, "engine not loaded", files(context, spec));
                 return true;
             }
+            int textLength = text.length();
             if (spec.isArabic()) {
-                text = CadenceText.fix(text);
+                try {
+                    text = CadenceText.fix(text);
+                } catch (Throwable t) {
+                    // Its rules failing must not silence the voice: the text is read as Fasih prepared it.
+                    fail(context, spec, "text rules failed", Log.getStackTraceString(t));
+                }
                 if (text.trim().isEmpty()) {
                     return true;
                 }
             }
+            final long[] delivered = {0};
+            final Throwable[] inCallback = {null};
+            final boolean[] going = {true};
+            int result = Integer.MIN_VALUE;
+            cancelled = false;
             try {
                 VoiceInfo info = null;
-                for (VoiceInfo candidate : cadence.getVoices(spec.cadenceLanguage)) {
+                List<VoiceInfo> available = cadence.getVoices(spec.cadenceLanguage);
+                for (VoiceInfo candidate : available) {
                     if (candidate.getNativeId() == spec.nativeId) {
                         info = candidate;
                         break;
                     }
                 }
                 if (info == null || !cadence.setVoice(info)) {
-                    Log.w(TAG, "Cadence voice not found: " + spec.cadenceLanguage + " " + spec.nativeId);
+                    fail(context, spec, info == null ? "voice not found" : "setVoice refused",
+                            "language " + spec.cadenceLanguage + ", number " + spec.nativeId + ", voices "
+                                    + describe(available) + ", loaded " + cadence.getLoadedLanguages());
                     return true;
                 }
                 cadence.setRate(clamp((float) rate * spec.speed, 0.4f, 4.0f));
                 cadence.setPitch(clamp((float) pitch, 0.5f, 2.0f));
                 cadence.setVolume(1.0f);
                 if (!client.setSampleRate(24000)) {
+                    fail(context, spec, "sample rate refused", "");
                     return true;
                 }
                 final Upsampler upsampler = new Upsampler();
-                final boolean[] going = {true};
                 speakingEngine = cadence;
                 com.cadence.pulse.AudioStreamCallback callback = (pcm, count) -> {
                     if (!going[0]) {
                         return false;
                     }
-                    short[] out = upsampler.process(pcm, count);
-                    if (out.length > 0 && !client.playSpeech(out)) {
+                    try {
+                        if (pcm != null && count > 0) {
+                            delivered[0] += count;
+                        }
+                        short[] out = upsampler.process(pcm, count);
+                        if (out.length > 0 && !client.playSpeech(out)) {
+                            going[0] = false;
+                        }
+                    } catch (Throwable t) {
+                        // An exception must not cross the library: it is reported below and the voice stops.
+                        if (inCallback[0] == null) {
+                            inCallback[0] = t;
+                        }
                         going[0] = false;
                     }
                     return going[0];
                 };
-                cadence.synthesizeStream(text, info, callback);
+                result = cadence.synthesizeStream(text, info, callback);
                 if (going[0]) {
                     short[] tail = upsampler.flush();
                     if (tail.length > 0) {
                         client.playSpeech(tail);
                     }
                 }
+                if (inCallback[0] != null) {
+                    fail(context, spec, "sound output failed", Log.getStackTraceString(inCallback[0]));
+                } else if (!cancelled && going[0] && (result < 0 || delivered[0] == 0)) {
+                    fail(context, spec, "no sound", "result " + result + ", samples " + delivered[0]
+                            + ", text " + textLength + " characters (" + text.length() + " after fixing)"
+                            + ", rate " + rate + ", pitch " + pitch + ", engine rate " + cadence.getSampleRate());
+                }
             } catch (Throwable t) {
                 Log.e(TAG, "Cadence speech failed", t);
+                fail(context, spec, "speech failed", "result " + result + ", samples " + delivered[0] + "\n"
+                        + Log.getStackTraceString(t));
             } finally {
                 speakingEngine = null;
             }
@@ -336,8 +374,67 @@ final class CadenceVoices {
         return true;
     }
 
+    /** What went wrong the last time a Cadence voice could not speak; read once (null when nothing did). */
+    private static volatile String lastFailure;
+    private static volatile boolean cancelled;
+    private static final java.util.Set<String> REPORTED =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
+    static String takeLastFailure() {
+        String failure = lastFailure;
+        lastFailure = null;
+        return failure;
+    }
+
+    /** A Cadence voice did not speak: remembered for the conversion, logged, and reported once. */
+    private static void fail(Context context, Spec spec, String step, String details) {
+        String message = spec.id + ": " + step + (TextUtils.isEmpty(details) ? "" : " (" + details + ")");
+        lastFailure = message;
+        Log.w(TAG, message);
+        if (!REPORTED.add(spec.id + "|" + step)) {
+            return;                                     // one report per voice and step while the app runs
+        }
+        try {
+            CrashReporter.reportProblem(context != null ? context : FasihCache.app(), "CadenceVoices." + step,
+                    message + "\nAndroid " + Build.VERSION.SDK_INT + ", " + Build.SUPPORTED_ABIS[0]);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String describe(List<VoiceInfo> voices) {
+        StringBuilder sb = new StringBuilder("[");
+        if (voices != null) {
+            for (VoiceInfo v : voices) {
+                if (sb.length() > 1) {
+                    sb.append(", ");
+                }
+                sb.append(v.getNativeId()).append(' ').append(v.getName());
+            }
+        }
+        return sb.append(']').toString();
+    }
+
+    /** The package's files on the phone, with their sizes, for a report. */
+    private static String files(Context context, Spec spec) {
+        if (context == null) {
+            return ", no context";
+        }
+        StringBuilder sb = new StringBuilder();
+        try {
+            for (CadencePackage.FileSpec f : CadencePackage.files(context, spec.language)) {
+                java.io.File file = CadencePackage.file(context, f.path);
+                sb.append(", ").append(f.path).append('=').append(file.isFile() ? file.length() : -1)
+                        .append('/').append(f.size);
+            }
+        } catch (Throwable t) {
+            sb.append(", files: ").append(t);
+        }
+        return sb.toString();
+    }
+
     /** Stops a Cadence voice that is speaking now (from any thread). */
     static void cancel() {
+        cancelled = true;
         CadenceEngine current = speakingEngine;
         if (current != null) {
             try {

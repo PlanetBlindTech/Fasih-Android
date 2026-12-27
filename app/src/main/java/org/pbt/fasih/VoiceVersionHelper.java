@@ -242,11 +242,6 @@ public final class VoiceVersionHelper {
         return getInstalledVersionStringById(context, spec.id);
     }
 
-    public static int getInstalledVersionInt(Context context, VoiceCatalogData.VoiceSpec spec) {
-        String version = getInstalledVersionString(context, spec);
-        return TextUtils.isEmpty(version) ? 0 : extractMajorInt(version);
-    }
-
     /** Saved synchronously: it is written right after an installation on a worker thread. */
     public static void setInstalledVersionString(Context context, String id, String version) {
         if (context == null || TextUtils.isEmpty(id)) {
@@ -426,7 +421,7 @@ public final class VoiceVersionHelper {
             SharedPreferences meta = context.getSharedPreferences(PREF_META, 0);
             List<VoiceCatalogData.VoiceSpec> defaults = VoiceCatalogData.getDefaultArabicVoices();
             for (VoiceCatalog.InstalledVoice voice : installed) {
-                if (voice == null || TextUtils.isEmpty(voice.folderId) || CadenceVoices.isCadence(voice.engineName)) {
+                if (voice == null || TextUtils.isEmpty(voice.folderId) || NeuralVoices.isOutsideEngine(voice.engineName)) {
                     continue;
                 }
                 String id = voice.folderId.toLowerCase(Locale.ROOT);
@@ -469,7 +464,7 @@ public final class VoiceVersionHelper {
             List<VoiceCatalogData.VoiceSpec> defaults = VoiceCatalogData.getDefaultArabicVoices();
             for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledSecondaryVoices(context)) {
                 if (voice == null || TextUtils.isEmpty(voice.folderId) || TextUtils.isEmpty(voice.langDirName)
-                        || CadenceVoices.isCadence(voice.engineName)
+                        || NeuralVoices.isOutsideEngine(voice.engineName)
                         || !folders.contains(voice.langDirName.toLowerCase(Locale.ROOT))) {
                     continue;
                 }

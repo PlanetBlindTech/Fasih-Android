@@ -99,4 +99,3 @@ public final class CheckTTSData extends Activity {
         return country;
     }
 }
-

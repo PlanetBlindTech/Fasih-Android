@@ -74,7 +74,7 @@ final class EnPrep {
         ORD.put("twelve", "twelfth");
     }
 
-    /** words: 0..999,999 in words (larger numbers as the add-on says them). */
+    /** A whole number in words. */
     static String words(long n) {
         if (n < 20) {
             return ONES[(int) n];
@@ -85,7 +85,9 @@ final class EnPrep {
         if (n < 1000) {
             return ONES[(int) (n / 100)] + " hundred" + (n % 100 != 0 ? " " + words(n % 100) : "");
         }
-        return words(n / 1000) + " thousand" + (n % 1000 != 0 ? " " + words(n % 1000) : "");
+        long size = n >= 1000000000000L ? 1000000000000L : n >= 1000000000L ? 1000000000L : n >= 1000000L ? 1000000L : 1000L;
+        String name = size == 1000L ? " thousand" : size == 1000000L ? " million" : size == 1000000000L ? " billion" : " trillion";
+        return words(n / size) + name + (n % size != 0 ? " " + words(n % size) : "");
     }
 
     static String ordinal(long n) {
@@ -135,7 +137,7 @@ final class EnPrep {
             return year(n) + "s";
         }
         String w = year(n);
-        return w.substring(0, w.length() - 1) + "ies";
+        return n % 100 == 10 ? w + "s" : w.substring(0, w.length() - 1) + "ies";       // Nineteen tens
     }
 
     private static int romanValue(char c) {
@@ -218,14 +220,14 @@ final class EnPrep {
         return part;
     }
 
-    private static final Pattern SCHEME = pi("(https?|ftp)://");
+    private static final Pattern SCHEME = pi("(https?|ftp|file)://");
     private static final Pattern ADDRESS_SPLIT = p("([./\\\\\\-_:?=&#~%+@])");
 
     static String sayAddress(String s) {
         List<String> out = new ArrayList<>();
         Matcher m = SCHEME.matcher(s);
         if (m.lookingAt()) {
-            out.add(spell(m.group(1)) + " colon slash slash");
+            out.add((m.group(1).equalsIgnoreCase("file") ? "file" : spell(m.group(1))) + " colon slash slash");
             s = s.substring(m.end());
         }
         Matcher sp = ADDRESS_SPLIT.matcher(s);
@@ -282,21 +284,11 @@ final class EnPrep {
     private static final Map<String, String> UNITS_ONE = new HashMap<>();
 
     static {
-        String[] kv = {"km", "kilometres", "kg", "kilograms", "g", "grams", "mg", "milligrams", "cm", "centimetres", "mm", "millimetres",
-                "km/h", "kilometres per hour", "mph", "miles per hour", "mi", "miles", "ft", "feet", "lb", "pounds", "lbs", "pounds",
-                "oz", "ounces", "ml", "millilitres", "l", "litres", "kb", "kilobytes", "mb", "megabytes", "gb", "gigabytes",
-                "tb", "terabytes", "kbps", "kilobits per second", "mbps", "megabits per second", "ghz", "gigahertz",
-                "mhz", "megahertz", "khz", "kilohertz", "hz", "hertz", "ms", "milliseconds", "°c", "degrees Celsius",
-                "°f", "degrees Fahrenheit", "mah", "milliamp hours", "w", "watts", "kw", "kilowatts", "v", "volts"};
+        String[] kv = {"km", "kilometres", "kg", "kilograms", "g", "grams", "mg", "milligrams", "cm", "centimetres", "mm", "millimetres", "km/h", "kilometres per hour", "mph", "miles per hour", "mi", "miles", "ft", "feet", "lb", "pounds", "lbs", "pounds", "oz", "ounces", "ml", "millilitres", "l", "litres", "kb", "kilobytes", "mb", "megabytes", "gb", "gigabytes", "tb", "terabytes", "kbps", "kilobits per second", "mbps", "megabits per second", "ghz", "gigahertz", "mhz", "megahertz", "khz", "kilohertz", "hz", "hertz", "ms", "milliseconds", "\u00B0c", "degrees Celsius", "\u00B0f", "degrees Fahrenheit", "mah", "milliamp hours", "w", "watts", "kw", "kilowatts", "v", "volts", "gbps", "gigabits per second", "kwh", "kilowatt hours", "db", "decibels", "fps", "frames per second", "px", "pixels", "kcal", "kilocalories", "min", "minutes", "mins", "minutes", "sec", "seconds", "secs", "seconds", "hr", "hours", "hrs", "hours", "m\u00B2", "square metres", "m\u00B3", "cubic metres", "km\u00B2", "square kilometres", "km\u00B3", "cubic kilometres", "cm\u00B2", "square centimetres", "cm\u00B3", "cubic centimetres", "ft\u00B2", "square feet", "\u00B0", "degrees", "\u00BA", "degrees"};
         for (int i = 0; i < kv.length; i += 2) {
             UNITS.put(kv[i], kv[i + 1]);
         }
-        String[] one = {"kilometres", "kilometre", "kilograms", "kilogram", "grams", "gram", "milligrams", "milligram",
-                "centimetres", "centimetre", "millimetres", "millimetre", "miles", "mile", "feet", "foot", "pounds", "pound",
-                "ounces", "ounce", "millilitres", "millilitre", "litres", "litre", "kilobytes", "kilobyte", "megabytes", "megabyte",
-                "gigabytes", "gigabyte", "terabytes", "terabyte", "hertz", "hertz", "milliseconds", "millisecond",
-                "degrees Celsius", "degree Celsius", "degrees Fahrenheit", "degree Fahrenheit", "watts", "watt",
-                "kilowatts", "kilowatt", "volts", "volt"};
+        String[] one = {"kilometres", "kilometre", "kilograms", "kilogram", "grams", "gram", "milligrams", "milligram", "centimetres", "centimetre", "millimetres", "millimetre", "miles", "mile", "feet", "foot", "pounds", "pound", "ounces", "ounce", "millilitres", "millilitre", "litres", "litre", "kilobytes", "kilobyte", "megabytes", "megabyte", "gigabytes", "gigabyte", "terabytes", "terabyte", "hertz", "hertz", "milliseconds", "millisecond", "degrees Celsius", "degree Celsius", "degrees Fahrenheit", "degree Fahrenheit", "watts", "watt", "kilowatts", "kilowatt", "volts", "volt", "decibels", "decibel", "pixels", "pixel", "kilocalories", "kilocalorie", "minutes", "minute", "seconds", "second", "hours", "hour", "degrees", "degree", "square metres", "square metre", "cubic metres", "cubic metre", "square kilometres", "square kilometre", "cubic kilometres", "cubic kilometre", "square centimetres", "square centimetre", "cubic centimetres", "cubic centimetre", "square feet", "square foot", "kilobits per second", "kilobit per second", "megabits per second", "megabit per second", "gigabits per second", "gigabit per second", "kilowatt hours", "kilowatt hour", "frames per second", "frame per second", "milliamp hours", "milliamp hour", "kilometres per hour", "kilometre per hour", "miles per hour", "mile per hour"};
         for (int i = 0; i < one.length; i += 2) {
             UNITS_ONE.put(one[i], one[i + 1]);
         }
@@ -344,6 +336,54 @@ final class EnPrep {
                 sub1 = "cent";
                 subn = "cents";
                 break;
+            case "\u20A9":
+                one = "won";
+                many = "won";
+                sub1 = "";
+                subn = "";
+                break;
+            case "\u20B9":
+                one = "rupee";
+                many = "rupees";
+                sub1 = "paisa";
+                subn = "paise";
+                break;
+            case "\u20BA":
+                one = "lira";
+                many = "lira";
+                sub1 = "";
+                subn = "";
+                break;
+            case "\u20AA":
+                one = "shekel";
+                many = "shekels";
+                sub1 = "";
+                subn = "";
+                break;
+            case "\u20BD":
+                one = "ruble";
+                many = "rubles";
+                sub1 = "";
+                subn = "";
+                break;
+            case "\u20BF":
+                one = "bitcoin";
+                many = "bitcoins";
+                sub1 = "";
+                subn = "";
+                break;
+            case "\uFDFC":
+                one = "rial";
+                many = "rials";
+                sub1 = "";
+                subn = "";
+                break;
+            case "\u00A2":
+                one = "cent";
+                many = "cents";
+                sub1 = "";
+                subn = "";
+                break;
             default:
                 one = "yen";
                 many = "yen";
@@ -351,7 +391,7 @@ final class EnPrep {
                 subn = "";
                 break;
         }
-        // Fasih 2.2: an amount is never deleted or scaled: £0.00 is zero pounds, ¥0.50 is zero point five yen (the yen
+        // An amount is never deleted or scaled: £0.00 is zero pounds, ¥0.50 is zero point five yen (the yen
         // has no minor unit), and a comma before exactly two final digits (2,50 €) is a decimal comma, not thousands
         whole = whole == null ? "" : whole;
         if (frac == null && MONEY_DECIMAL_COMMA.matcher(whole).matches()) {
@@ -361,6 +401,9 @@ final class EnPrep {
         }
         whole = whole.replace(",", "");
         long w = whole.isEmpty() ? 0 : Long.parseLong(whole);
+        if (frac != null && frac.replaceAll("0+$", "").length() > 2) {
+            return w + "." + frac + " " + many;             // A rate ($1.2345): every digit counts
+        }
         int f = frac != null && !frac.isEmpty() ? Integer.parseInt((frac + "00").substring(0, 2)) : 0;
         if (sub1.isEmpty()) {
             String num = String.valueOf(w);
@@ -392,19 +435,19 @@ final class EnPrep {
     private static final Pattern PLUS_SPLIT = p("\\s*\\+\\s*");
     private static final Pattern F_KEY = p("^F(\\d{1,2})$");
     private static final Pattern CTRL = p("\\bCtrl\\b");
-    private static final Pattern MONEY_BEFORE = p("([$£€¥])\\s?(\\d[\\d,]*)(?:\\.(\\d+))?\\b");
-    private static final Pattern MONEY_AFTER = p("\\b(\\d[\\d,]*)(?:\\.(\\d{1,2}))?\\s?([€$£¥])");
+    private static final Pattern MONEY_BEFORE = p("([$\u00A3\u20AC\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC])\\s?(\\d[\\d,]*)(?:\\.(\\d+))?\\b");
+    private static final Pattern MONEY_AFTER = p("\\b(\\d[\\d,]*)(?:\\.(\\d{1,2}))?\\s?([\u20AC$\u00A3\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC\u00A2])(?!\\s?\\d)");
     private static final Pattern MONEY_DECIMAL_COMMA = p("\\d{1,3},\\d{2}");
-    private static final Pattern ISO_DATE = p("\\b(\\d{4})-(\\d{1,2})-(\\d{1,2})\\b");
+    private static final Pattern ISO_DATE = p("(?<![\\w\\p{No}/-])(\\d{4})([-/])(\\d{1,2})\\2(\\d{1,2})(?![\\w\\p{No}/]|-\\d)");
     private static final Pattern SLASH_DATE = p("\\b(\\d{1,2})[/.](\\d{1,2})[/.](\\d{4}|\\d{2})\\b");
     private static final Pattern DECADE = p("\\b(1[1-9]\\d0|20[0-9]0)s\\b");
     private static final Pattern SHORT_DECADE = p("(?:'|\\b)([2-9]0)s\\b");
-    private static final Pattern YEAR_AFTER = pi("\\b(in|since|by|until|till|from|to|of|year|before|after|around|circa|during|early|late|mid|summer|winter|spring|autumn|fall)\\s+(1[1-9]\\d\\d|20[1-9]\\d)\\b(?!\\s*(?:%|percent|[a-z]))");
+    private static final Pattern YEAR_AFTER = pi("\\b(in|since|by|until|till|from|to|of|year|before|after|around|circa|during|early|late|mid|born|class|copyright|summer|winter|spring|autumn|fall)\\s+(1[1-9]\\d\\d|20[1-9]\\d)\\b(?!\\s*(?:%|percent|[a-z]))");
     private static final Pattern ERA = p("\\b(1[1-9]\\d\\d|20\\d\\d)\\s*(BC|BCE|AD|CE)\\b");
     private static final Pattern ROMAN_COUNTED = p("\\b(" + COUNTED + ")\\s+([IVXLC]{1,6})\\b");
     private static final Pattern ROMAN_REGNAL = p("\\b(" + REGNAL + ")\\s+([IVXLC]{1,6})\\b");
     private static final Pattern PERCENT = p("(\\d)\\s?%");
-    /** 1.12.20, also right after a letter (Fasih 2.2: v1.12.20 is a version, not 1.12 point 2 0). */
+    /** 1.12.20, also right after a letter (v1.12.20 is a version, not 1.12 point 2 0). */
     private static final Pattern DOTTED = p("(?<![\\d.])(\\d+)\\.(\\d+)\\.(\\d+)(?:\\.(\\d+))?\\b");
     private static final Pattern DECIMAL = p("\\b(\\d+)\\.(\\d+)\\b");
     private static final Pattern UNIT;
@@ -416,7 +459,7 @@ final class EnPrep {
     private static final Pattern CAP = p("([A-Z])");
 
     static {
-        URL = pi("(?:(?:https?|ftp)://|www\\.)[^\\s<>\"]+[^\\s<>\".,;:!?)]");
+        URL = pi("(?:(?:https?|ftp|file)://|www\\.)[^\\s<>\\\"]+[^\\s<>\\\".,;:!?)]");
         List<String> exts = new ArrayList<>(EXT_SAY);
         exts.sort((a, b) -> b.length() != a.length() ? b.length() - a.length() : a.compareTo(b));
         StringBuilder alt = new StringBuilder();
@@ -427,23 +470,12 @@ final class EnPrep {
             alt.append(Pattern.quote(e));
         }
         FILE = pi("\\b([\\w-]+)\\.(" + alt + ")\\b");
-        List<String> units = new ArrayList<>();
-        for (String k : UNITS.keySet()) {
-            if (!k.startsWith("°") && !k.startsWith("km/")) {
-                units.add(k);
-            }
-        }
-        units.sort((a, b) -> b.length() - a.length());
-        StringBuilder ualt = new StringBuilder();
-        for (String k : units) {
-            ualt.append('|').append(Pattern.quote(k));
-        }
-        UNIT = pi("\\b(\\d[\\d,]*)\\s?(km/h|°[CF]" + ualt + ")(?![\\w/])");
+        UNIT = pi("\\b(\\d[\\d,]*|\\d[\\d,]*\\s(?:thousand|million|billion|trillion)|a half|quarters?|thirds?)\\s?(km/h|\u00B0[CF]|kbps|mbps|gbps|kcal|mins|secs|mph|lbs|ghz|mhz|khz|mah|kwh|fps|min|sec|hrs|km\u00B2|km\u00B3|cm\u00B2|cm\u00B3|ft\u00B2|km|kg|mg|cm|mm|mi|ft|lb|oz|ml|kb|mb|gb|tb|hz|ms|kw|db|px|hr|m\u00B2|m\u00B3|g|l|w|v|\u00B0|\u00BA)(?![\\w\\p{No}/])");
     }
 
-    // Fasih 2.22: ordinals (1st, 22nd, 103rd), clock times (bilingual voices), short weekday and month names in dates,
+    // Ordinals (1st, 22nd, 103rd), clock times (bilingual voices), short weekday and month names in dates,
     // and a year after a month
-    private static final Pattern ORDINAL_NUM = p("\\b(\\d{1,3}(?:,\\d{3})|\\d{1,6})(st|nd|rd|th|ST|ND|RD|TH)\\b");
+    private static final Pattern ORDINAL_NUM = p("(?<![\\d,.])\\b(\\d{1,3}(?:,\\d{3})+|\\d{1,15})(st|nd|rd|th|ST|ND|RD|TH)\\b");
     private static final Pattern CLOCK = p("(?<![\\d:.])([01]?\\d|2[0-3]):([0-5]\\d)(?![\\d:])(?:\\s?([AaPp])\\.?\\s?[Mm]\\.?(?![A-Za-z]))?");
     private static final String ABBR_DOT = "(?:\\.(?=,|\\s*\\d|\\s+[a-z]))?";
     private static final String MON = "(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)";
@@ -455,7 +487,7 @@ final class EnPrep {
     private static final Pattern DAY_RANGE = p("\\b" + DAY + "\\.?(\\s*(?:-|\u2013|to|through)\\s*)" + DAY + "\\b" + ABBR_DOT);
     private static final Pattern DAY_UNAMBIGUOUS = p("\\b(Tues?|Thu(?:rs?)?|Fri)\\b" + ABBR_DOT);
     private static final Pattern DAY_IN_LIST = p("(day(?:,| and| or|, and|, or)\\s+)(Mon|Wed|Sat|Sun)\\b" + ABBR_DOT);
-    private static final Pattern YEAR_AFTER_MONTH = p("\\b(" + MONTH_NAMES + ")(\\s+\\d{1,2}(?:st|nd|rd|th)?,?|,)?\\s+(1[1-9]\\d\\d|20\\d\\d)\\b(?![\\d:.,]\\d)");
+    private static final Pattern YEAR_AFTER_MONTH = p("\\b(January|February|March|April|May|June|July|August|September|October|November|December)(\\s+(?:\\d{1,2}(?:st|nd|rd|th)?|[a-z]+(?:-[a-z]+)?(?:st|nd|rd|th)),?|,)?\\s+(1[1-9]\\d\\d|20\\d\\d)\\b(?![\\d:.,]\\d)");
     private static final java.util.Map<String, String> MONTH_FULL = new java.util.HashMap<>();
     private static final java.util.Map<String, String> DAY_FULL = new java.util.HashMap<>();
 
@@ -473,6 +505,199 @@ final class EnPrep {
         }
     }
 
+    private static final Pattern M_PHONE = p("(?<![\\w\\p{No}.+/-])(?:\\+?1[-. ]?)?(?:\\(\\d{3}\\)[-. ]?\\d{3}[-. ]|\\d{3}([-. ])\\d{3}\\1)\\d{4}(?:-\\d{1,4})?(?![\\w\\p{No}/-]|\\.\\d)");
+    private static final Pattern M_LONG_PHONE = p("(?<![\\w\\p{No}.+])\\+\\d(?:[ -]?\\d){7,14}(?![\\w\\p{No}-])");
+    private static final Pattern M_SSN = p("(?<![\\w\\p{No}.+/-])\\d{3}-\\d{2}-\\d{4}(?![\\w\\p{No}/-])");
+    private static final Pattern M_STREET = p("\\b(\\d+[A-Za-z]?\\s+(?:[NSEW]\\.?\\s+)?(?:[A-Z][\\w\\p{No}']*\\s+|\\d+(?:st|nd|rd|th)\\s+){1,3})(St|Ave|Blvd|Rd|Dr|Ln|Hwy|Pkwy|Ct|Pl|Sq|Expy)\\b(\\.?)(?=[\\s,;.!?)]|$)");
+    private static final Pattern M_COMPASS = p("\\b([NSEW])\\.?(?=\\s)");
+    private static final Pattern M_STREET_END = p("\\s*(?:$|[A-Z])");
+    private static final Pattern M_ZIP = p("(,\\s*[A-Z]{2}\\s+)(\\d{5})(?:-(\\d{4}))?\\b");
+    private static final Pattern M_YEARS = p("\\b(1[1-9]\\d\\d|20\\d\\d)\\s?[-\u2013]\\s?(1[1-9]\\d\\d|20\\d\\d|\\d\\d)\\b(?![-\u2013/.:]?\\d|\\s?=)");
+    private static final Pattern M_DECADES = p("(\\d{2}s)\\s?[-\u2013]\\s?(?=(?:\\d\\d)?\\d0s\\b)");
+    private static final Pattern M_SIGNS = p("([$\u00A3\u20AC\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC]\\s?\\d[\\d,.]*[kKmMbB]?)\\s?[-\u2013]\\s?(?=[$\u00A3\u20AC\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC]\\s?\\d)");
+    private static final Pattern M_SIGN_RANGE = p("([$\u00A3\u20AC\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC])\\s?(\\d[\\d,.]*)\\s?[-\u2013]\\s?(\\d[\\d,.]*\\d|\\d)(?![\\w\\p{No}-])");
+    private static final Pattern M_CLOCKS = p("(\\d\\s?[AaPp]\\.?[Mm]\\b\\.?|:\\d\\d)\\s?[-\u2013]\\s?(?=\\d{1,2}(?::\\d\\d|\\s?[AaPp]\\.?[Mm]\\b))");
+    private static final Pattern M_EN_DASH = p("(\\d%?)\\s?\u2013\\s?(?=\\d)");
+    private static final Pattern M_SPAN = pi("(?<![\\w\\p{No}.,:/+=\u2013-])(\\d{1,2}(?:\\.\\d+)?|\\d{3}(?=-\\d+(?:%|\\s?(?:mm|cm|km|kg|mg|g|ml|ms|hz|px|w|v)\\b)))-(\\d{1,3}(?:\\.\\d+)?)(?=%|\\s+[A-Za-z]|\\s?(?:km/h|kbps|mbps|gbps|kcal|mins|secs|mph|lbs|ghz|mhz|khz|mah|kwh|fps|min|sec|hrs|km\u00B2|km\u00B3|cm\u00B2|cm\u00B3|ft\u00B2|km|kg|mg|cm|mm|mi|ft|lb|oz|ml|kb|mb|gb|tb|hz|ms|\u00B0c|\u00B0f|kw|db|px|hr|m\u00B2|m\u00B3|g|l|w|v|\u00B0|\u00BA)(?![\\w\\p{No}]))(?!\\s?[-=/+])");
+    private static final Pattern M_PAGES = p("\\b([Pp]ages?|pp\\.|[Cc]hapters?|[Vv]erses?|[Ll]ines?|[Ii]tems?|[Rr]ows?|[Ss]teps?|[Ss]ections?|[Aa]ges?|[Aa]ged)(\\s+)(\\d{1,4})-(\\d{1,4})(?![\\w\\p{No}-])");
+    private static final Pattern M_VULGAR = p("(\\d)?\\s?([\u00BD\u2153\u2154\u00BC\u00BE\u215B\u215C\u215D\u215E])");
+    private static final Pattern M_FRACTION = p("(?<![\\d/.,-])(?<![Pp]age )(?<![Ss]tep )(?<![Pp]art )(?<![Ss]lide )(?<![Ll]evel )(\\d{1,3}[ -])?(\\d)/([2348])(?![\\d/]|[.,-]\\d)(?:th|rd)?\\b");
+    private static final Pattern M_TIMES = p("(?<=\\d)\\s*[\u00D7x]\\s*(?=\\d[\\d.,]*\\s*=)|(?<=\\d)\\s+\u00D7\\s+(?=\\d)");
+    private static final Pattern M_HEX = p("\\b0x");
+    private static final Pattern M_BY = p("(?<=\\d)\\s?[\u00D7x]\\s?(?=\\d)");
+    private static final Pattern M_DIVIDED = p("(?<=\\d)\\s*\u00F7\\s*(?=\\d)");
+    private static final Pattern M_PLUS = p("(?<=\\d)\\s*\\+\\s*(?=\\d)|(?<=\\b[a-z])\\s+\\+\\s*(?=\\d)");
+    private static final Pattern M_MINUS = p("(?<=\\d)\\s*[-\u2212]\\s*(?=\\d[\\d.,]*\\s*=)|(?<=\\d)\\s+[-\u2212]\\s+(?=\\d)|(?<=\\d)\u2212(?=\\d)");
+    private static final Pattern M_EQUALS = p("(?<=\\d)\\s*=\\s*(?=[-\u2212]?\\d)|(?<=\\b[a-z])\\s*=\\s*(?=[a-z]?\\b)(?=[\\w\\p{No}])|(?<=\\d)\\s+=\\s+(?=[a-z]\\b)");
+    private static final Pattern M_POINT = p("(?<![\\w\\p{No}.\\\\/$\u00A3\u20AC\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC])\\.(\\d+)\\b(?!\\.\\d)");
+    private static final Pattern M_HEIGHT = p("\\b(\\d)['\u2032]\\s?(\\d{1,2})(?:\\\"|\u2033|'')");
+    private static final Pattern A_BIG = p("(?:\\b(US|CA|C|AU|A|NZ|HK)\\s?(?=\\$))?([$\u00A3\u20AC\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC])\\s?(\\d[\\d,]*(?:\\.\\d+)?)\\s?(thousand|million|billion|trillion|bn|mn|tn|[kKmMbBT])\\b(?!\\.[\\w\\p{No}])");
+    private static final Pattern A_AFTER = p("\\b(\\d[\\d,]*(?:\\.\\d+)?)\\s?(million|billion|trillion|bn|[kKM])\\s?([$\u00A3\u20AC\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC])");
+    private static final Pattern A_COUNTRY = p("\\b(US|CA|C|AU|A|NZ|HK)\\$\\s?(\\d[\\d,]*)(?:\\.(\\d+))?\\b");
+    private static final Pattern A_NO_ZERO = p("([$\u00A3\u20AC\u00A5\u20A9\u20B9\u20BA\u20AA\u20BD\u20BF\uFDFC])\\.(\\d+)\\b");
+    private static final Pattern A_COUNT = p("\\b(\\d[\\d,]*(?:\\.\\d+)?)([KMB])(?=\\+?\\s+[a-z]+s\\b)");
+    private static final Pattern TLD_ADDRESS = p("(?<![\\w\\p{No}@./\\\\-])(?:[A-Za-z0-9-]+\\.)+(?:com|org|net|edu|gov|io|co|uk|info|tv|app|dev|ai|eu|biz|lb|fr|de|es|ca|au|nz|ie|sa|ae|eg)(?:/[^\\s<>\\\"]*[^\\s<>\\\".,;:!?)]|/)?(?![\\w\\p{No}-]|\\.[\\w\\p{No}])");
+    private static final Pattern PER = p("\\b(dollars?|pounds?|euros?|cents?|pence|yen|won|rupees?|lira)\\s?(?:/|\\bslash\\b)\\s?(person|month|night|year|week|hour|user|day|min|mo|yr|wk|hr|d|h)\\b");
+    private static final Pattern DASH_DATE = p("(?<![\\w\\p{No}-])(\\d{1,2})-(\\d{1,2})-(\\d{4})(?![\\w\\p{No}-])");
+    private static final Pattern BARE_HOUR = p("(?<![\\d:.,])(\\d{1,2})\\s?([AaPp])(\\.?)[Mm]\\b(\\.?)");
+    private static final Pattern BARE_HOUR_END = p("\\s*(?:$|[A-Z\\\"'(])");
+    private static final Pattern LOW_MONTH = pi("\\b(jan|feb|apr|jun|jul|aug|sept?|oct|nov|dec)\\.?(?=\\s+\\d)|(?<=\\d )(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\\.?(?=\\s+\\d{4}\\b)");
+    private static final Pattern LOW_MONTH_NAME = pi("\\b(January|February|April|June|July|August|September|October|November|December)\\b(?=\\s+\\d)|(?<=\\d)(\\s+)(January|February|March|April|May|June|July|August|September|October|November|December)\\b(?=,?\\s+\\d{4}\\b|\\W*$)");
+    private static final Pattern DAY_OF_MONTH = p("\\b(the\\s+)?(?<![\\d:.,/-])(\\d{1,2}|thirty-first|thirtieth|twenty-ninth|twenty-eighth|twenty-seventh|twenty-sixth|twenty-fifth|twenty-fourth|twenty-third|twenty-second|twenty-first|twentieth|nineteenth|eighteenth|seventeenth|sixteenth|fifteenth|fourteenth|thirteenth|twelfth|eleventh|tenth|ninth|eighth|seventh|sixth|fifth|fourth|third|second|first)\\s+(January|February|March|April|May|June|July|August|September|October|November|December)\\b");
+    private static final Pattern MONTH_DAY = p("\\b(January|February|March|April|May|June|July|August|September|October|November|December)\\s+(\\d{1,2})\\b(?![:.,/-]?\\d|\\s*(?:%|percent))");
+    private static final Pattern YEAR_ALONE = p("(?<=\\()(1[1-9]\\d\\d|20\\d\\d)(?=\\))|(?<=\u00A9 )(1[1-9]\\d\\d|20\\d\\d)\\b");
+    private static final Pattern NOT_ONE = p("(?:point(?: \\d)*|and) $");
+    private static final Pattern DEGREES_LETTER = p("(?<=\\d) degrees ([CF])\\b");
+    private static final Pattern LETTER_A = p("(?<![\\w\\p{No}'])(?<!^)A(?= [B-Z]\\b(?!'))|(?<=\\b[A-Z] )A\\b(?!')|(?<=[a-z\\d] )A(?=\\s*(?:$|[,;:!?)/]|\\.(?![\\w\\p{No}]))|\\s+[a-z\\d])");
+
+    private static Map<String, String> map(String... kv) {
+        Map<String, String> m = new HashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put(kv[i], kv[i + 1]);
+        }
+        return m;
+    }
+
+    private static final Map<String, String> STREET = map("St", "Street", "Ave", "Avenue", "Blvd", "Boulevard", "Rd", "Road", "Dr", "Drive", "Ln", "Lane", "Hwy", "Highway", "Pkwy", "Parkway", "Ct", "Court", "Pl", "Place", "Sq", "Square", "Expy", "Expressway");
+    private static final Map<String, String> SCALE = map("k", "thousand", "m", "million", "mn", "million", "b", "billion", "bn", "billion", "tn", "trillion", "t", "trillion");
+    private static final Map<String, String> PER_WORD = map("mo", "month", "month", "month", "yr", "year", "year", "year", "wk", "week", "week", "week", "d", "day", "day", "day", "h", "hour", "hr", "hour", "hour", "hour", "min", "minute", "night", "night", "person", "person", "user", "user");
+    private static final Map<String, String> COUNTRY = map("US", "U S", "CA", "Canadian", "C", "Canadian", "AU", "Australian", "A", "Australian", "NZ", "New Zealand", "HK", "Hong Kong");
+    private static final Map<String, String> VULGAR = map("\u00BD", "1/2", "\u2153", "1/3", "\u2154", "2/3", "\u00BC", "1/4", "\u00BE", "3/4", "\u215B", "1/8", "\u215C", "3/8", "\u215D", "5/8", "\u215E", "7/8");
+    private static final Pattern DIGITS = p("\\d+");
+
+    /** A telephone number: every digit, a short stop between the groups. */
+    private static String saidDigits(String text) {
+        List<String> groups = new ArrayList<>();
+        Matcher m = DIGITS.matcher(text);
+        while (m.find()) {
+            groups.add(digitWords(m.group()));
+        }
+        return String.join(", ", groups);
+    }
+
+    private static String digitWords(String digits) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < digits.length(); i++) {
+            out.add(ONES[Character.digit(digits.charAt(i), 10)]);
+        }
+        return String.join(" ", out);
+    }
+
+    private static String phone(String s) {
+        return (s.startsWith("+") ? "plus " : "") + saidDigits(s);
+    }
+
+    private static String longPhone(String s) {
+        List<String> groups = new ArrayList<>();
+        Matcher m = DIGITS.matcher(s);
+        while (m.find()) {
+            groups.add(m.group());
+        }
+        if (groups.size() == 1) {                       // +96170123456: threes, the last group two to four
+            String g = groups.remove(0);
+            for (int i = 0; i < g.length(); i += 3) {
+                groups.add(g.substring(i, Math.min(g.length(), i + 3)));
+            }
+            int n = groups.size();
+            if (n > 1 && groups.get(n - 1).length() == 1) {
+                String last = groups.remove(n - 1);
+                groups.set(n - 2, groups.get(n - 2) + last);
+            }
+        }
+        return "plus " + saidDigits(String.join(" ", groups));
+    }
+
+    private static String fractions(String t) {
+        t = sub(M_VULGAR, t, m -> (m.group(1) != null ? m.group(1) + " " : Character.isWhitespace(m.group().charAt(0)) ? " " : "")
+                + VULGAR.get(m.group(2)));
+        return sub(M_FRACTION, t, m -> {
+            int n = Integer.parseInt(m.group(2));
+            int d = Integer.parseInt(m.group(3));
+            if (n >= d || n == 0 || (d != 3 && n % 2 == 0)) {
+                return m.group();
+            }
+            String one = d == 2 ? "half" : d == 3 ? "third" : d == 4 ? "quarter" : "eighth";
+            String said = n == 1 ? one : d == 2 ? "halves" : one + "s";
+            return m.group(1) != null ? m.group(1).trim() + " and " + (n == 1 ? "a" : ONES[n]) + " " + said : ONES[n] + " " + said;
+        });
+    }
+
+    /**
+     * Fasih 3.1 (en_prep._maths): what was dropped or read in pieces: telephone numbers, ranges, fractions, sums, streets.
+     */
+    private static String maths(String t) {
+        boolean digit = false;
+        for (int i = 0; i < t.length() && !digit; i++) {
+            char c = t.charAt(i);
+            digit = Character.isDigit(c) || c >= '\u00BC' && c <= '\u00BE' || c >= '\u2150' && c <= '\u215E';
+        }
+        if (!digit) {
+            return t;                                       // every rule here needs a digit
+        }
+        t = sub(M_PHONE, t, m -> phone(m.group()));
+        t = sub(M_LONG_PHONE, t, m -> longPhone(m.group()));
+        t = sub(M_SSN, t, m -> phone(m.group()));
+        final String streets = t;
+        t = sub(M_STREET, t, m -> sub(M_COMPASS, m.group(1), c -> c.group(1).equals("N") ? "North" : c.group(1).equals("S") ? "South"
+                : c.group(1).equals("E") ? "East" : "West") + STREET.get(m.group(2))
+                + (!m.group(3).isEmpty() && M_STREET_END.matcher(streets).region(m.end(), streets.length()).lookingAt() ? "." : ""));
+        t = sub(M_ZIP, t, m -> m.group(1) + saidDigits(m.group(2) + " " + (m.group(3) != null ? m.group(3) : "")));
+        t = sub(M_YEARS, t, m -> {
+            int a = Integer.parseInt(m.group(1));
+            int b = Integer.parseInt(m.group(2));
+            boolean whole = m.group(2).length() == 4;
+            return whole && a <= b || !whole && a % 100 < b && b > 12 ? year(a) + " to " + (whole ? year(b) : words(b)) : m.group();
+        });
+        t = sub(M_DECADES, t, m -> m.group(1) + " to ");
+        t = sub(M_SIGNS, t, m -> m.group(1) + " to ");
+        t = sub(M_SIGN_RANGE, t, m -> m.group(2) + " to " + m.group(1) + m.group(3));
+        t = sub(M_CLOCKS, t, m -> m.group(1) + " to ");
+        t = sub(M_EN_DASH, t, m -> m.group(1) + " to ");
+        t = sub(M_SPAN, t, m -> {
+            String a = m.group(1);
+            String b = m.group(2);
+            return a.charAt(0) == '0' && a.indexOf('.') < 0 || Double.parseDouble(a) >= Double.parseDouble(b)
+                    || b.equals("800") || b.equals("888") || b.equals("11") && (a.equals("9") || a.equals("7")) ? m.group() : a + " to " + b;
+        });
+        t = sub(M_PAGES, t, m -> m.group(1) + m.group(2) + m.group(3)
+                + (Integer.parseInt(m.group(3)) < Integer.parseInt(m.group(4)) ? " to " : "-") + m.group(4));
+        t = fractions(t);
+        t = M_TIMES.matcher(t).replaceAll(" times ");
+        if (!M_HEX.matcher(t).find()) {
+            t = M_BY.matcher(t).replaceAll(" by ");
+        }
+        t = M_DIVIDED.matcher(t).replaceAll(" divided by ");
+        t = M_PLUS.matcher(t).replaceAll(" plus ");
+        t = M_MINUS.matcher(t).replaceAll(" minus ");
+        t = M_EQUALS.matcher(t).replaceAll(" equals ");
+        t = sub(M_POINT, t, m -> "point " + spell(m.group(1)));
+        return sub(M_HEIGHT, t, m -> m.group(1) + (m.group(1).equals("1") ? " foot " : " feet ") + m.group(2)
+                + (m.group(2).equals("1") ? " inch" : " inches"));
+    }
+
+    private static String moneyMany(String sign) {
+        String said = money(sign, "2", null);
+        return said.substring(said.indexOf(' ') + 1);
+    }
+
+    /** Fasih 3.1: $2.5 million is 2.5 million dollars (it was "2 dollars and 50 cents million"); US$5, $20/month. */
+    private static String amounts(String t) {
+        t = sub(A_BIG, t, m -> {
+            String country = m.group(1) != null ? COUNTRY.get(m.group(1)) + " " : "";
+            String scale = m.group(4).toLowerCase(Locale.ROOT);
+            return m.group(3) + " " + (SCALE.containsKey(scale) ? SCALE.get(scale) : scale) + " " + country + moneyMany(m.group(2));
+        });
+        t = sub(A_AFTER, t, m -> {
+            String scale = SCALE.get(m.group(2).toLowerCase(Locale.ROOT));
+            return m.group(1) + " " + (scale != null ? scale : m.group(2)) + " " + moneyMany(m.group(3));
+        });
+        t = sub(A_COUNTRY, t, m -> money("$", m.group(2), m.group(3)).replaceFirst("dollar", COUNTRY.get(m.group(1)) + " dollar"));
+        t = sub(A_NO_ZERO, t, m -> m.group(1) + "0." + m.group(2));
+        // 1.5M views, 20K followers (not a 4K screen)
+        return sub(A_COUNT, t, m -> (m.group(1).equals("4") || m.group(1).equals("8")) && m.group(2).equals("K") ? m.group()
+                : m.group(1) + " " + SCALE.get(m.group(2).toLowerCase(Locale.ROOT)));
+    }
+
     /** What may follow a sentence-ending AM. or p.m. (en_prep 2.23; case-sensitive, as in Python). */
     private static final Pattern SENTENCE_START = Pattern.compile("\\s*(?:$|[A-Z\"'(\u2018\u201c])");
 
@@ -487,10 +712,14 @@ final class EnPrep {
         } else {
             said = words(h) + " " + (mi < 10 ? "oh " + ONES[mi] : words(mi));
         }
-        // 2.23: the dot of AM. / p.m. that ends the sentence stays a full stop, or the sentence ran into the next
+        // The dot of AM. / p.m. that ends the sentence stays a full stop, or the sentence ran into the next
         String end = ap != null && m.group().endsWith(".")
                 && SENTENCE_START.matcher(text).region(m.end(), text.length()).lookingAt() ? "." : "";
         return said + (ap != null ? " " + ap.toUpperCase(Locale.ROOT) + " M" : "") + end;
+    }
+
+    private static String capital(String s) {
+        return s.substring(0, 1).toUpperCase(Locale.ROOT) + s.substring(1).toLowerCase(Locale.ROOT);
     }
 
     private static String date(int d, int mo, String y, boolean dayFirst) {
@@ -499,7 +728,7 @@ final class EnPrep {
         }
         long yy = Long.parseLong(y);
         if (d > AddonNumbers.daysInMonth(mo, yy < 100 ? yy + 2000 : yy)) {
-            return null;            // Fasih 2.2: 31/02 and 29/02/2025 are not dates
+            return null;            // 31/02 and 29/02/2025 are not dates
         }
         return !dayFirst ? MONTHS[mo - 1] + " " + ordinal(d) + ", " + year(yy)
                 : "the " + ordinal(d) + " of " + MONTHS[mo - 1] + " " + year(yy);
@@ -522,6 +751,7 @@ final class EnPrep {
             String t = text;
             t = sub(URL, t, m -> sayAddress(m.group()));
             t = sub(EMAIL, t, m -> sayAddress(m.group()));
+            t = sub(TLD_ADDRESS, t, m -> sayAddress(m.group()));       // An address without www: its dot was not said
             t = sub(WIN_PATH, t, m -> {
                 List<String> parts = new ArrayList<>();
                 for (String x : m.group(2).split("\\\\")) {
@@ -556,16 +786,18 @@ final class EnPrep {
                 return String.join(" ", out);
             });
             t = CTRL.matcher(t).replaceAll("Control");
+            t = amounts(maths(t));
             for (int i = 0; i < ABBR.length; i++) {
                 t = ABBR_PATTERNS[i].matcher(t).replaceAll(Matcher.quoteReplacement(ABBR[i][1]));
             }
             t = sub(MONEY_BEFORE, t, m -> money(m.group(1), m.group(2), m.group(3)));
             t = sub(MONEY_AFTER, t, m -> money(m.group(3), m.group(1), m.group(2)));
+            t = sub(PER, t, m -> m.group(1) + " per " + PER_WORD.get(m.group(2)));
             t = sub(ISO_DATE, t, m -> {
-                String d = date(Integer.parseInt(m.group(3)), Integer.parseInt(m.group(2)), m.group(1), dayFirst);
+                String d = date(Integer.parseInt(m.group(4)), Integer.parseInt(m.group(3)), m.group(1), dayFirst);
                 return d != null ? d : m.group();
             });
-            t = sub(SLASH_DATE, t, m -> {
+            final Repl slash = m -> {
                 int a = Integer.parseInt(m.group(1));
                 int b = Integer.parseInt(m.group(2));
                 String y = m.group(3);
@@ -583,20 +815,26 @@ final class EnPrep {
                 }
                 String r = date(d, mo, y, dayFirst);
                 return r != null ? r : m.group();
-            });
+            };
+            t = sub(DASH_DATE, sub(SLASH_DATE, t, slash), slash);
             t = sub(ORDINAL_NUM, t, m -> {
                 long n = Long.parseLong(m.group(1).replace(",", ""));
                 String suf = m.group(2).toLowerCase(Locale.ROOT);
                 long r100 = n % 100;
                 long r10 = n % 10;
                 String want = 10 <= r100 && r100 <= 20 ? "th" : r10 == 1 ? "st" : r10 == 2 ? "nd" : r10 == 3 ? "rd" : "th";
-                return suf.equals(want) && n < 1000000 ? ordinal(n) : m.group();
+                return suf.equals(want) ? ordinal(n) : m.group();
             });
             if (clockTimes) {
                 final String clockText = t;
                 t = sub(CLOCK, t, mm -> clock(mm, clockText));
             }
+            final String hours = t;
+            t = sub(BARE_HOUR, t, m -> words(Integer.parseInt(m.group(1))) + " " + m.group(2).toUpperCase(Locale.ROOT) + " M"
+                    + (!m.group(4).isEmpty() && (m.group(3).isEmpty()
+                    || BARE_HOUR_END.matcher(hours).region(m.end(), hours.length()).lookingAt()) ? "." : ""));      // 5pm, 9 a.m.
             t = sub(MON_BEFORE_NUM, t, m -> MONTH_FULL.get(m.group(1)));
+            t = sub(LOW_MONTH, t, m -> MONTH_FULL.get(capital(m.group().replace(".", ""))));
             t = sub(MON_AFTER_NUM, t, m -> m.group(1) + MONTH_FULL.get(m.group(2)));
             t = sub(DAY_IN_DATE, t, m -> DAY_FULL.get(m.group(1)));
             t = sub(DAY_RANGE, t, m -> {
@@ -608,11 +846,24 @@ final class EnPrep {
             for (int i = 0; i < 2; i++) {
                 t = sub(DAY_IN_LIST, t, m -> m.group(1) + DAY_FULL.get(m.group(2)));
             }
+            // The day of a month is an ordinal (July 4: July fourth; 4 July: the fourth of July)
+            t = sub(LOW_MONTH_NAME, t, m -> m.group(1) != null ? capital(m.group(1)) : m.group(2) + capital(m.group(3)));
+            t = sub(DAY_OF_MONTH, t, m -> {
+                boolean digits = Character.isDigit(m.group(2).charAt(0));
+                int d = digits ? Integer.parseInt(m.group(2)) : 1;
+                return d < 1 || d > 31 ? m.group() : (m.group(1) != null ? m.group(1) : "the ")
+                        + (digits ? ordinal(d) : m.group(2)) + " of " + m.group(3);
+            });
+            t = sub(MONTH_DAY, t, m -> {
+                int d = Integer.parseInt(m.group(2));
+                return d < 1 || d > 31 ? m.group() : m.group(1) + " " + ordinal(d);
+            });
             t = sub(YEAR_AFTER_MONTH, t, m -> m.group(1) + (m.group(2) != null ? m.group(2) : "") + " "
                     + year(Long.parseLong(m.group(3))));
             t = sub(DECADE, t, m -> decade(Long.parseLong(m.group(1))));
             t = sub(SHORT_DECADE, t, m -> decade(Long.parseLong(m.group(1))));
             t = sub(YEAR_AFTER, t, m -> m.group(1) + " " + year(Long.parseLong(m.group(2))));
+            t = sub(YEAR_ALONE, t, m -> year(Long.parseLong(m.group())));
             t = sub(ERA, t, m -> year(Long.parseLong(m.group(1))) + " " + spell(m.group(2)));
             t = sub(ROMAN_COUNTED, t, m -> m.group(1) + " " + words(roman(m.group(2))));
             t = sub(ROMAN_REGNAL, t, m -> m.group(1) + " the " + ordinal(roman(m.group(2))));
@@ -627,28 +878,38 @@ final class EnPrep {
                 return String.join(" dot ", g);
             });
             t = sub(DECIMAL, t, m -> m.group(1) + " point " + spell(m.group(2)));
+            final String unitText = t;
             t = sub(UNIT, t, m -> {
                 String n = m.group(1);
                 String u = UNITS.get(m.group(2).toLowerCase(Locale.ROOT));
-                if (u == null) {
+                if (m.group(2).equals("W") && unitText.startsWith(" X Y Z", m.end())) {
+                    return m.group();                   // the letters of a dial pad's 9
+                }
+                if (m.group(2).equals("G") && n.length() == 1 && "23456".contains(n)) {
+                    return n + " G";                    // 4G, 5G: the network, not grams
+                }
+                if (u == null || m.group(2).equals("G")) {
                     return m.group();
                 }
-                if (n.replace(",", "").equals("1")) {
+                if (n.replace(",", "").equals("1") && !NOT_ONE.matcher(unitText.substring(0, m.start())).find()) {
                     String one = UNITS_ONE.get(u);
                     u = one != null ? one : u;
                 }
                 return n + " " + u;
             });
+            t = sub(DEGREES_LETTER, t, m -> " degrees " + (m.group(1).equals("C") ? "Celsius" : "Fahrenheit"));
             t = AMP.matcher(t).replaceAll(" and ");
             t = AT.matcher(t).replaceAll("at ");
             t = HASH.matcher(t).replaceAll("hashtag ");
             if (homographs) {
+                // A letter A is not the article: N V D A, vitamin A ("ay" is its name in the American dictionary)
+                t = LETTER_A.matcher(t).replaceAll("ay");
                 t = Homographs.disambiguate(t);
             }
             t = SNAKE.matcher(t).replaceAll(" ");
             t = sub(CAMEL, t, m -> m.group(1).length() > 2 ? m.group(1) + CAP.matcher(m.group(2)).replaceAll(" $1") : m.group());
             return t;
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) {
             return text;
         }
     }
@@ -685,7 +946,25 @@ final class EnPrep {
         }
         text = sub(JOINED_CAPS, text, m -> m.group(1) + " " + spellLetters(m.group(2)));
         text = CAMEL_SPLIT.matcher(text).replaceAll(" ");
-        String t = prepare(text, true, false, true);
+        return bilingualBreaks(spellVowelless(numbers(prepare(text, true, false, true))), 11);
+    }
+
+    private static final Pattern LONE_AM_PM = p("(?<![\\w'.])([AP])M(?![\\w'])");
+    private static final Pattern NAMED_A = p("(?<![\\w'])(?:A|ay)(?= (?:[A-Z]|zero|one|two|three|four|five|six|seven|eight|nine|ten)\\b)"
+            + "|(?<=\\b[A-Z] )A(?![\\w'])|(?<![\\w'])a(?= dot )");
+
+    /** The driver's _en_tiny: English inside a sentence of an Arabic Tiny Voca voice, all in words. */
+    static String enTiny(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        String t = spellVowelless(numbers(prepare(text, true, false, true)));
+        t = LONE_AM_PM.matcher(t).replaceAll("$1 M");
+        return NAMED_A.matcher(t).replaceAll("eh");        // the letter's name, not the article
+    }
+
+    /** The driver's _en_numbers: whatever is still written in digits. */
+    private static String numbers(String t) {
         try {
             t = sub(LETTERS_BEFORE_DIGITS, t, m -> spell(m.group(1)) + " ");
             final String s = t;
@@ -706,7 +985,7 @@ final class EnPrep {
             });
         } catch (RuntimeException ignored) {
         }
-        return bilingualBreaks(spellVowelless(t), 11);
+        return t;
     }
 
     private static String spellLetters(String s) {
@@ -826,7 +1105,7 @@ final class EnPrep {
                 TARGETS.add(w + "s");
             }
             TARGETS.addAll(ATE);
-            TARGETS.addAll(set("read live close use excuse abuse house lead wind winds tear tears wound bass polish desert"));
+            TARGETS.addAll(set("read live close use excuse abuse house lead wind content winds tear tears wound bass polish desert"));
         }
 
         @SafeVarargs
@@ -866,7 +1145,7 @@ final class EnPrep {
             return true;
         }
 
-        private static String decide(String low, int i, List<String> words, boolean capMid) {
+        private static String decide(String word, String low, int i, List<String> words, boolean capMid) {
             String p1 = i > 0 ? words.get(i - 1) : null;
             String p2 = i > 1 ? words.get(i - 2) : null;
             String n1 = i + 1 < words.size() ? words.get(i + 1) : null;
@@ -922,8 +1201,8 @@ final class EnPrep {
                 }
                 case "live":
                 case "lives": {
-                    if (low.equals("lives")) {
-                        return null;
+                    if (low.equals("lives") || p1 == null && n1 == null) {
+                        return null;                    // the plural noun; a Live badge or button
                     }
                     boolean adj = in(n1, LIVE_NEXT) || in(p1, LIVE_PREV) || in(p1, DET) || in(p1, "go", "went", "goes")
                             || (n1 == null && in(p1, "go", "went", "goes", "gone", "going", "now"));
@@ -1001,12 +1280,19 @@ final class EnPrep {
                     }
                     return "bassmusic";
                 case "polish":
-                    if (capMid || in(n1, "language", "people", "government", "president", "city", "border", "history", "food", "culture",
+                    if (capMid || Character.isUpperCase(word.charAt(0)) && p1 == null && n1 == null || in(n1, "language", "people", "government", "president", "city", "border", "history", "food", "culture",
                             "translation", "version", "zloty")) {
                         return "polishcountry";
                     }
                     if (in(p1, VERBY) || in(p1, SUBJ) || in(p1, DET) || in(p1, "nail", "shoe", "furniture")) {
                         return "polishverb";
+                    }
+                    return null;
+                case "content":
+                    if (in(p1, "is", "are", "was", "were", "be", "been", "am", "i'm", "you're", "he's", "she's", "very", "quite", "perfectly", "not",
+                            "seemed", "seems", "feel", "felt", "feels") && (n1 == null || in(n1, "with", "to", "and", "just", "in"))
+                            || in(n1, "with", "to") && !in(p1, DET) && p1 != null && !nounish && !in(p1, "page", "of", "add", "access")) {
+                        return "contentadj";
                     }
                     return null;
                 case "desert":
@@ -1047,14 +1333,178 @@ final class EnPrep {
             return loaded;
         }
 
+        // the model (Fasih 3.1): for the words of en_homograph_model.tsv, learnt from example sentences
+
+        private static final Pattern SEQ = p("[A-Za-z]+(?:'[A-Za-z]+)?|\\d+|[.!?;:,()\\[\\]\"]");
+        private static final Map<String, String> CLASS = new HashMap<>();
+        private static final String[] ENDINGS = {"ing", "ed", "ly", "tion", "ment", "ness", "ity", "ous", "ful", "ive", "al", "ic", "able", "er", "est", "'s"};
+        /** Fewer words and marks than this: a menu, a button, a heading; the model learnt from whole sentences. */
+        private static final int SENTENCE = 6;
+        /** Few examples of the rarer reading: the rules do as well or better. */
+        private static final Set<String> RULES_FIRST = set("polish content wind winds wound excuse");
+
+        static {
+            String[][] kinds = {{"D", "the a an this that these those my your his her its our their no every each some any another which whose what either neither"},
+                    {"P", "of in on for with by from at about into onto over under through without within between against during after before upon via per among across as"},
+                    {"M", "will would can could should must may might shall cannot can't won't wouldn't couldn't shouldn't mustn't"},
+                    {"O", "do does did don't doesn't didn't not never please let's"}, {"T", "to"}, {"S", "i you we they"}, {"H", "he she it who"},
+                    {"B", "is are was were be been being am isn't aren't wasn't weren't"}, {"V", "have has had having"}, {"C", "and or but nor"},
+                    {"Q", "many few several all both two three four five six seven eight nine ten most more other"}, {"U", "them me us him"},
+                    {"A", "also often always usually then still now only just really"}};
+            for (String[] k : kinds) {
+                for (String w : k[1].split(" ")) {
+                    CLASS.put(w, k[0]);
+                }
+            }
+        }
+
+        private static String kind(String w) {
+            if (w == null) {
+                return "#";
+            }
+            if (w.length() == 1 && BOUNDARY.contains(w)) {
+                return ".";
+            }
+            String c = CLASS.get(w);
+            if (c != null) {
+                return c;
+            }
+            if (Character.isDigit(w.charAt(0))) {
+                return "9";
+            }
+            for (String e : ENDINGS) {
+                if (w.endsWith(e) && w.length() > e.length() + 1) {
+                    return "-" + e;
+                }
+            }
+            return w.endsWith("s") && !w.endsWith("ss") ? "-s" : "w";
+        }
+
+        private static final class Model {
+            /** word: the key for a negative score, the key for a positive one, "1" when the shared weights count. */
+            final Map<String, String[]> words = new HashMap<>();
+            final Map<String, Double> weights = new HashMap<>();
+        }
+
+        private static volatile Model model;
+
+        private static Model model() {
+            Model m = model;
+            if (m != null) {
+                return m;
+            }
+            m = new Model();
+            try {
+                android.content.res.AssetManager am = AddonText.assetsOrNull();
+                if (am != null) {
+                    try (InputStream in = am.open("english/en_homograph_model.tsv");
+                         BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = r.readLine()) != null) {
+                            String[] c = line.split("\t", -1);
+                            if (c[0].equals("W")) {
+                                m.words.put(c[1], new String[]{c[2], c[3], c[4]});
+                            } else if (c[0].equals("F")) {
+                                m.weights.put(c[1], Double.valueOf(c[2]));
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                m = new Model();
+            }
+            model = m;
+            return m;
+        }
+
+        private static String at(List<String> seq, int i, int from, int to) {
+            return i >= from && i < to && i >= 0 && i < seq.size() ? seq.get(i) : null;
+        }
+
+        /** The key to write for word {@code n} of {@code low} (the word itself: the lexicon's own reading). */
+        private static String modelKey(Model m, List<String> low, int n, String word) {
+            String[] w = m.words.get(low.get(n));
+            String p1 = at(low, n - 1, 0, n);
+            String p2 = at(low, n - 2, 0, n);
+            String n1 = at(low, n + 1, n, low.size());
+            String n2 = at(low, n + 2, n, low.size());
+            String a = kind(p1);
+            String b = kind(p2);
+            String c = kind(n1);
+            String d = kind(n2);
+            String[] f = {"", "p1=" + none(p1), "p2=" + none(p2), "n1=" + none(n1), "n2=" + none(n2), "c1" + a, "c2" + b, "d1" + c, "d2" + d, "c" + b + a,
+                    "d" + c + d, "x" + a + c, "y" + b + a + c, "c3" + kind(at(low, n - 3, 0, n)),
+                    Character.isUpperCase(word.charAt(0)) ? a.equals("#") || a.equals(".") ? "Cap" : "CAP" : null,
+                    word.equals(word.toUpperCase(Locale.ROOT)) ? "UP" : null};
+            double s = 0;
+            for (String x : f) {
+                if (x != null) {
+                    Double own = m.weights.get(low.get(n) + "|" + x);
+                    Double shared = w[2].equals("1") ? m.weights.get("|" + x) : null;
+                    s += own != null ? own : 0;
+                    s += shared != null ? shared : 0;
+                }
+            }
+            return s > 0 ? w[1] : w[0];
+        }
+
+        private static String none(String s) {
+            return s == null ? "None" : s;
+        }
+
+        /** Readings that one neighbour settles, whatever the model says; the key, the word itself, or null. */
+        private static String sure(String low, String p2, String p1, String n1) {
+            switch (low) {
+                case "read":
+                    if (in(p1, VERBY)) {
+                        return "readpresent";
+                    }
+                    if (in(p1, "have", "has", "had", "having", "'ve", "was", "were", "been", "being", "be", "he", "she")
+                            || p1 != null && (p1.endsWith("'ve") || p1.endsWith("'s"))
+                            || in(p1, "already", "just", "never", "ever", "recently", "once", "also", "you", "i", "we", "they", "not")
+                            && in(p2, "have", "has", "had", "haven't", "hasn't", "hadn't")) {
+                        return "readpast";
+                    }
+                    return null;
+                case "live":
+                    return in(p1, SUBJ) || in(p1, "who", "people", "to") || in(p1, MODAL) || in(p1, DO) ? "liveverb" : null;
+                case "close":
+                    if (in(n1, "button", "window", "tab", "dialog", "menu", "app", "all", "the")) {
+                        return "closeverb";
+                    }
+                    return "to".equals(n1) && !in(p1, VERBY) ? low : null;
+                case "tear":
+                    return in(n1, "gas", "drop", "drops", "duct", "ducts") || in(p2, "shed", "shedding", "wiped", "wipe", "single", "cry") ? "tearalt" : null;
+                case "upset":
+                    return in(p1, PERF) || in(p1, "very", "so", "really", "too", "get", "gets", "got", "getting", "feel", "feels", "felt", "deeply",
+                            "quite", "visibly", "extremely") || p1 != null && p1.endsWith("'m") ? low : null;
+                case "bow":
+                    return "a".equals(p1) && in(p2, "take", "takes", "took", "taking", "taken") && keys().contains("bowribbon") ? low : null;
+                default:
+                    return null;
+            }
+        }
+
         private static final Pattern TOK = p("[A-Za-z]+(?:'[A-Za-z]+)?|\\s+|[^\\sA-Za-z]");
         private static final String BOUNDARY = ".!?;:,()[]\"";
 
         static String disambiguate(String text) {
+            Model model = model();
             List<String> toks = new ArrayList<>();
+            List<Integer> offsets = new ArrayList<>();
             Matcher m = TOK.matcher(text);
+            boolean any = false;
             while (m.find()) {
-                toks.add(m.group());
+                String t = m.group();
+                toks.add(t);
+                offsets.add(m.start());
+                if (!any && Character.isLetter(t.charAt(0))) {
+                    String low = t.toLowerCase(Locale.ROOT);
+                    any = TARGETS.contains(low) || model.words.containsKey(low);
+                }
+            }
+            if (!any) {
+                return text;
             }
             Set<String> known = keys();
             List<String> words = new ArrayList<>();
@@ -1069,15 +1519,32 @@ final class EnPrep {
                     where.add(-1);
                 }
             }
+            List<String> seq = new ArrayList<>();
+            Map<Integer, Integer> at = new HashMap<>();
+            m = SEQ.matcher(text);
+            while (m.find()) {
+                at.put(m.start(), seq.size());
+                seq.add(m.group().toLowerCase(Locale.ROOT));
+            }
             List<String> out = new ArrayList<>(toks);
             for (int i = 0; i < words.size(); i++) {
                 String w = words.get(i);
-                if (w == null || !TARGETS.contains(w)) {
+                if (w == null || !TARGETS.contains(w) && !model.words.containsKey(w)) {
                     continue;
                 }
                 String t = toks.get(where.get(i));
                 boolean sentStart = i == 0 || words.get(i - 1) == null;
-                String key = decide(w, i, words, Character.isUpperCase(t.charAt(0)) && !sentStart);
+                String key = null;
+                if (TARGETS.contains(w)) {
+                    key = decide(t, w, i, words, Character.isUpperCase(t.charAt(0)) && !sentStart);
+                }
+                Integer n = at.get(offsets.get(where.get(i)));
+                if (n != null && model.words.containsKey(w) && (key == null || !RULES_FIRST.contains(w) && seq.size() >= SENTENCE)) {
+                    key = modelKey(model, seq, n, t);
+                }
+                String sure = sure(w, i > 1 ? words.get(i - 2) : null, i > 0 ? words.get(i - 1) : null,
+                        i + 1 < words.size() ? words.get(i + 1) : null);
+                key = sure != null ? sure : key;
                 if (key != null && known.contains(key)) {
                     out.set(where.get(i), key);
                 }

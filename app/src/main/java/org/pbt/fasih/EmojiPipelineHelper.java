@@ -54,6 +54,9 @@ public final class EmojiPipelineHelper {
         if (cp >= 0x1F000 && cp <= 0x1F9FF) {   // pictographs, emoticons, transport, ...
             return true;
         }
+        if (cp >= 0x1FA70 && cp <= 0x1FAFF) {   // the newest ones: 🫶 🩷 🫡
+            return true;
+        }
         if (cp >= 0x2600 && cp <= 0x27BF) {     // misc symbols, dingbats
             return true;
         }
@@ -84,15 +87,6 @@ public final class EmojiPipelineHelper {
             default:
                 return false;
         }
-    }
-
-    public static boolean isEmojiCodePoint(int cp) {
-        return isEmojiBaseCodePoint(cp)
-                || cp == ZERO_WIDTH_JOINER
-                || cp == VARIATION_SELECTOR_15
-                || cp == VARIATION_SELECTOR_16
-                || cp == COMBINING_KEYCAP
-                || isTagChar(cp);
     }
 
     private static boolean isRegionalIndicator(int cp) {
@@ -465,9 +459,7 @@ public final class EmojiPipelineHelper {
             }
             if (prefsReadable) {
                 try {
-                    String emojiVoice = prefs.getString("voice_for_emojis", AUTO);
-                    if (readEmojis && emojiVoice != null && !emojiVoice.trim().isEmpty()
-                            && !AUTO.equalsIgnoreCase(emojiVoice.trim())) {
+                    if (readEmojis && !AUTO.equalsIgnoreCase(voice(context))) {
                         return text;
                     }
                 } catch (Throwable ignored) {
@@ -514,21 +506,135 @@ public final class EmojiPipelineHelper {
 
     // Voice routing for emoji
 
-    /** True when emoji are read and a specific voice is chosen for them. */
-    public static boolean hasCustomEmojiVoice(Context context) {
+    /** Stored by versions before 1.2 (82) for "by the text around them": no voice was chosen. */
+    private static final String BY_CONTEXT = "by_context";
+
+    /** The voice chosen for emoji; {@code context_auto} when none was. */
+    private static String chosenVoice(SharedPreferences prefs) {
+        String chosen = prefs.getString("voice_for_emojis", AUTO);
+        return chosen == null || chosen.trim().isEmpty() || BY_CONTEXT.equalsIgnoreCase(chosen.trim()) ? AUTO : chosen.trim();
+    }
+
+    /**
+     * The voice of the emoji, which has them in its own language: the one chosen for them, else one that speaks the
+     * phone's language, whatever text they stand in. {@code context_auto} when the Arabic main voice says them in its
+     * own sentences ({@link #inMainVoice}), and when no installed voice speaks the phone's language: they are then
+     * named in the language of the text around them.
+     */
+    static String voice(Context context) {
         if (context == null) {
+            return AUTO;
+        }
+        try {
+            String chosen = chosenVoice(PreferenceManager.getDefaultSharedPreferences(context));
+            if (!AUTO.equalsIgnoreCase(chosen)) {
+                String resolved = VoiceCatalog.resolveEngineVoiceName(context, chosen);
+                if (resolved != null && !resolved.isEmpty()) {
+                    return resolved;
+                }
+            }
+            String device = voiceOfPhone(context);
+            return device == null || inMainVoice(context) ? AUTO : device;
+        } catch (Throwable t) {
+            return AUTO;
+        }
+    }
+
+    /** The main voice, the secondary one or another, the first that speaks the phone's language; null when none does. */
+    private static String voiceOfPhone(Context context) {
+        String language = phoneLanguage(context);
+        String primary = VoiceSelectorHelper.resolveVoice(context, null);
+        if ("ar".equals(language)) {
+            if (VoiceCatalog.isArabicVoice(context, primary)) {
+                return primary;
+            }
+            java.util.List<VoiceCatalog.InstalledVoice> arabic = VoiceCatalog.getInstalledArabicVoices(context);
+            return arabic.isEmpty() ? null : arabic.get(0).engineName;
+        }
+        if ("en".equals(language) && VoiceCatalog.isBilingualVoice(context, primary)) {
+            return primary;
+        }
+        if (!SymbolNames.hasNames(language)) {
+            return null;
+        }
+        String secondary = VoiceSelectorHelper.resolveSecondaryVoice(context);
+        if (language.equals(SymbolNames.codeOrNull(LatinTextNormalizer.languageOfVoice(context, secondary)))) {
+            return secondary;
+        }
+        VoiceCatalog.InstalledVoice other = VoiceCatalog.latestVoiceForLanguage(context, language);
+        return other != null ? other.engineName : null;
+    }
+
+    /** Whether {@code voice}, the voice of the emoji, says them in Arabic. A bilingual voice says them in the phone's language. */
+    static boolean saysInArabic(Context context, String voice) {
+        if (!VoiceCatalog.isArabicVoice(context, voice)) {
             return false;
         }
         try {
+            return !VoiceCatalog.isBilingualVoice(context, voice) || !"en".equals(phoneLanguage(context))
+                    || !AUTO.equalsIgnoreCase(chosenVoice(PreferenceManager.getDefaultSharedPreferences(context)));
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** The code of the phone's own language, also when Fasih is used in another one. */
+    private static String phoneLanguage(Context context) {
+        java.util.Locale locale = null;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                android.app.LocaleManager manager = context.getSystemService(android.app.LocaleManager.class);
+                android.os.LocaleList locales = manager != null ? manager.getSystemLocales() : null;
+                locale = locales != null && !locales.isEmpty() ? locales.get(0) : null;
+            }
+            if (locale == null) {
+                locale = android.content.res.Resources.getSystem().getConfiguration().locale;
+            }
+        } catch (Throwable ignored) {
+            // the language Fasih runs in is the phone's, unless another was set for it
+        }
+        String language = (locale != null ? locale : java.util.Locale.getDefault()).getLanguage();
+        return "nb".equals(language) || "nn".equals(language) ? "no" : language;
+    }
+
+    /** True while the Arabic main voice reads the emoji, in a text in another language too: the phone is in Arabic and nothing else was chosen. */
+    static boolean inMainVoice(Context context) {
+        if (context == null) {
+            return "ar".equals(java.util.Locale.getDefault().getLanguage());
+        }
+        try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-            if (!prefs.getBoolean("read_emojis", true)) {
+            if (!prefs.getBoolean("read_emojis", true) || !"ar".equals(phoneLanguage(context))) {
                 return false;
             }
-            String emojiVoice = prefs.getString("voice_for_emojis", AUTO);
-            return emojiVoice != null && !emojiVoice.trim().isEmpty() && !AUTO.equalsIgnoreCase(emojiVoice.trim());
+            String chosen = chosenVoice(prefs);
+            if (!AUTO.equalsIgnoreCase(chosen) && VoiceCatalog.resolveEngineVoiceName(context, chosen) != null) {
+                return false;
+            }
+            return VoiceCatalog.isArabicVoice(context, VoiceSelectorHelper.resolveVoice(context, null));
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /** True for a text of emoji that have Arabic names, and nothing else but spaces. */
+    static boolean isNamedEmoji(String text) {
+        boolean found = false;
+        for (int i = 0; text != null && i < text.length(); ) {
+            int end = findEmojiRunEnd(text, i);
+            if (end > i) {
+                if (!BilingualHelper.hasArabic(replaceEmojis(text.substring(i, end)))) {
+                    return false;
+                }
+                found = true;
+                i = end;
+            } else if (Character.isWhitespace(text.charAt(i))) {
+                i++;
+            } else {
+                return false;
+            }
+        }
+        return found;
     }
 
     /**
@@ -547,22 +653,20 @@ public final class EmojiPipelineHelper {
         if (context == null || !hasEmoji(trimmed)) {
             return false;
         }
-        SharedPreferences prefs;
         try {
-            prefs = PreferenceManager.getDefaultSharedPreferences(context);
+            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
             if (!prefs.getBoolean("read_emojis", true)) {
                 return false;
             }
         } catch (Throwable t) {
             return false;
         }
-        String emojiVoice = prefs.getString("voice_for_emojis", AUTO);
-        if (emojiVoice != null && !emojiVoice.trim().isEmpty() && !AUTO.equalsIgnoreCase(emojiVoice.trim())) {
+        if (!AUTO.equalsIgnoreCase(voice(context))) {
             return true;
         }
         // Automatic: a non-Arabic primary voice reads emoji itself.
-        String voice = VoiceSelectorHelper.resolveVoice(context, null);
-        return voice != null && !voice.isEmpty() && !BilingualHelper.isArabicVoice(context, voice);
+        String primary = VoiceSelectorHelper.resolveVoice(context, null);
+        return primary != null && !primary.isEmpty() && !BilingualHelper.isArabicVoice(context, primary);
     }
 
     /** Normalizes, diacritizes and applies pausal endings to Arabic text. */
@@ -611,13 +715,13 @@ public final class EmojiPipelineHelper {
             try {
                 SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(service);
                 readEmojis = prefs.getBoolean("read_emojis", true);
-                emojiVoice = prefs.getString("voice_for_emojis", AUTO);
+                emojiVoice = voice(service);
             } catch (Throwable t) {
                 emojiVoice = AUTO;
             }
         }
-        if (!readEmojis || !AUTO.equalsIgnoreCase(emojiVoice)
-                || PausePunctuationHelper.shouldPreferSecondaryEmoji(text)) {
+        boolean around = PausePunctuationHelper.shouldPreferSecondaryEmoji(text) || SymbolNames.foreignContext(service);
+        if (!readEmojis || !AUTO.equalsIgnoreCase(emojiVoice) || around && !inMainVoice(service)) {
             return text;
         }
         if (service != null) {
@@ -639,7 +743,7 @@ public final class EmojiPipelineHelper {
     }
 
     /** Reads {diacritize_arabic, pause_sukoon}; both default to true. */
-    private static boolean[] readDiacritizeFlags(Context context) {
+    static boolean[] readDiacritizeFlags(Context context) {
         boolean diacritize = true;
         boolean pausalEnding = true;
         if (context != null) {

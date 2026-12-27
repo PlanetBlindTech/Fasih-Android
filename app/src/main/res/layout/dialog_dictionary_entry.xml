@@ -11,7 +11,6 @@
         android:id="@+id/tv_entry_type_label"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:labelFor="@+id/spinner_entry_type"
         android:text="@string/dict_entry_type"
         android:textAlignment="viewStart"
         android:textColor="@color/on_surface_variant"

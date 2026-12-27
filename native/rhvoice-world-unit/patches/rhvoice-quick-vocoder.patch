@@ -1,0 +1,474 @@
+--- a/src/core/hts_vocoder_wrapper.cpp
++++ b/src/core/hts_vocoder_wrapper.cpp
+@@ -23,6 +23,7 @@
+ #include "HTS_hidden.h"
+ #include <cstring>
+ #include "world/synthesisrealtime.h"
++#include "world/fastmath.h"
+ #include <fstream>
+ #include <complex>
+ #include <cstdlib>
+@@ -35,9 +36,15 @@
+ 
+   void hts_vocoder_wrapper::init(_HTS_Engine* e, pitch::editor* ed, double psh, const std::string& model_path)
+   {
+-    ms_gain.clear();
+-    if(!model_path.empty())
+-      ms_load(model_path+"/ms_gain.txt");
++    // Fasih 3.1.2: read once per engine, not for every message
++    if(!ms_read || ms_path!=model_path)
++      {
++        ms_gain.clear();
++        if(!model_path.empty())
++          ms_load(model_path+"/ms_gain.txt");
++        ms_path=model_path;
++        ms_read=true;
++      }
+     vocoder.reset(new _HTS_Vocoder);
+     engine=e;
+     pitch_editor=ed;
+@@ -61,7 +68,7 @@
+       return;
+     HTS_Vocoder_clear(vocoder.get());
+     vocoder.reset();
+-    world_clear();
++    world_rest();
+     ms_spec_valid=false;
+     engine=nullptr;
+     pitch_editor=nullptr;
+@@ -74,6 +81,7 @@
+   hts_vocoder_wrapper::~hts_vocoder_wrapper()
+   {
+     clear();
++    world_clear();
+   }
+ 
+   void hts_vocoder_wrapper::synth(std::size_t i, std::size_t n)
+@@ -175,7 +183,9 @@
+ 
+   namespace
+   {
+-    void fft(std::vector<std::complex<double>>& a, const std::vector<std::size_t>& bitrev, bool inverse)
++    // tw: the factors of every pass, one after the other (1, 2, 4... of them), for this direction
++    void fft(std::vector<std::complex<double>>& a, const std::vector<std::size_t>& bitrev,
++             const std::vector<std::complex<double>>& tw, bool inverse)
+     {
+       const std::size_t n=a.size();
+       for(std::size_t i=0; i<n; ++i)
+@@ -184,23 +194,9 @@
+           if(i<j)
+             std::swap(a[i], a[j]);
+         }
+-      for(std::size_t len=2; len<=n; len<<=1)
+-        {
+-          const double ang=2*M_PI/static_cast<double>(len)*(inverse?1:-1);
+-          const std::complex<double> wl(std::cos(ang), std::sin(ang));
+-          const std::size_t half=len>>1;
+-          for(std::size_t i=0; i<n; i+=len)
+-            {
+-              std::complex<double> w(1);
+-              for(std::size_t j=0; j<half; ++j)
+-                {
+-                  const auto u=a[i+j], v=a[i+j+half]*w;
+-                  a[i+j]=u+v;
+-                  a[i+j+half]=u-v;
+-                  w*=wl;
+-                }
+-            }
+-        }
++      double* p=reinterpret_cast<double*>(a.data());
++      for(std::size_t half=1; half<n; half<<=1)
++        fasih_math::butterflies(p, n, half, reinterpret_cast<const double*>(tw.data()+(half-1)));
+       if(inverse)
+         {
+           const double inv_n=1.0/static_cast<double>(n);
+@@ -238,6 +234,15 @@
+       {
+         ms_fft_buf.resize(n);
+         ms_fft_bitrev.resize(n);
++        ms_fft_tw[0].clear();
++        ms_fft_tw[1].clear();
++        for(int inverse=0; inverse<2; ++inverse)
++          for(std::size_t half=1; half<n; half<<=1)
++            for(std::size_t j=0; j<half; ++j)
++              {
++                const double ang=(inverse?M_PI:-M_PI)*static_cast<double>(j)/static_cast<double>(half);
++                ms_fft_tw[inverse].push_back(std::complex<double>(std::cos(ang), std::sin(ang)));
++              }
+         for(std::size_t i=0; i<n; ++i)
+           {
+             std::size_t r=0;
+@@ -248,42 +253,65 @@
+       }
+     auto& a=ms_fft_buf;
+     const double inv_T=1.0/static_cast<double>(T);
+-    for(std::size_t d=0; d<D; ++d)
++    // Fasih 3.1.2: the gain at every modulation frequency of this window, worked out once; and two coefficients at a
++    // time, one as the real and one as the imaginary part of the same transform
++    std::vector<std::size_t> at(n/2+1);
++    std::vector<double> part(n/2+1);
++    for(std::size_t b=1; b<=n/2; ++b)
++      {
++        const double pos=ms_frame_rate*static_cast<double>(b)/static_cast<double>(n)/ms_step;
++        at[b]=static_cast<std::size_t>(pos);
++        part[b]=pos-static_cast<double>(at[b]);
++      }
++    auto gain_at=[&](const std::vector<double>& g, std::size_t b)->double
++      {
++        const std::size_t k=at[b];
++        return (k+1>=g.size())?g.back():g[k]*(1-part[b])+g[k+1]*part[b];
++      };
++    const std::vector<double> flat(2, 1.0);
++    std::vector<std::size_t> from(T+2*pad);
++    for(std::size_t i=0; i<T+2*pad; ++i)
++      {
++        long t=static_cast<long>(i)-static_cast<long>(pad);
++        if(t<0) t=-t;
++        if(t>=static_cast<long>(T)) t=2*(static_cast<long>(T)-1)-t;
++        from[i]=static_cast<std::size_t>(t);
++      }
++    for(std::size_t d=0; d<D; d+=2)
+       {
+-        double mean=0;
++        const bool two=d+1<D;
++        double m1=0, m2=0;
+         for(std::size_t t=0; t<T; ++t)
+-          mean+=ms_spec[t][d];
+-        mean*=inv_T;
++          {
++            m1+=ms_spec[t][d];
++            if(two) m2+=ms_spec[t][d+1];
++          }
++        m1*=inv_T; m2*=inv_T;
+         std::fill(a.begin(), a.end(), std::complex<double>(0));
+         for(std::size_t i=0; i<T+2*pad; ++i)
+           {
+-            long t=static_cast<long>(i)-static_cast<long>(pad);
+-            if(t<0) t=-t;
+-            if(t>=static_cast<long>(T)) t=2*(static_cast<long>(T)-1)-t;
+-            a[i]=ms_spec[t][d]-mean;
+-          }
+-        fft(a, ms_fft_bitrev, false);
+-        const auto& g=ms_gain[d];
+-        for(std::size_t b=1; b<=n/2; ++b)
+-          {
+-            const double hz=ms_frame_rate*static_cast<double>(b)/static_cast<double>(n);
+-            const double pos=hz/ms_step;
+-            std::size_t k=static_cast<std::size_t>(pos);
+-            double gain;
+-            if(k+1>=g.size())
+-              gain=g.back();
+-            else
+-              {
+-                const double fr=pos-static_cast<double>(k);
+-                gain=g[k]*(1-fr)+g[k+1]*fr;
+-              }
+-            a[b]*=gain;
+-            if(b!=n-b)
+-              a[n-b]*=gain;
++            const auto& row=ms_spec[from[i]];
++            a[i]=std::complex<double>(row[d]-m1, two?row[d+1]-m2:0.0);
+           }
+-        fft(a, ms_fft_bitrev, true);
++        fft(a, ms_fft_bitrev, ms_fft_tw[0], false);
++        const auto& ga=ms_gain[d];
++        const auto& gb=two?ms_gain[d+1]:flat;
++        for(std::size_t b=1; b<n/2; ++b)
++          {
++            const double g1=gain_at(ga, b), g2=gain_at(gb, b);
++            const double pr=a[b].real(), pi=a[b].imag(), qr=a[n-b].real(), qi=a[n-b].imag();
++            // S: the first coefficient's spectrum; D: the second's, times i
++            const double Sr=0.5*(pr+qr)*g1, Si=0.5*(pi-qi)*g1, Dr=0.5*(pr-qr)*g2, Di=0.5*(pi+qi)*g2;
++            a[b]=std::complex<double>(Sr+Dr, Si+Di);
++            a[n-b]=std::complex<double>(Sr-Dr, Di-Si);
++          }
++        a[n/2]=std::complex<double>(a[n/2].real()*gain_at(ga, n/2), a[n/2].imag()*gain_at(gb, n/2));
++        fft(a, ms_fft_bitrev, ms_fft_tw[1], true);
+         for(std::size_t t=0; t<T; ++t)
+-          ms_spec[t][d]=a[t+pad].real()+mean;
++          {
++            ms_spec[t][d]=a[t+pad].real()+m1;
++            if(two) ms_spec[t][d+1]=a[t+pad].imag()+m2;
++          }
+       }
+     ms_spec_valid=true;
+   }
+@@ -315,7 +343,7 @@
+           lf0+=pitch_shift;
+         if(world)
+           {
+-            world_frame(f, lf0);
++            world_offer(f, lf0);
+             fq.pop();
+             continue;
+           }
+@@ -346,15 +374,25 @@
+     const int nspec=HTS_ModelSet_get_vector_length(&engine->ms, 0);
+     const int nbap=HTS_ModelSet_get_vector_length(&engine->ms, 2);
+     const double alpha=engine->condition.alpha;
++    // Fasih 3.1.2: the tables and the synthesizer are kept from one message to the next (they took a millisecond to
++    // make); world_rest() has put the synthesizer back to its first state, noise included
++    world_lead=true;
++    const std::array<double,6> key{{double(fs), double(fp), double(nspec), double(nbap), alpha, world_soft_unvoiced?1.0:0.0}};
++    if(ws!=nullptr && key==world_key)
++      return;
++    world_clear();
++    world=true;
++    world_key=key;
+     world_fft=(fs>32000)?2048:1024;
+     const int nb=world_fft/2+1;
+-    world_cos.assign(nb*nspec, 0.0);
++    // one row per coefficient, so that a sum over the coefficients goes through all bins side by side
++    world_cos.assign(static_cast<std::size_t>(nb)*nspec, 0.0);
+     for(int k=0; k<nb; ++k)
+       {
+         const double w=M_PI*k/(nb-1);
+         const double ww=w+2.0*std::atan(alpha*std::sin(w)/(1.0-alpha*std::cos(w)));
+         for(int m=0; m<nspec; ++m)
+-          world_cos[k*nspec+m]=std::cos(m*ww);
++          world_cos[static_cast<std::size_t>(m)*nb+k]=std::cos(m*ww);
+       }
+     // band centres (Hz) of the 7-band set used by our voices; generic split otherwise
+     std::vector<double> cent;
+@@ -391,6 +429,8 @@
+           }
+       }
+     world_log_bap.resize(nbap, 0.0);
++    world_sum.assign(nb, 0.0);
++    world_tail.assign(nb, 0.0);
+     auto* s=new WorldSynthesizer;
+     InitializeSynthesizer(fs, 1000.0*fp/fs, world_fft, fp, 4096, s);
+     ws=s;
+@@ -407,11 +447,74 @@
+       }
+     world_frames.clear();
+     world_free_frames.clear();
++    world_quiet.clear();
+     world_unvoiced_atten.clear();
+     world=false;
+   }
+ 
+-  void hts_vocoder_wrapper::world_frame(const frame_t& f, double lf0)
++  // the message is over: the synthesizer goes back to its first state, and stays for the next one
++  void hts_vocoder_wrapper::world_rest()
++  {
++    if(ws!=nullptr)
++      RefreshSynthesizer(static_cast<WorldSynthesizer*>(ws));
++    while(!world_frames.empty())
++      {
++        world_free_frames.push_back(std::move(world_frames.front()));
++        world_frames.pop_front();
++      }
++    world_quiet.clear();
++    world=false;
++  }
++
++  // Fasih 3.1.2: a message starts with the voice's silence before its first word, some 40 ms, which cost as much to make
++  // as speech. Frames too quiet to be heard are passed over, all but the last three before the first sound, which still
++  // grows out of them. The vocoder goes on counting its pulses and its noise, so what follows is the same.
++  void hts_vocoder_wrapper::world_offer(const frame_t& f, double lf0)
++  {
++    if(world_lead)
++      {
++        // the level of noise with this envelope (16-bit steps), from every eighth bin of the spectrum
++        double level_=0;
++        if(!f.voiced && f.spec.size()>1)
++          {
++            const int nb=world_fft/2+1, nspec=static_cast<int>(f.spec.size());
++            const int n_atten=static_cast<int>(world_unvoiced_atten.size());
++            int bins=0;
++            for(int k=4; k<nb; k+=8, ++bins)
++              {
++                double la=0;
++                for(int m=0; m<nspec; ++m) la+=f.spec[m]*world_cos[static_cast<std::size_t>(m)*nb+k];
++                level_+=std::exp(2*la)*(k<n_atten?world_unvoiced_atten[k]:1.0);
++              }
++            level_=std::sqrt(level_/bins)*engine->condition.volume;
++          }
++        if(!f.voiced && f.spec.size()>1 && level_<world_silent)
++          {
++            world_quiet.push_back(std::make_pair(f, lf0));
++            if(world_quiet.size()>3)
++              {
++                // this frame takes its place in time, but neither its envelope nor its pulses are made
++                static_cast<WorldSynthesizer*>(ws)->silent_until=static_cast<int>(world_quiet[1].first.index)*HTS_Engine_get_fperiod(engine);
++                world_frame(world_quiet.front().first, world_quiet.front().second, true);
++                world_quiet.pop_front();
++              }
++            return;
++          }
++        world_wake();
++      }
++    world_frame(f, lf0);
++  }
++
++  // the first sound is here: the last quiet frames are made as they are
++  void hts_vocoder_wrapper::world_wake()
++  {
++    world_lead=false;
++    for(const auto& q: world_quiet)
++      world_frame(q.first, q.second);
++    world_quiet.clear();
++  }
++
++  void hts_vocoder_wrapper::world_frame(const frame_t& f, double lf0, bool silent)
+   {
+     auto* s=static_cast<WorldSynthesizer*>(ws);
+     const int nspec=static_cast<int>(f.spec.size());
+@@ -433,43 +536,44 @@
+       }
+     wf->f0[0]=f.voiced?std::exp(lf0):0.0;
+     // spectral envelope with cepstral postfilter (HTS-style beta, energy preserved)
+-    const double* __restrict__ c_ptr=f.spec.data();
+-    const double* __restrict__ cos_ptr=world_cos.data();
+     double* __restrict__ sp_ptr=wf->sp.data();
+-    const double beta=engine->condition.beta;
+-    if(beta==0.0)
+-      {
+-        for(int k=0; k<nb; ++k)
+-          {
+-            const double* __restrict__ row=cos_ptr+k*nspec;
+-            double a=0.0;
+-            for(int m=0; m<nspec; ++m) a+=c_ptr[m]*row[m];
+-            sp_ptr[k]=std::exp(2.0*a);
+-          }
+-      }
++    if(silent)
++      std::fill(sp_ptr, sp_ptr+nb, 1e-20);
+     else
+       {
+-        double e0=0.0, e1=0.0;
+-        for(int k=0; k<nb; ++k)
++        // Fasih 3.1.2: summed over all bins side by side, coefficient after coefficient, then the exponentials together
++        const double* __restrict__ c_ptr=f.spec.data();
++        double* __restrict__ sum=world_sum.data();
++        double* __restrict__ tail=world_tail.data();
++        const double beta=engine->condition.beta;
++        const auto row=[&](int m) {return world_cos.data()+static_cast<std::size_t>(m)*nb;};
++        std::fill(tail, tail+nb, 0.0);
++        for(int m=2; m<nspec; ++m)
++          {
++            const double c=c_ptr[m];
++            const double* __restrict__ w=row(m);
++            for(int k=0; k<nb; ++k) tail[k]+=c*w[k];
++          }
++        {
++          const double c0=c_ptr[0], c1=nspec>1?c_ptr[1]:0.0;
++          const double* __restrict__ w0=row(0);
++          const double* __restrict__ w1=row(nspec>1?1:0);
++          for(int k=0; k<nb; ++k) sum[k]=c0*w0[k]+c1*w1[k]+tail[k];
++        }
++        fasih_math::exp_array(sum, 2.0, sp_ptr, nb);
++        if(beta!=0.0)
+           {
+-            const double* __restrict__ row=cos_ptr+k*nspec;
+-            double head=c_ptr[0]*row[0];
+-            if(nspec>1) head+=c_ptr[1]*row[1];
+-            double tail=0.0;
+-            for(int m=2; m<nspec; ++m) tail+=c_ptr[m]*row[m];
+-            const double a0=head+tail;
+-            const double a1=a0+beta*tail;
+-            const double p0=std::exp(2.0*a0);
+-            const double p1=std::exp(2.0*a1);
+-            e0+=p0;
+-            e1+=p1;
+-            sp_ptr[k]=p1;
++            double e0=0.0, e1=0.0;
++            for(int k=0; k<nb; ++k) e0+=sp_ptr[k];
++            for(int k=0; k<nb; ++k) sum[k]+=beta*tail[k];
++            fasih_math::exp_array(sum, 2.0, sp_ptr, nb);
++            for(int k=0; k<nb; ++k) e1+=sp_ptr[k];
++            const double scale=(e1>0.0)?(e0/e1):1.0;
++            for(int k=0; k<nb; ++k)
++              sp_ptr[k]*=scale;
+           }
+-        const double scale=(e1>0.0)?(e0/e1):1.0;
+-        for(int k=0; k<nb; ++k)
+-          sp_ptr[k]*=scale;
+       }
+-    if(!f.voiced && !world_unvoiced_atten.empty())
++    if(!silent && !f.voiced && !world_unvoiced_atten.empty())
+       {
+         // Voiceless sounds have little energy below about 1 kHz. Where the model gives an
+         // unvoiced frame a vowel-like envelope (edges of ق ط ش next to a vowel), that low
+@@ -497,16 +601,20 @@
+           lbap[j]=0.5*std::log(std::max(bap_ptr[j], 1e-10));
+         const int* __restrict__ bidx=world_bap_idx.data();
+         const double* __restrict__ bt=world_bap_t.data();
++        double* __restrict__ log_ap=world_tail.data();
+         for(int k=0; k<nb; ++k)
+           {
+             const int i=bidx[k];
+             const double t=bt[k];
+             const double lo=lbap[i];
+             const double hi=(i+1<nbap)?lbap[i+1]:lo;
+-            double a=std::exp(lo+t*(hi-lo));
+-            if(a<0.001) a=0.001;
+-            else if(a>1.0) a=1.0;
+-            ap_ptr[k]=a;
++            log_ap[k]=lo+t*(hi-lo);
++          }
++        fasih_math::exp_array(log_ap, 1.0, ap_ptr, nb);
++        for(int k=0; k<nb; ++k)
++          {
++            const double a=ap_ptr[k];
++            ap_ptr[k]=a<0.001?0.001:a>1.0?1.0:a;
+           }
+       }
+     wf->spp[0]=sp_ptr;
+@@ -563,6 +671,7 @@
+ 
+   void hts_vocoder_wrapper::world_flush()
+   {
++    world_wake();
+     // push a little silence so the last real frames are synthesized
+     frame_t z;
+     z.voiced=false;
+--- a/src/include/core/hts_vocoder_wrapper.hpp
++++ b/src/include/core/hts_vocoder_wrapper.hpp
+@@ -19,6 +19,8 @@
+ #include <memory>
+ #include <vector>
+ #include <queue>
++#include <array>
++#include <string>
+ #include <deque>
+ #include <complex>
+ #include "pitch.hpp"
+@@ -73,6 +75,9 @@
+     std::vector<double> level;
+     std::vector<std::complex<double>> ms_fft_buf;
+     std::vector<std::size_t> ms_fft_bitrev;
++    std::vector<std::complex<double>> ms_fft_tw[2];
++    std::string ms_path;
++    bool ms_read{false};
+     void ms_load(const std::string& path);
+     void ms_filter();
+ 
+@@ -86,16 +91,24 @@
+       double* app[1]{nullptr};
+     };
+     void world_init();
+-    void world_frame(const frame_t& f, double lf0);
++    void world_frame(const frame_t& f, double lf0, bool silent=false);
+     void world_drain();
+     void world_write_block();
+     void world_flush();
+     void world_clear();
++    void world_rest();
++    void world_offer(const frame_t& f, double lf0);
++    void world_wake();
++    // Fasih 3.1.2: kept between messages
++    std::array<double,6> world_key{{0,0,0,0,0,0}};
++    bool world_lead{false};                                    // nothing but silence so far in this message
++    double world_silent{8.0};                                  // the level (16-bit steps) under which a frame is silence
++    std::deque<std::pair<frame_t,double>> world_quiet;         // the last silent frames, not made yet
+     bool world{false};
+     bool world_soft_unvoiced{false};   // FULLCONTEXT_FORMAT ends in WORLD1: turn down lows in unvoiced frames
+     void* ws{nullptr};
+     int world_fft{1024};
+-    std::vector<double> world_cos, world_bap_t, world_unvoiced_atten, world_log_bap;
++    std::vector<double> world_cos, world_bap_t, world_unvoiced_atten, world_log_bap, world_sum, world_tail;
+     std::vector<int> world_bap_idx;
+     std::deque<std::unique_ptr<world_frame_t>> world_frames;
+     std::vector<std::unique_ptr<world_frame_t>> world_free_frames;

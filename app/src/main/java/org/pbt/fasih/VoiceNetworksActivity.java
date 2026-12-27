@@ -20,7 +20,7 @@ import com.google.android.material.materialswitch.MaterialSwitch;
 import java.util.List;
 
 /**
- * Voice networks (Fasih 2.2): one switch per installed Premium voice. Switching a voice on for the first time
+ * Voice networks: one switch per installed Premium voice. Switching a voice on for the first time
  * learns its network from its recordings, one voice at a time, in a window with a progress bar, "Learn in the
  * background" and Cancel; the learning runs in {@link BackgroundJobService}, so it goes on when the window is sent
  * to the background or the page is left. After that the switch turns the network on and off at once, and what was
@@ -31,6 +31,8 @@ public class VoiceNetworksActivity extends AppCompatActivity implements Backgrou
     private ProgressBar dialogBar;
     private TextView dialogPercent;
     private String shownJobKey;
+    /** The voices whose rows are on the page, in order. */
+    private String shownVoices;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -78,16 +80,30 @@ public class VoiceNetworksActivity extends AppCompatActivity implements Backgrou
 
     private void fill() {
         LinearLayout list = findViewById(R.id.vn_list);
-        list.removeAllViews();
         List<VoiceNetworks.Entry> voices = VoiceNetworks.premiumVoices(this);
+        StringBuilder names = new StringBuilder();
+        for (VoiceNetworks.Entry entry : voices) {
+            names.append(entry.folder.getAbsolutePath()).append('|').append(entry.label).append('\n');
+        }
+        // The same voices: their rows stay and only change, so a screen reader keeps its place on the switch.
+        boolean keep = names.toString().equals(shownVoices) && list.getChildCount() == voices.size();
+        if (!keep) {
+            list.removeAllViews();
+        }
+        shownVoices = names.toString();
+        int at = 0;
         findViewById(R.id.vn_empty).setVisibility(voices.isEmpty() ? View.VISIBLE : View.GONE);
         BackgroundJobService.Job job = BackgroundJobService.running(BackgroundJobService.KIND_LEARN);
         float density = getResources().getDisplayMetrics().density;
         for (VoiceNetworks.Entry entry : voices) {
             boolean thisOne = job != null && entry.folder.getAbsolutePath().equals(job.key);
-            LinearLayout row = new LinearLayout(this);
+            LinearLayout row = keep ? (LinearLayout) list.getChildAt(at++) : new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
-            MaterialSwitch sw = new MaterialSwitch(this);
+            MaterialSwitch sw = keep ? (MaterialSwitch) row.getChildAt(0) : new MaterialSwitch(this);
+            sw.setOnCheckedChangeListener(null);
+            if (keep && row.getChildCount() > 1) {
+                row.removeViews(1, row.getChildCount() - 1);
+            }
             sw.setText(entry.label);
             sw.setTextColor(getResources().getColor(R.color.on_surface));
             sw.setTextSize(16);
@@ -108,8 +124,19 @@ public class VoiceNetworksActivity extends AppCompatActivity implements Backgrou
                     sw.setChecked(false);
                 }
             });
-            row.addView(sw, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            if (!keep) {
+                row.addView(sw, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+            if (!thisOne && VoiceNetworks.hasOldNetwork(entry.folder)) {
+                // learned by an earlier Fasih: switched off until it is learned again the new way
+                TextView old = new TextView(this);
+                old.setTextColor(getResources().getColor(R.color.on_surface_variant));
+                old.setTextSize(15);
+                old.setText(R.string.voice_networks_row_old);
+                row.addView(old, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
             if (thisOne) {
                 LinearLayout status = new LinearLayout(this);
                 status.setOrientation(LinearLayout.HORIZONTAL);
@@ -130,8 +157,10 @@ public class VoiceNetworksActivity extends AppCompatActivity implements Backgrou
                 row.addView(status, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT));
             }
-            list.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            if (!keep) {
+                list.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
         }
     }
 

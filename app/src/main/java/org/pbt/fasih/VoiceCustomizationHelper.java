@@ -17,12 +17,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The voices preferred for numbers and emojis (their cards are on the text preprocessing settings
- * screen), the app's own rate and pitch limits, and the validation of user dictionary entries.
+ * The voices preferred for numbers, signs, emojis and other letters (the cards of the voice customization screen),
+ * the app's own rate and pitch limits, and the validation of user dictionary entries.
  */
 public final class VoiceCustomizationHelper {
-    private static final String CONTEXT_AUTO = "context_auto";
-    private static final String PREF_NUMBERS_VOICE = "voice_for_numbers";
+    static final String CONTEXT_AUTO = "context_auto";
+    static final String PREF_NUMBERS_VOICE = "voice_for_numbers";
     private static final String PREF_EMOJIS_VOICE = "voice_for_emojis";
 
     /** One choice of the voice pickers: a voice (engine name) or reading by context. */
@@ -76,13 +76,6 @@ public final class VoiceCustomizationHelper {
     public static double calculatePrimaryPitch(Context context, double appPitch, double requestPitch) {
         double pitch = screenReaderControlsRateAndPitch(context) ? requestPitch : appPitch;
         return Math.min(2.5, Math.max(0.3, pitch));
-    }
-
-    public static String formatNumber(String number) {
-        if (number == null || number.isEmpty()) {
-            return number;
-        }
-        return LeadingZeroHelper.formatCardinalPreservingLeadingZeros(ArabicTextNormalizer.foldDigits(number));
     }
 
     public static String formatEnglishDigitsIfNeeded(String text) {
@@ -193,8 +186,9 @@ public final class VoiceCustomizationHelper {
         options.add(new VoiceOption(CONTEXT_AUTO, context != null
                 ? context.getString(R.string.voice_context_auto) : "Read according to text context (default)"));
         if (context != null) {
+            java.util.Map<String, VoiceCatalogData.VoiceSpec> specs = VoicePackHelper.specsById(context);
             for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledAllVoices(context)) {
-                options.add(new VoiceOption(voice.engineName, voice.displayWithLanguage));
+                options.add(new VoiceOption(voice.engineName, VoiceSelectorHelper.pickerLabel(context, voice, specs)));
             }
         }
         return options;
@@ -213,10 +207,6 @@ public final class VoiceCustomizationHelper {
         return options.get(0).label;
     }
 
-    public static String getDisplayName(String key) {
-        return getDisplayName(null, key);
-    }
-
     /** Tells the speech service that a setting changed. */
     public static void notifyChange(Activity activity) {
         if (activity == null) {
@@ -228,7 +218,58 @@ public final class VoiceCustomizationHelper {
         }
     }
 
-    /** Binds the two voice cards of the text preprocessing settings screen. */
+    /** The card, its text and its title of every writing system, in the order of {@link ScriptVoices#KEYS}. */
+    private static final int[][] SCRIPT_CARDS = {
+            {R.id.card_cyrillic_voice, R.id.tv_cyrillic_voice_title, R.string.voice_for_cyrillic_title},
+            {R.id.card_devanagari_voice, R.id.tv_devanagari_voice_title, R.string.voice_for_devanagari_title},
+            {R.id.card_korean_voice, R.id.tv_korean_voice_title, R.string.voice_for_korean_title},
+            {R.id.card_japanese_voice, R.id.tv_japanese_voice_title, R.string.voice_for_japanese_title},
+            {R.id.card_georgian_voice, R.id.tv_georgian_voice_title, R.string.voice_for_georgian_title},
+            {R.id.card_greek_voice, R.id.tv_greek_voice_title, R.string.voice_for_greek_title},
+            {R.id.card_sinhala_voice, R.id.tv_sinhala_voice_title, R.string.voice_for_sinhala_title},
+            {R.id.card_chinese_voice, R.id.tv_chinese_voice_title, R.string.voice_for_chinese_title}};
+
+    /** The installed voices of a writing system, then "none". */
+    private static List<VoiceOption> scriptOptions(Context context, int k) {
+        List<VoiceOption> options = new ArrayList<>();
+        java.util.Map<String, VoiceCatalogData.VoiceSpec> specs = VoicePackHelper.specsById(context);
+        for (VoiceCatalog.InstalledVoice voice : ScriptVoices.installed(context, k)) {
+            options.add(new VoiceOption(voice.engineName, VoiceSelectorHelper.pickerLabel(context, voice, specs)));
+        }
+        options.add(new VoiceOption(ScriptVoices.NONE, context.getString(R.string.voice_for_script_none)));
+        return options;
+    }
+
+    private static void showScriptDialog(Activity activity, int k) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
+        builder.setTitle(SCRIPT_CARDS[k][2]);
+        String chosen = ScriptVoices.chosen(activity, k);
+        showVoiceChoice(activity, builder, ScriptVoices.KEYS[k], scriptOptions(activity, k), chosen != null ? chosen : ScriptVoices.NONE);
+    }
+
+    /** A card for every writing system that an installed voice reads and the secondary voice does not. */
+    private static void updateScriptCards(Activity activity) {
+        for (int k = 0; k < SCRIPT_CARDS.length; k++) {
+            View card = activity.findViewById(SCRIPT_CARDS[k][0]);
+            if (card == null) {
+                continue;
+            }
+            boolean show = ScriptVoices.canChoose(activity, k);
+            card.setVisibility(show ? View.VISIBLE : View.GONE);
+            TextView title = activity.findViewById(SCRIPT_CARDS[k][1]);
+            if (!show || title == null) {
+                continue;
+            }
+            String chosen = ScriptVoices.chosen(activity, k);
+            String label = activity.getString(R.string.voice_for_script_none);
+            for (VoiceOption option : scriptOptions(activity, k)) {
+                label = option.key.equalsIgnoreCase(chosen) ? option.label : label;
+            }
+            title.setText(activity.getString(SCRIPT_CARDS[k][2]) + ": " + label);
+        }
+    }
+
+    /** Binds the cards of the voice customization screen. */
     public static void setupVoiceCards(final Activity activity) {
         if (activity == null) {
             return;
@@ -237,9 +278,20 @@ public final class VoiceCustomizationHelper {
         if (numbers != null) {
             numbers.setOnClickListener(v -> showNumbersDialog(activity));
         }
+        View symbols = activity.findViewById(R.id.card_symbols_voice);
+        if (symbols != null) {
+            symbols.setOnClickListener(v -> showSymbolsDialog(activity));
+        }
         View emojis = activity.findViewById(R.id.card_emojis_voice);
         if (emojis != null) {
             emojis.setOnClickListener(v -> showEmojisDialog(activity));
+        }
+        for (int k = 0; k < SCRIPT_CARDS.length; k++) {
+            final int system = k;
+            View card = activity.findViewById(SCRIPT_CARDS[k][0]);
+            if (card != null) {
+                card.setOnClickListener(v -> showScriptDialog(activity, system));
+            }
         }
         updateVoiceCards(activity);
     }
@@ -249,6 +301,7 @@ public final class VoiceCustomizationHelper {
         TextView titleView = header.findViewById(R.id.tv_dialog_note_title);
         if (titleView != null) {
             titleView.setText(title);
+            androidx.core.view.ViewCompat.setAccessibilityHeading(titleView, true);
         }
         TextView bodyView = header.findViewById(R.id.tv_dialog_note_body);
         if (bodyView != null) {
@@ -264,7 +317,25 @@ public final class VoiceCustomizationHelper {
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(activity);
         builder.setCustomTitle(buildNoteHeader(activity, R.string.emojis_voice_title, R.string.emoji_voice_dialog_note));
-        showVoiceChoice(activity, builder, PREF_EMOJIS_VOICE);
+        showVoiceChoice(activity, builder, PREF_EMOJIS_VOICE, emojiOptions(activity),
+                PreferenceManager.getDefaultSharedPreferences(activity).getString(PREF_EMOJIS_VOICE, CONTEXT_AUTO),
+                activity.getString(R.string.emojis_voice_title));
+    }
+
+    /** A voice of their own, which has them in its language; without one they are in the phone's language, wherever they stand. */
+    private static List<VoiceOption> emojiOptions(Context context) {
+        List<VoiceOption> options = buildVoiceOptions(context);
+        options.set(0, new VoiceOption(CONTEXT_AUTO, context.getString(R.string.voice_phone_language)));
+        return options;
+    }
+
+    private static String labelOf(List<VoiceOption> options, String key) {
+        for (VoiceOption option : options) {
+            if (option.key.equalsIgnoreCase(key)) {
+                return option.label;
+            }
+        }
+        return options.get(0).label;
     }
 
     public static void showNumbersDialog(Activity activity) {
@@ -276,9 +347,39 @@ public final class VoiceCustomizationHelper {
         showVoiceChoice(activity, builder, PREF_NUMBERS_VOICE);
     }
 
+    /** The voice for signs and punctuation, the main or the secondary one: their names are in its language. */
+    static void showSymbolsDialog(Activity activity) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
+        builder.setTitle(R.string.symbols_voice_title);
+        showVoiceChoice(activity, builder, SymbolNames.PREF_VOICE, symbolOptions(activity));
+    }
+
+    private static List<VoiceOption> symbolOptions(Context context) {
+        List<VoiceOption> options = new ArrayList<>();
+        options.add(new VoiceOption(CONTEXT_AUTO, context.getString(R.string.voice_context_auto)));
+        options.add(new VoiceOption(SymbolNames.PRIMARY, context.getString(R.string.voice_primary)));
+        options.add(new VoiceOption(SymbolNames.SECONDARY, context.getString(R.string.voice_secondary)));
+        return options;
+    }
+
     private static void showVoiceChoice(final Activity activity, AlertDialog.Builder builder, final String prefKey) {
-        final List<VoiceOption> options = buildVoiceOptions(activity);
-        String current = PreferenceManager.getDefaultSharedPreferences(activity).getString(prefKey, CONTEXT_AUTO);
+        showVoiceChoice(activity, builder, prefKey, buildVoiceOptions(activity));
+    }
+
+    private static void showVoiceChoice(final Activity activity, AlertDialog.Builder builder, final String prefKey,
+                                        final List<VoiceOption> options) {
+        showVoiceChoice(activity, builder, prefKey, options,
+                PreferenceManager.getDefaultSharedPreferences(activity).getString(prefKey, CONTEXT_AUTO));
+    }
+
+    private static void showVoiceChoice(final Activity activity, AlertDialog.Builder builder, final String prefKey,
+                                        final List<VoiceOption> options, String current) {
+        showVoiceChoice(activity, builder, prefKey, options, current, null);
+    }
+
+    /** {@code windowName}: what a screen reader says as the dialog opens, when its title is a view of its own. */
+    private static void showVoiceChoice(final Activity activity, AlertDialog.Builder builder, final String prefKey,
+                                        final List<VoiceOption> options, String current, String windowName) {
         CharSequence[] labels = new CharSequence[options.size()];
         int selected = 0;
         for (int i = 0; i < options.size(); i++) {
@@ -298,15 +399,20 @@ public final class VoiceCustomizationHelper {
                 dialog.dismiss();
             }
         });
-        builder.setNegativeButton(android.R.string.cancel, null);
-        builder.show();
+        builder.setNegativeButton(R.string.cancel, null);
+        AlertDialog shown = builder.create();
+        if (windowName != null) {
+            shown.setTitle(windowName);
+        }
+        shown.show();
     }
 
-    /** Shows the current choices; the emoji voice only while emojis are read. */
+    /** Shows the current choices; the emoji voice only while emojis are read, that of signs only with a secondary voice. */
     public static void updateVoiceCards(Activity activity) {
         if (activity == null) {
             return;
         }
+        updateScriptCards(activity);
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
         View emojisCard = activity.findViewById(R.id.card_emojis_voice);
         if (emojisCard != null) {
@@ -317,10 +423,25 @@ public final class VoiceCustomizationHelper {
             numbersTitle.setText(activity.getString(R.string.numbers_voice_title) + ": "
                     + getDisplayName(activity, prefs.getString(PREF_NUMBERS_VOICE, CONTEXT_AUTO)));
         }
+        View symbolsCard = activity.findViewById(R.id.card_symbols_voice);
+        if (symbolsCard != null) {
+            boolean two = SymbolNames.canChoose(activity);
+            symbolsCard.setVisibility(two ? View.VISIBLE : View.GONE);
+            TextView symbolsTitle = activity.findViewById(R.id.tv_symbols_voice_title);
+            if (two && symbolsTitle != null) {
+                String chosen = prefs.getString(SymbolNames.PREF_VOICE, CONTEXT_AUTO);
+                List<VoiceOption> options = symbolOptions(activity);
+                String label = options.get(0).label;
+                for (VoiceOption option : options) {
+                    label = option.key.equals(chosen) ? option.label : label;
+                }
+                symbolsTitle.setText(activity.getString(R.string.symbols_voice_title) + ": " + label);
+            }
+        }
         TextView emojisTitle = activity.findViewById(R.id.tv_emojis_voice_title);
         if (emojisTitle != null) {
             emojisTitle.setText(activity.getString(R.string.emojis_voice_title) + ": "
-                    + getDisplayName(activity, prefs.getString(PREF_EMOJIS_VOICE, CONTEXT_AUTO)));
+                    + labelOf(emojiOptions(activity), prefs.getString(PREF_EMOJIS_VOICE, CONTEXT_AUTO)));
         }
     }
 }

@@ -20,12 +20,10 @@ final class VoiceNetworks {
 
     /** An installed Premium voice and its folder. */
     static final class Entry {
-        final VoiceCatalog.InstalledVoice voice;
         final File folder;
         final String label;
 
-        Entry(VoiceCatalog.InstalledVoice voice, File folder, String label) {
-            this.voice = voice;
+        Entry(File folder, String label) {
             this.folder = folder;
             this.label = label;
         }
@@ -44,18 +42,76 @@ final class VoiceNetworks {
             }
             File folder = new File(new File(new File(dataDir, "voices"), v.langDirName), v.folderId);
             if (new File(folder, "units.bin").isFile()) {
-                out.add(new Entry(v, folder, VoiceSelectorHelper.pickerLabel(context, v)));
+                out.add(new Entry(folder, VoiceSelectorHelper.pickerLabel(context, v)));
             }
         }
         return out;
+    }
+
+    /** False while the main voice is a neural one and no other voice in use is Premium: the networks would change nothing. */
+    static boolean matterNow(Context context) {
+        if (!NeuralVoices.isNeural(VoiceSelectorHelper.getDefaultPrimaryVoice(context)) || VoiceSettings.isEnabled(context)) {
+            return true;
+        }
+        android.content.SharedPreferences prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(context);
+        for (String voice : new String[]{VoiceSelectorHelper.resolveSecondaryVoice(context),
+                prefs.getString("voice_for_numbers", null), prefs.getString("voice_for_emojis", null)}) {
+            if (voice != null && (FasihQualityHelper.premiumFolder(context, voice, true) != null
+                    || FasihQualityHelper.premiumFolder(context, voice, false) != null)) {
+                return true;
+            }
+        }
+        for (String voice : ScriptVoices.inUse(context)) {
+            if (FasihQualityHelper.premiumFolder(context, voice, false) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean isOn(File folder) {
         return new File(folder, ON_FILE).isFile() && hasNetwork(folder);
     }
 
+    /**
+     * The networks the engine uses (NET_VERSION in us_core.cpp). 2, Riad 3.0: learned four times longer; 3, Riad 3.1:
+     * learned with the exact pitch at the units' edges. One learned before is learned again.
+     */
+    static final int NET_VERSION = 3;
+    private static final int NET_MAGIC = 0x314E4A46;   // "FJN1"
+
+    /** A network the engine will use: learned, and by the current way of learning. */
     static boolean hasNetwork(File folder) {
-        return new File(folder, NET_FILE).length() > 1024;
+        return netVersion(folder) == NET_VERSION;
+    }
+
+    /** A network learned by an earlier version of Fasih, which the engine no longer uses until it is learned again. */
+    static boolean hasOldNetwork(File folder) {
+        int v = netVersion(folder);
+        return v > 0 && v < NET_VERSION;
+    }
+
+    /** The version written in join.fasihnet, 0 when there is none or it cannot be read. */
+    private static int netVersion(File folder) {
+        File f = new File(folder, NET_FILE);
+        if (f.length() <= 1024) {
+            return 0;
+        }
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] h = new byte[8];
+            int n = 0;
+            while (n < 8) {
+                int r = in.read(h, n, 8 - n);
+                if (r < 0) {
+                    return 0;
+                }
+                n += r;
+            }
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            return b.getInt(0) == NET_MAGIC ? b.getInt(4) : 0;
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     /** Switches the network on (it must have been learned) or off; what was learned is kept either way. */

@@ -16,10 +16,6 @@ public final class BilingualSegmenter {
         public final String text;
         public final String voice;
 
-        public Segment(boolean isArabic, String text) {
-            this(isArabic, text, null);
-        }
-
         public Segment(boolean isArabic, String text, String voice) {
             this.isArabic = isArabic;
             this.text = text;
@@ -88,10 +84,6 @@ public final class BilingualSegmenter {
         return (c >= '0' && c <= '9') || (c >= '\u0660' && c <= '\u0669') || (c >= '\u06F0' && c <= '\u06F9');
     }
 
-    public static boolean isEmoji(int codePoint) {
-        return EmojiPipelineHelper.isEmojiCodePoint(codePoint);
-    }
-
     /** ASCII letters and Latin letters with accents (without × and ÷). */
     public static boolean isLatinLetter(char c) {
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
@@ -100,12 +92,82 @@ public final class BilingualSegmenter {
         if (c >= '\u00C0' && c <= '\u024F') {
             return c != '\u00D7' && c != '\u00F7';
         }
-        return c >= '\u1E00' && c <= '\u1EFF';
+        return c >= '\u1E00' && c <= '\u1EFF' || c >= '\u0370' && secondaryScript != null && isOfSecondaryScript(c);
+    }
+
+    /** True for a letter outside Latin that the secondary voice reads. */
+    static boolean isOfSecondaryVoice(char c) {
+        return c >= '\u0370' && secondaryScript != null && isOfSecondaryScript(c);
+    }
+
+    /**
+     * The language of the secondary voice when it is written in letters of its own ("hi", "ko", "ja", "ru" for all that
+     * use the Cyrillic ones, "ka", "el", "si", "zh"), else null: it reads its letters in an Arabic text, as the others do the Latin ones.
+     */
+    private static volatile String secondaryScript;
+
+    static void setSecondaryVoice(String voice) {
+        NeuralVoices.Spec s = NeuralVoices.find(voice);
+        String code = s != null && !s.arabic ? scriptCode(s.language()) : "";
+        if (s == null && voice != null && !voice.isEmpty() && FasihCache.app() != null) {
+            code = scriptCode(LatinTextNormalizer.languageOfVoice(FasihCache.app(), voice));
+        }
+        secondaryScript = ScriptVoices.isCode(code) ? code : null;
+    }
+
+    /** Whether the secondary voice reads the letters that {@code script} stands for. */
+    static boolean secondaryReads(String script) {
+        return script.equals(secondaryScript);
+    }
+
+    /** The language that stands for the letters of a language folder: "ru" for all that use the Cyrillic ones. */
+    static String scriptCode(String language) {
+        if ("tatar".equalsIgnoreCase(language)) {
+            return "ru";
+        }
+        String code = SymbolNames.code(language);
+        return "ne".equals(code) ? "hi" : "ru|uk|be|ky|mk|sr".contains(code) ? "ru" : code;
+    }
+
+    private static boolean isOfSecondaryScript(char c) {
+        return isOfScript(secondaryScript, c);
+    }
+
+    /** The characters that Chinese and Japanese share. */
+    static boolean isHan(char c) {
+        return c == '\u3005' || c >= '\u3400' && c <= '\u4DBF' || c >= '\u4E00' && c <= '\u9FFF' || c >= '\uF900' && c <= '\uFAFF';
+    }
+
+    /** Whether {@code c} is a letter of the writing system that {@code script} stands for. */
+    static boolean isOfScript(String script, char c) {
+        if ("hi".equals(script)) {
+            return c >= '\u0900' && c <= '\u097F' && c != '\u0964' && c != '\u0965' && (c < '\u0966' || c > '\u096F');
+        }
+        if ("ru".equals(script)) {
+            return c >= '\u0400' && c <= '\u052F' && (c < '\u0482' || c > '\u0489');
+        }
+        if ("ka".equals(script)) {
+            return c >= '\u10A0' && c <= '\u10FF' || c >= '\u1C90' && c <= '\u1CBF';
+        }
+        if ("ko".equals(script)) {
+            return c >= '\uAC00' && c <= '\uD7AF' || c >= '\u1100' && c <= '\u11FF' || c >= '\u3130' && c <= '\u318F';
+        }
+        if ("el".equals(script)) {
+            return c >= '\u0370' && c <= '\u03FF' && c != '\u037E' && c != '\u0387' || c >= '\u1F00' && c <= '\u1FFF';
+        }
+        if ("si".equals(script)) {
+            return c >= '\u0D80' && c <= '\u0DFF' && c != '\u0DF4';
+        }
+        if ("zh".equals(script)) {
+            return isHan(c) || c >= '\u3105' && c <= '\u312F';
+        }
+        return "ja".equals(script) && (c >= '\u3041' && c <= '\u30FF' || c >= '\u31F0' && c <= '\u31FF' || c == '\u3005'
+                || c >= '\u3400' && c <= '\u4DBF' || c >= '\u4E00' && c <= '\u9FFF' || c >= '\uFF66' && c <= '\uFF9F');
     }
 
     /** True when the next word after {@code pos} (skipping spaces and - / :) is Latin. */
     /**
-     * Fasih 2.2 (issue #3 of the add-on): the number of a list item whose text is in English ("1. Open file",
+     * The number of a list item whose text is in English ("1. Open file",
      * "2) Save") is read by the English voice with its item, not «واحد» and then "Open file". Only a number that
      * starts its line, followed by "." or ")" and a Latin word.
      */
@@ -170,10 +232,6 @@ public final class BilingualSegmenter {
             end = next;
         }
         return end;
-    }
-
-    public static List<Segment> splitByScript(String text) {
-        return split(null, text, "Zayd");
     }
 
     public static String toAsciiDigits(String text) {
@@ -265,20 +323,21 @@ public final class BilingualSegmenter {
         boolean readEmojis = true;
         String numberVoice = AUTO;
         String emojiVoice = AUTO;
+        boolean emojiInMain = false;
         if (context != null) {
             try {
                 SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
                 useBilingual = prefs.getBoolean("use_bilingual", true);
                 readEmojis = prefs.getBoolean("read_emojis", true);
                 numberVoice = prefs.getString("voice_for_numbers", AUTO);
-                emojiVoice = prefs.getString("voice_for_emojis", AUTO);
+                emojiVoice = readEmojis && EmojiPipelineHelper.hasEmoji(text) ? EmojiPipelineHelper.voice(context) : AUTO;
                 if (!AUTO.equalsIgnoreCase(numberVoice)) {
                     String resolved = VoiceCatalog.resolveEngineVoiceName(context, numberVoice);
                     numberVoice = resolved != null ? resolved : AUTO;
                 }
-                if (!AUTO.equalsIgnoreCase(emojiVoice)) {
-                    String resolved = VoiceCatalog.resolveEngineVoiceName(context, emojiVoice);
-                    emojiVoice = resolved != null ? resolved : AUTO;
+                if (!AUTO.equalsIgnoreCase(numberVoice) && VoiceCatalog.isArabicVoice(context, numberVoice)
+                        && NumberRoutingHelper.latinContext(text)) {
+                    numberVoice = AUTO;   // an English text keeps its numbers in English
                 }
             } catch (Throwable ignored) {
                 // Keep whatever was read before the failure.
@@ -302,6 +361,9 @@ public final class BilingualSegmenter {
         if (PausePunctuationHelper.shouldPreferSecondaryEmoji(text)) {
             script = SCRIPT_SECONDARY;
         }
+        if (readEmojis && AUTO.equalsIgnoreCase(emojiVoice) && EmojiPipelineHelper.hasEmoji(text)) {
+            emojiInMain = EmojiPipelineHelper.inMainVoice(context);
+        }
         StringBuilder buf = new StringBuilder(text.length());
         int len = text.length();
         int current = SCRIPT_NONE;
@@ -315,7 +377,15 @@ public final class BilingualSegmenter {
                         buf.append(' ');
                     }
                 } else if (AUTO.equalsIgnoreCase(emojiVoice)) {
-                    if (script == SCRIPT_SECONDARY && useBilingual) {
+                    if (script == SCRIPT_SECONDARY && useBilingual && emojiInMain && EmojiPipelineHelper.isNamedEmoji(emoji)) {
+                        // in foreign text too the main voice says it, in Arabic; named when the segment is prepared
+                        if (current == SCRIPT_SECONDARY && buf.length() > 0) {
+                            segments.add(new Segment(false, buf.toString(), secondary));
+                            buf.setLength(0);
+                        }
+                        buf.append(emoji);
+                        current = SCRIPT_ARABIC;
+                    } else if (script == SCRIPT_SECONDARY && useBilingual) {
                         if (current == SCRIPT_ARABIC && buf.length() > 0) {
                             segments.add(new Segment(true, buf.toString(), primary));
                             buf.setLength(0);
@@ -330,9 +400,18 @@ public final class BilingualSegmenter {
                         buf.append(DictionaryManager.replaceEmojis(emoji));
                         current = SCRIPT_ARABIC;
                     }
+                } else if (script == SCRIPT_SECONDARY && useBilingual && emojiVoice.equalsIgnoreCase(secondary)
+                        && !EmojiPipelineHelper.saysInArabic(context, emojiVoice)) {
+                    // the voice of the text around it: one sentence, not three pieces
+                    if (current == SCRIPT_ARABIC && buf.length() > 0) {
+                        segments.add(new Segment(true, buf.toString(), primary));
+                        buf.setLength(0);
+                    }
+                    buf.append(emoji);
+                    current = SCRIPT_SECONDARY;
                 } else {
                     flush(segments, buf, current, primary, secondary);
-                    segments.add(new Segment(VoiceCatalog.isArabicVoice(context, emojiVoice), emoji, emojiVoice));
+                    segments.add(new Segment(EmojiPipelineHelper.saysInArabic(context, emojiVoice), emoji, emojiVoice));
                     current = SCRIPT_NONE;
                 }
                 i = emojiEnd;
