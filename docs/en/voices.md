@@ -1,8 +1,8 @@
 # Voices trained by Planet Blind Tech
 
-This page lists all the voices our team has trained, and all of them are available in Fasih for Android. The Arabic voices are also available in the [Fasih add-on](https://github.com/riadassoum/Fasih) for the NVDA screen reader on Windows and in the [Fasih app for iOS](https://testflight.apple.com/join/TT6pD5be), where Zayd comes in a version that Riad Assoum retrained with the Fasih recipe.
+This page lists all the voices our team has trained, and all of them are available in Fasih for Android. Zayd, Aseel, Reem and Aisha are also available, in Compact quality, in the [Fasih add-on](https://github.com/riadassoum/Fasih) for the NVDA screen reader on Windows and in the [Fasih app for iOS](https://testflight.apple.com/join/TT6pD5be), where Zayd comes in a version that Riad Assoum retrained with the Fasih recipe.
 
-Our current Arabic voices are in Compact quality, and our English voices Adam and Amy come in both Compact and Premium quality. We will train our next voices in both qualities.
+The Arabic voices Reem, Hamza and Amer, the English voices Adam and Amy, and the French voice Yves come in both Compact and Premium quality. We trained Zayd, Aseel and Aisha in Compact quality.
 
 The other Fasih voices were trained by Riad Assoum and are documented in the [Fasih repository](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md). We only host their Android packages.
 
@@ -31,13 +31,45 @@ A male voice in Modern Standard Arabic, trained on synthetic data generated with
 
 A female voice in Modern Standard Arabic, trained on synthetic data generated with the open-source SILMA Arabic TTS v1 model (Apache 2.0). The data has 5,495 audio clips, about 6.1 hours.
 
-[Listen to a sample of Reem](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Reem/Reem.mp3)
+The voice comes in Compact and Premium quality, both trained on this data. The Premium package is about 117 MB and is on [the releases page](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
+
+[Listen to a sample of Reem (Compact)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Reem/Reem.mp3)
+
+[Listen to a sample of Reem (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Premium/Reem-Premium.mp3)
 
 ### Aisha
 
 A calm, composed female voice, trained on synthetic data generated with the open-source SILMA Arabic TTS v1 model (Apache 2.0). The data has 5,693 audio clips, about 8.55 hours.
 
 [Listen to a sample of Aisha](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Aisha/Aisha.mp3)
+
+### Hamza
+
+A male voice in Modern Standard Arabic, calm and warm.
+
+- **Dataset:** trained on about 12.4 hours of cleaned recordings: 9,648 audio clips we generated with Gemini TTS from fully diacritized Modern Standard Arabic sentences.
+- **Compact:** its Android package is about 35 MB.
+- **Premium:** its package is about 195 MB.
+
+The Compact Android package is in [the voice's folder](../../voices/Arabic/Hamza), and the computer packages (Compact for the Fasih add-on, and Premium for computers and Android) are on [the releases page](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
+
+[Listen to a sample of Hamza (Compact)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Hamza/Hamza.mp3)
+
+[Listen to a sample of Hamza (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Premium/Hamza-Premium.mp3)
+
+### Amer
+
+A male voice in Modern Standard Arabic, clear and calm.
+
+- **Dataset:** trained on about 12.3 hours of cleaned recordings: 9,648 audio clips we generated with Gemini TTS from fully diacritized Modern Standard Arabic sentences.
+- **Compact:** its Android package is about 33 MB.
+- **Premium:** its package is about 199 MB.
+
+The Compact Android package is in [the voice's folder](../../voices/Arabic/Amer), and the computer packages (Compact for the Fasih add-on, and Premium for computers and Android) are on [the releases page](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
+
+[Listen to a sample of Amer (Compact)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Amer/Amer.mp3)
+
+[Listen to a sample of Amer (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Premium/Amer-Premium.mp3)
 
 ## 3. Adam (English)
 
@@ -68,6 +100,20 @@ The Compact Android package is in [the voice's folder](../../voices/English/Amy)
 
 [Listen to a sample of Amy (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/English/Premium/Amy-Premium.mp3)
 
+## 5. Yves (French)
+
+A male voice in standard French, calm and clear.
+
+- **Dataset:** trained on about 13.2 hours of cleaned recordings: 9,750 audio clips we generated with Gemini TTS from French sentences of the [SIWIS](https://datashare.ed.ac.uk/handle/10283/2353) database (CC BY 4.0).
+- **Compact:** its Android package is about 39 MB.
+- **Premium:** its package is about 205 MB.
+
+The Compact Android package is in [the voice's folder](../../voices/French/Yves), and the computer packages (Compact for the Fasih add-on, and Premium for computers and Android) are on [the releases page](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
+
+[Listen to a sample of Yves (Compact)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/French/Yves/Yves.mp3)
+
+[Listen to a sample of Yves (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/French/Premium/Yves-Premium.mp3)
+
 ## Premium versions of Zayd and Aseel
 
 Riad Assoum trained Premium versions of Zayd and Aseel from our team's data. They are documented in the [Fasih repository](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md).
@@ -77,3 +123,5 @@ Riad Assoum trained Premium versions of Zayd and Aseel from our team's data. The
 All these voices are licensed under the same license as the app, the [GNU General Public License version 3](../../LICENSE), except Adam, which is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), the license under which the author of its training data (RyanSpeech) publishes it. Adam is for personal, research and educational non-commercial use only, and is not covered by the GPL. See [its license file](../../voices/English/Adam/LICENSE.md).
 
 Amy is also for non-commercial use only, and is not covered by the GPL. See [its license file](../../voices/English/Amy/LICENSE.md).
+
+Hamza, Amer and Yves are for non-commercial use only as well, and are not covered by the GPL. See the license files of [Hamza](../../voices/Arabic/Hamza/LICENSE.md), [Amer](../../voices/Arabic/Amer/LICENSE.md) and [Yves](../../voices/French/Yves/LICENSE.md).
