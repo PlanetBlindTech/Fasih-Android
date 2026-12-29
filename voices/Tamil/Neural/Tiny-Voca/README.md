@@ -1,0 +1,15 @@
+# Tiny Voca voices for Fasih: Tamil
+
+Small neural voices built on [Tiny Voca](https://github.com/n4ze3m/tiny-voca), the architecture by n4ze3m (Apache License 2.0).
+
+- `ta.fnr` (ta1): by RL10x. Licence: CC BY 4.0. One female voice, from the AI4Bharat Rasa recordings. A large model, which may be slow on weaker phones.
+- Model: https://raw.githubusercontent.com/Smit-TV/TinyVocaAndroid/3fd6653f845bcb3dc2184224d4fbc6c5d1e14614/voices/indic-30m/model.onnx (SHA-256 `c3516acfd69279164f7d323f38f3761b7dcfb4b6a0141e93a221a244ee04bd40`)
+- Voice file: 60115700 bytes, SHA-256 `bcfcd65ea6f1f61cc793f8cbe9b8aca48e0909665899abb41dadf9acd06af24a`.
+
+Fasih downloads the model from the address above and writes the voice file on the phone from it and the small `.fnr` file here, which says where each number goes and brings what reading the text needs. `samples` has each voice as Fasih speaks it.
+
+The rules that read the text follow the front ends of [Tiny Voca Fast for Android](https://github.com/Smit-TV/TinyVocaAndroid) by Smit TV (Apache License 2.0) and of the model's author; words in other languages are read with [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (GPL 3.0 or later). The names of signs and emoji come from [Unicode CLDR](https://cldr.unicode.org) (Unicode License v3).
+
+## بالعربية
+
+أصوات Tiny Voca التاميلية لتطبيق فصيح: تضم صوتًا نسائيًا واحدًا، من تسجيلات AI4Bharat Rasa. نموذجها كبير، وقد يكون بطيئًا على الهواتف الضعيفة. وهي أصوات عصبية صغيرة الحجم مبنية على معمارية Tiny Voca من n4ze3m، وصاحب النموذج وترخيصه مذكوران أعلاه.
