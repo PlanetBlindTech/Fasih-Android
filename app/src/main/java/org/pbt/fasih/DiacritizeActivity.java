@@ -236,7 +236,8 @@ public class DiacritizeActivity extends AppCompatActivity {
             try {
                 text = readText(app, uri, name);
                 arabic = hasArabicWord(text);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.DiacritizeActivity", "The file could not be read", t);
             }
             final String loaded = text;
             final boolean hasArabic = arabic;
@@ -369,7 +370,8 @@ public class DiacritizeActivity extends AppCompatActivity {
                 return android.text.Html.fromHtml(xml.replace("\n", "<br>").replace("\t", "&#9;")).toString()
                         .replace(" ", " ");
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.DiacritizeActivity", "The Word file could not be read", t);
         }
         return null;
     }

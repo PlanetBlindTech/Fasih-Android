@@ -15,7 +15,9 @@ namespace fneural {
 class Stack {
  public:
   void load(const ModelFile& f, const Kernels& k, const std::string& name, int layers, int c, int heads, int hidden, int context);
-  void run(float* x, int rows, Work& w);              // the next rows, in place
+  // The next rows, in place. `need`: how many of the last ones are asked for; the others are only remembered, and what is
+  // left in their place means nothing (the last layer's work on them would serve nobody).
+  void run(float* x, int rows, Work& w, int need = 1 << 30);
   int seen() const { return pos_; }
   void back_to(int pos);                              // forget everything after `pos` (only without a context)
  private:
@@ -44,6 +46,9 @@ class Phonon {
   struct Request { const int32_t* ids; int count; int speaker; float temperature; uint32_t seed; };
   // the voice's frames are read once and remembered until another voice is asked for
   void prepare(int speaker, Work& w);
+  // says a little that nobody hears, once: the weights are read in, and how long a step takes here is known
+  void warm(int speaker, Work& w);
+  double step() const { return step_; }               // seconds of work for one frame of sound as seen lately; 0: not known yet
   int estimate(const int32_t* ids, int count) const;  // about how many samples the text will take
   // false from `out`: stop
   bool speak(const Request& r, const std::function<bool(std::vector<float>&, bool last)>& out, Work& w);
@@ -51,6 +56,7 @@ class Phonon {
  private:
   struct Part { int from, count, words; };
   std::vector<Part> parts(const int32_t* ids, int count) const;
+  bool one_s(const int32_t* ids, const Part& p) const; // its last word ends in one s, with no other hiss near it
   void flow(const float* z, const float* noise, float* latent, Work& w);
   void decode(const float* latent, std::vector<float>& out, Work& w);
   void start_sound();
@@ -71,7 +77,9 @@ class Phonon {
   Rows in0_, last_;
   std::unique_ptr<Pool> one_, crew_;
   std::vector<Scratch> d_scratch_;
-  int voice_{-1}, voice_rows_{0};
+  int voice_{-1}, voice_rows_{0}, coming_{-1};         // coming_: the voice whose frames are being read
+  double step_{0};
+  int64_t steps_{0};
   std::vector<float> guest_;
   int guest_rows_{0};
   std::vector<std::string> pieces_;

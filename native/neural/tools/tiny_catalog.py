@@ -25,7 +25,7 @@ for k in order:
                 "{' '.join(vs) if len(vs)<9 else ' '.join(vs[:16])+'"%s                + " %s'%(chr(10),' '.join(vs[16:]))}");''')
     for x in vs: V.append((k,x))
 json.dump(V,open('/dev/shm/rec/voices.json','w')); print(len(V),num)
-open('app/src/main/java/org/pbt/fasih/TinyCatalog.java','w').write('''package org.pbt.fasih;
+open('recon/Fasih/app/src/main/java/org/pbt/fasih/TinyCatalog.java','w').write('''package org.pbt.fasih;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;

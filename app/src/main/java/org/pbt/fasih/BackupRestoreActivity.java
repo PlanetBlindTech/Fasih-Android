@@ -358,7 +358,8 @@ public class BackupRestoreActivity extends AppCompatActivity {
                 if (in != null) {
                     contents = BackupHelper.read(in);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.BackupRestoreActivity", "The backup could not be read", t);
             }
             final BackupHelper.Contents found = contents;
             MAIN.post(() -> {
@@ -449,7 +450,8 @@ public class BackupRestoreActivity extends AppCompatActivity {
                         try {
                             BackupHelper.restoreVoiceChoices(app, contents.root.getJSONObject(BackupHelper.PART_SETTINGS));
                             BackupHelper.changed(app);
-                        } catch (Throwable ignored) {
+                        } catch (Throwable t) {
+                            android.util.Log.w("Fasih.BackupRestoreActivity", "The voices chosen in the backup were not restored", t);
                         }
                     }
                     if (VoicePackUi.alive(this) && (settings || dictionary || rules)) {

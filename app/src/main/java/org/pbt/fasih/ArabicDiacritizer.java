@@ -48,9 +48,9 @@ public class ArabicDiacritizer {
 
     /**
      * Rawi + Barq: where Rawi's confidence on any character of a word is below this, the whole word is
-     * taken from Barq (the value of Fasih for NVDA 2.1, where the two make fewer mistakes than either one).
+     * taken from Barq (measured with Barq 2026.12.29: fewer wrong words than with 0.75).
      */
-    private static final float RAWI_BARQ_GATE = 0.75f;
+    private static final float RAWI_BARQ_GATE = 0.85f;
 
     private barq barqEngine = null;
     private volatile RawiNative rawi = null;
@@ -937,7 +937,7 @@ public class ArabicDiacritizer {
             String diac = !orig.diacritics.isEmpty() ? orig.diacritics : model.diacritics;
             if (orig.diacritics.equals("\u0651")) {
                 // a shadda typed alone says nothing of the vowel: the model's is kept («عدّلت» was read with no vowel there)
-                String vowel = model.diacritics.replaceAll("[\u0651\u0652]", "");
+                String vowel = RegexCache.of("[\u0651\u0652]").matcher(model.diacritics).replaceAll("");
                 boolean inside = i + 1 < origList.size() && Character.isLetter(origList.get(i + 1).baseChar);
                 diac = "\u0651" + (vowel.isEmpty() && inside ? "\u064E" : vowel);
             }

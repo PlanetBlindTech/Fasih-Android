@@ -34,6 +34,13 @@ public class PremiumSettingsActivity extends AppCompatActivity {
         return folder != null && new File(folder, "units.bin").isFile();
     }
 
+    /** Its switches as they were at first. */
+    static void restoreDefaults(File folder) {
+        for (String flag : new String[]{IMPROVEMENTS_OFF, INTONATION_ON, WHOLE_ON}) {
+            new File(folder, flag).delete();
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -54,6 +61,7 @@ public class PremiumSettingsActivity extends AppCompatActivity {
         bind(R.id.switch_premium_improvements, new File(folder, IMPROVEMENTS_OFF), true);
         bind(R.id.switch_premium_intonation, new File(folder, INTONATION_ON), false);
         bind(R.id.switch_premium_whole_sentence, new File(folder, WHOLE_ON), false);
+        KhaledLetters.bind(this, folder.getName());
     }
 
     /** A switch kept in a file: {@code inverted} when the file means "off" (intonation.off). */

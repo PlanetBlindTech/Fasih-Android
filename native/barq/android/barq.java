@@ -321,6 +321,22 @@ public final class barq implements Closeable, AutoCloseable {
         return handle != 0L;
     }
 
+    private static boolean hasArabic(String text) {
+        final int len = text.length();
+        for (int i = 0; i < len; i++) {
+            final char c = text.charAt(i);
+            if (c >= '\u0600' &&
+                (c <= '\u06FF' ||
+                 (c >= '\u0750' && c <= '\u077F') ||
+                 (c >= '\u08A0' && c <= '\u08FF') ||
+                 (c >= '\uFB50' && c <= '\uFDFF') ||
+                 (c >= '\uFE70' && c <= '\uFEFF'))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Diacritizes an Arabic UTF-8 string using BARQ (StatCore + LightningBiIrab).
      *
@@ -330,6 +346,10 @@ public final class barq implements Closeable, AutoCloseable {
      */
     public String diacritize(String text) {
         if (text == null || text.isEmpty()) {
+            return text;
+        }
+        ensureOpen();
+        if (!hasArabic(text)) {
             return text;
         }
         lock.readLock().lock();
@@ -352,6 +372,10 @@ public final class barq implements Closeable, AutoCloseable {
      */
     public String diacritize(String text, int optFlags, int styleFlags) {
         if (text == null || text.isEmpty()) {
+            return text;
+        }
+        ensureOpen();
+        if (!hasArabic(text)) {
             return text;
         }
         lock.readLock().lock();

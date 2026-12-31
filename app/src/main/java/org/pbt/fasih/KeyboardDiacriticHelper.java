@@ -337,7 +337,36 @@ public final class KeyboardDiacriticHelper {
         int k = letterAt + 1;
         boolean list = k + 1 < text.length() && isSpace(text.charAt(k)) && isArabicLetterChar(text.charAt(k + 1))
                 && (k + 2 == text.length() || isSpace(text.charAt(k + 2)));             // أ ب ج
-        return text.charAt(letterAt) == '\u0623' && (list || LABELLED.matcher(text.substring(Math.max(0, start - 40), start)).find());
+        boolean slash = isSlashed(text, letterAt, 1) || isSlashed(text, letterAt, -1);                 // أ/ب/ج
+        return text.charAt(letterAt) == '\u0623' && (list || slash || isBracketed(text, start, letterAt) || LABELLED.matcher(text.substring(Math.max(0, start - 40), start)).find());
+    }
+
+    /** The letter has a slash and another lone letter on this side. */
+    private static boolean isSlashed(String text, int at, int step) {
+        int next = at + 2 * step;
+        int beyond = at + 3 * step;
+        return next >= 0 && next < text.length() && text.charAt(at + step) == '/' && isArabicLetterChar(text.charAt(next))
+                && (beyond < 0 || beyond >= text.length() || !isWordInterior(text.charAt(beyond)));
+    }
+
+    /** «(أ) الأول», «(أ) و(ب)»: in brackets of its own, in a text that says something else too. */
+    private static boolean isBracketed(String text, int start, int letterAt) {
+        int end = letterAt + 1;
+        if (start < 1 || OPENING.indexOf(text.charAt(start - 1)) < 0) {
+            return false;
+        }
+        while (end < text.length() && isSpace(text.charAt(end))) {
+            end++;
+        }
+        if (end >= text.length() || CLOSING.indexOf(text.charAt(end)) < 0) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            if (i != letterAt && Character.isLetterOrDigit(text.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

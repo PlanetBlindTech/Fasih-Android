@@ -30,6 +30,9 @@ public final class UserDictEngine {
     /** A letter that would make a match end inside a word. */
     private static final String AR_FOLLOWING = "[\\u0621-\\u064A\\u0670\\u0671]";
 
+    /** What makes a Latin word longer: "caf" is not in "café". */
+    private static final String LATIN_WORD = "[a-zA-Z0-9_\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F]";
+
     private static final Pattern PAT_HAS_AR_DIAC = Pattern.compile("[\\u064B-\\u0652\\u0670]");
 
     private static final char SHADDA = 'ّ';
@@ -649,8 +652,8 @@ public final class UserDictEngine {
         char first = bases.get(0);
         if (isArabicBaseLetter(first)) {
             regex.append("(?<!").append(AR_PRECEDING).append(")");
-        } else if (isAsciiWordChar(first)) {
-            regex.append("(?<![a-zA-Z0-9_])");
+        } else if (isAsciiWordChar(first) || isAccentedLatin(first)) {
+            regex.append("(?<!").append(LATIN_WORD).append(")");
         }
         for (int i = 0; i < bases.size(); i++) {
             char c = bases.get(i);
@@ -691,8 +694,8 @@ public final class UserDictEngine {
         char last = bases.get(bases.size() - 1);
         if (isArabicBaseLetter(last)) {
             regex.append("(?!").append(AR_STRIP_CLASS).append("*").append(AR_FOLLOWING).append(")");
-        } else if (isAsciiWordChar(last)) {
-            regex.append("(?![a-zA-Z0-9_])");
+        } else if (isAsciiWordChar(last) || isAccentedLatin(last)) {
+            regex.append("(?!").append(LATIN_WORD).append(")");
         }
         try {
             // Keys without Arabic letters match case-insensitively.
@@ -794,6 +797,10 @@ public final class UserDictEngine {
 
     private static boolean isArabicDiacritic(char c) {
         return (c >= 'ً' && c <= 'ٟ') || c == 'ٰ';
+    }
+
+    private static boolean isAccentedLatin(char c) {
+        return c >= '\u00C0' && c <= '\u024F' && c != '\u00D7' && c != '\u00F7';
     }
 
     private static boolean isAsciiWordChar(char c) {

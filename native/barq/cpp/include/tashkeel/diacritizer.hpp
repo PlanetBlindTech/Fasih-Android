@@ -13,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -142,6 +143,11 @@ enum MorphClass : uint8_t {
     MC_OTHER = 11
 };
 
+struct ImageDeleter {
+    size_t bytes = 0;
+    void operator()(uint8_t* p) const;
+};
+
 class Diacritizer {
 public:
     Diacritizer();
@@ -152,6 +158,8 @@ public:
 
     bool load(const std::string& model_path, std::string* err_msg = nullptr);
     void unload();
+    // Writes the decoded model image: a larger file with the same contents that load() maps without decoding anything.
+    bool save_unpacked(const std::string& path, std::string* err_msg = nullptr) const;
     bool is_loaded() const { return mapped_ptr_ != nullptr || owned_buf_ != nullptr; }
 
     struct RunOptions {
@@ -192,13 +200,16 @@ public:
     bool has_v9_neural() const { return neural_irab_.valid(); }
 
     int32_t weight(uint32_t id) const {
+        std::shared_lock<std::shared_mutex> lk(state_mu_);
         if (id < NUM_WEIGHTS) return weights_[id];
         if (id >= 100 && id < 100 + NUM_V7_WEIGHTS) return v7_weights_[id - 100];
         if (id >= 200 && id < 200 + NUM_V8_WEIGHTS) return v8_weights_[id - 200];
         if (id >= 300 && id < 300 + NUM_V9_WEIGHTS) return v9_weights_[id - 300];
         return 0;
     }
+    // Waits for the calls in progress; calls that start later see the new weight.
     bool set_weight(uint32_t id, int32_t v) {
+        std::unique_lock<std::shared_mutex> lk(state_mu_);
         if (id < NUM_WEIGHTS) {
             weights_[id] = v;
             if (id == W_TRANS) rebuild_trans_scaled();
@@ -213,6 +224,38 @@ public:
         }
         if (id >= 200 && id < 200 + NUM_V8_WEIGHTS) {
             v8_weights_[id - 200] = v;
+            bump_cache_epoch();
+            return true;
+        }
+        if (id == 409) {
+            derive_ = v != 0;
+            bump_cache_epoch();
+            return true;
+        }
+        if (id == 408) {
+            pair_scores_ = v != 0;
+            return true;
+        }
+        if (id == 407) {
+            rule_gate_ = v;
+            bump_cache_epoch();
+            return true;
+        }
+        if (id == 406) {
+            quran_ = v != 0;
+            return true;
+        }
+        if (id == 405) {
+            case_rules_ = v;
+            return true;
+        }
+        if (id == 404) {
+            core_fill_ = v != 0;
+            bump_cache_epoch();
+            return true;
+        }
+        if (id >= 400 && id <= 403) {
+            (id == 400 ? core_weight_ : id == 401 ? core_replace_ : id == 402 ? end_min_ : end_pen_) = v;
             bump_cache_epoch();
             return true;
         }
@@ -234,10 +277,6 @@ public:
     }
     bool preserve_input_diac() const { return preserve_input_diac_.load(std::memory_order_relaxed); }
     void set_style_flags(uint32_t flags) { style_flags_.store(flags, std::memory_order_relaxed); }
-    // Keep only the pass-2 laws that rewrite the inside of a word. Where a law changed nothing but the
-    // final vowel of a word, the decoder's own choice is kept for that word.
-    void set_core_only_overrides(bool v) { core_only_overrides_ = v; }
-    bool core_only_overrides() const { return core_only_overrides_; }
     uint32_t style_flags() const { return style_flags_.load(std::memory_order_relaxed); }
 
     struct V9DumpToken {
@@ -357,20 +396,36 @@ private:
     };
 
     uint32_t lookup_relaxed(const uint8_t* syms, size_t n, int& repl_pos, uint8_t& repl_sym) const;
+    // One part of a long text. The words around [from, to) are read as context but not written.
+    struct TextPart {
+        size_t from = 0;                     // byte offsets in the text that is passed along
+        size_t to = 0;
+        uint32_t tok_from = 0;
+        uint32_t tok_to = 0;
+        int votes_before = 0;                // sukun votes of the parts before this one
+        int votes = 0;                       // votes of this part
+        int fixed_sign = 2;                  // not 2: use this majority instead of the running one
+        int used_sign = 0;
+        bool touched[2] = {false, false};    // a majority against / for the sukun would change something here
+    };
+    std::string diacritize_long(const char* text, size_t len, const RunOptions& opts) const;
     std::string diacritize_internal(const char* utf8_text, size_t len,
                                     const RunOptions& opts,
                                     std::vector<Irab2DumpSample>* dump_out,
                                     const std::vector<std::array<uint8_t, MAX_WORD_LEN>>* gold_diacs,
                                     std::vector<Core2DumpSample>* core2_dump_out = nullptr,
                                     uint32_t* core2_group_id = nullptr,
-                                    std::vector<V9DumpToken>* v9_dump_out = nullptr) const;
+                                    std::vector<V9DumpToken>* v9_dump_out = nullptr,
+                                    TextPart* part = nullptr) const;
     bool has_stem_in_fst(const uint8_t* s, size_t stem_len) const;
     void emit_stem(Ctx& ctx, Token& tok, uint32_t stem_id, size_t pre_len, const uint8_t* pre_diac,
                    bool has_al, size_t suf_idx, int32_t penalty, uint8_t extra_flags,
                    int repl_pos, uint8_t repl_sym, bool restore_spelling) const;
     bool analyze_morph(Ctx& ctx, Token& tok, bool restore_spelling) const;
+    bool derive_unknown(Ctx& ctx, Token& tok) const;
     void build_oov(Ctx& ctx, Token& tok) const;
     void expand_cases(Ctx& ctx, Token& tok) const;
+    void add_likely_ending(Ctx& ctx, size_t i, const float* end_lp) const;
     void build_candidates(Ctx& ctx, Token& tok, bool restore_spelling) const;
     void finalize_cand(Cand& c, const uint8_t* syms, size_t n, const SurfaceInfo& si, uint8_t has_noun_lex, bool forbid_suffix = false) const;
 
@@ -380,7 +435,8 @@ private:
                                int32_t max_emis_gap, bool force_synth) const;
     void apply_pass2_grammar(const Ctx& ctx, const std::vector<ValencyInfo>& tok_val,
                              std::vector<uint32_t>& chosen, std::vector<int32_t>& override_idx,
-                             std::vector<Cand>& override_cands) const;
+                             std::vector<Cand>& override_cands,
+                             TextPart* part) const;
     void apply_post_rules(const Ctx& ctx, const std::vector<ValencyInfo>& tok_val,
                           std::vector<uint32_t>& chosen, std::vector<int32_t>& override_idx,
                           std::vector<Cand>& override_cands) const;
@@ -514,7 +570,12 @@ private:
 
     void* mapped_ptr_ = nullptr;
     size_t mapped_size_ = 0;
-    std::unique_ptr<uint8_t[]> owned_buf_;
+    size_t image_size_ = 0;      // without the checksum behind an unpacked image
+    // Zero-filled pages straight from the OS: untouched until the decoder threads write them.
+    using ImageBuf = std::unique_ptr<uint8_t[], ImageDeleter>;
+    static ImageBuf alloc_image(size_t bytes, bool huge = true);
+    void release_mapping();
+    ImageBuf owned_buf_;
     size_t owned_size_ = 0;
 #ifdef _WIN32
     void* win_file_ = nullptr;
@@ -576,13 +637,27 @@ private:
     int32_t v8_weights_[NUM_V8_WEIGHTS];
     int32_t v9_weights_[NUM_V9_WEIGHTS];
     NeuralIrabModel neural_irab_;
+    bool quran_ = true;            // quoted verses are read as the Quran has them
+    int32_t case_rules_ = 3;        // 1: subject of a passive marked by the user; 2: object after a prohibition
+    bool core_fill_ = true;         // give the pronoun of a word its vowel where the lexicon lacks it
+    int32_t end_min_ = -1500;       // log-probability (x 1000) from which the network may add an ending; 0 = never
+    int32_t end_pen_ = 1000;        // what such an ending costs
+    bool derive_ = true;           // unknown words are read from the known words they are made of
+    bool pair_scores_ = false;     // scores of neighbouring words also with a network that chooses readings
+    int32_t rule_gate_ = 4000;     // a grammar rule yields when the network prefers its own reading by more; 0 = never
+    int32_t core_weight_ = 2000;    // weight of the readings chosen by the network
+    int32_t core_replace_ = 500;   // share of the earlier score of a reading that they replace
     std::atomic<bool> restore_spelling_{true};
     std::atomic<bool> preserve_input_diac_{false};
     std::atomic<uint32_t> style_flags_{0};
-    bool core_only_overrides_ = true;
+    // Shared by every running diacritize() call, exclusive for load(), unload() and set_weight().
+    mutable std::shared_mutex state_mu_;
     struct WorkerPool;
-    mutable std::mutex pool_mu_;
-    mutable std::unique_ptr<WorkerPool> pool_;
+    mutable std::atomic<WorkerPool*> pool_{nullptr};
+    WorkerPool* worker_pool() const;
+    void drop_pool();
+    bool load_model(const std::string& model_path, std::string* err_msg);
+    void unload_model();
 };
 
 }

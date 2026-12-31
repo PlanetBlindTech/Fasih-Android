@@ -119,7 +119,7 @@ public final class VoiceSelectorHelper {
         return null;
     }
 
-    /** The installed Persian or Urdu voice that {@code name} refers to, or null: a main voice that reads by its own rules. */
+    /** The installed Persian, Urdu or Kurdish voice that {@code name} refers to, or null: a main voice that reads by its own rules. */
     private static String ownRuled(Context context, String name) {
         NeuralVoices.Spec s = NeuralVoices.find(name);
         return s != null && s.ownRules() && NeuralEngine.isSupported() && NeuralPackage.isInstalled(context, s.pack) ? s.id : null;
@@ -194,8 +194,9 @@ public final class VoiceSelectorHelper {
                 List<VoiceCatalog.InstalledVoice> installed = VoiceCatalog.getInstalledArabicVoices(context);
                 if (!installed.isEmpty()) {
                     String explicit = matchInstalledArabic(installed, requested);
-                    if (explicit != null && !isScreenReader(context, callerUid)
-                            && isExternalChoice(context, explicit, callerUid)) {
+                    if (explicit != null && (isScreenReader(context, callerUid)
+                            ? ReaderVoices.isChosen(context, callerUid, explicit)
+                            : isExternalChoice(context, explicit, callerUid))) {
                         return explicit;
                     }
                     return getDefaultPrimaryVoice(context);
@@ -312,6 +313,8 @@ public final class VoiceSelectorHelper {
         requestReadsAll = value;
     }
 
+    /** The voice handed to each app as a default, and when: Android asks for it and loads it one after the other. */
+    private static final java.util.Map<Integer, Object[]> HANDED = new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile String handedDefault;
     private static volatile long handedDefaultAt;
 
@@ -319,6 +322,41 @@ public final class VoiceSelectorHelper {
     public static void noteHandedDefault(String name) {
         handedDefault = name;
         handedDefaultAt = android.os.SystemClock.uptimeMillis();
+        int uid = callingUid();
+        if (uid != NO_UID && name != null) {
+            HANDED.put(uid, new Object[]{name, handedDefaultAt});
+        }
+    }
+
+    /** An app asks for the voices or the language: a screen reader that does so for the first time is starting. */
+    static void noteContact() {
+        int uid = callingUid();
+        if (uid != NO_UID) {
+            ReaderVoices.seen(uid, android.os.SystemClock.uptimeMillis());
+        }
+    }
+
+    /** Whether {@code name}, loaded now by the app, is the default it was just handed (setLanguage). */
+    private static boolean isHanded(int uid, String name) {
+        Object[] handed = HANDED.get(uid);
+        if (handed == null || name == null || !name.trim().equalsIgnoreCase((String) handed[0])
+                || android.os.SystemClock.uptimeMillis() - (Long) handed[1] >= 3000) {
+            return false;
+        }
+        HANDED.remove(uid);
+        return true;
+    }
+
+    /** The voice to prepare for a voice that an app has loaded: the one it will be read with. */
+    static String loadedVoice(Context context, String name) {
+        try {
+            VoiceCatalog.InstalledVoice voice = VoiceCatalog.findInstalled(context, name);
+            if (voice != null && ReaderVoices.isChosenByAny(context, voice.engineName)) {
+                return voice.engineName;
+            }
+        } catch (Throwable ignored) {
+        }
+        return resolveVoice(context, name);
     }
 
     /** True for the names onGetDefaultVoiceNameFor can return: the user's default and the latest voice of each language. */
@@ -338,13 +376,18 @@ public final class VoiceSelectorHelper {
      * so the choice is kept for that app only.
      */
     public static void recordValidatedVoice(Context context, String name) {
+        int uid = callingUid();
+        if (isScreenReader(context, uid)) {
+            recordScreenReaderVoice(context, name, uid, isHanded(uid, name));
+            return;
+        }
         String pending = handedDefault;
         if (pending != null && pending.equalsIgnoreCase(name == null ? "" : name.trim())
                 && android.os.SystemClock.uptimeMillis() - handedDefaultAt < 3000) {
             handedDefault = null;                       // setLanguage(): the default being loaded
             return;
         }
-        record(context, name, false, callingUid());
+        record(context, name, false, uid);
     }
 
     /**
@@ -422,10 +465,6 @@ public final class VoiceSelectorHelper {
         if (context == null || name == null) {
             return;
         }
-        if (isScreenReader(context, uid)) {
-            recordScreenReaderChoice(context, name, uid);
-            return;
-        }
         try {
             VoiceCatalog.InstalledVoice voice = null;
             for (VoiceCatalog.InstalledVoice candidate : VoiceCatalog.getInstalledAllVoices(context)) {
@@ -446,17 +485,48 @@ public final class VoiceSelectorHelper {
         }
     }
 
-    /** True when the app with {@code uid} (or, with no identity, some app) chose {@code voice} by name. */
+    /**
+     * A voice that a screen reader loads: the default of a language ({@code handed}), which follows the choices made in
+     * Fasih, or one that the person set in the reader itself, with its own control for voices.
+     */
+    private static void recordScreenReaderVoice(Context context, String name, int uid, boolean handed) {
+        try {
+            VoiceCatalog.InstalledVoice voice = VoiceCatalog.findInstalled(context, name == null ? null : name.trim());
+            if (voice == null) {
+                return;
+            }
+            if (handed) {
+                ReaderVoices.handed(context, uid, voice.engineName);
+                if (!voice.isArabic) {
+                    SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+                    Set<String> choices = new HashSet<>(prefs.getStringSet(PREF_SCREEN_READER_CHOICES, new HashSet<String>()));
+                    if (isLanguageDefault(context, voice) && choices.remove(choiceKey(voice.engineName, uid))) {
+                        prefs.edit().putStringSet(PREF_SCREEN_READER_CHOICES, choices).apply();
+                    }
+                }
+                return;
+            }
+            boolean chosen = ReaderVoices.named(context, uid, voice.isArabic ? "Arabic" : voice.langDirName, voice.engineName,
+                    android.os.SystemClock.uptimeMillis());
+            if (!voice.isArabic) {
+                recordScreenReaderChoice(context, name, uid, chosen);
+            } else if (chosen) {
+                ReaderVoices.choose(context, uid, voice.engineName);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * A non-Arabic voice a screen reader chose by name (a screen reader with its own voice for each language).
      * Kept apart from the choices of other apps: it only decides whether the screen reader's English text
      * goes to that voice or to the user's bilingual voice.
      */
-    private static void recordScreenReaderChoice(Context context, String name, int uid) {
+    private static void recordScreenReaderChoice(Context context, String name, int uid, boolean chosen) {
         try {
             for (VoiceCatalog.InstalledVoice candidate : VoiceCatalog.getInstalledSecondaryVoices(context)) {
                 if (candidate.isNamed(name.trim())) {
-                    if (isLanguageDefault(context, candidate)) {
+                    if (!chosen && isLanguageDefault(context, candidate)) {
                         return;                         // the default it was handed, not a choice
                     }
                     SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
@@ -493,6 +563,7 @@ public final class VoiceSelectorHelper {
         return chosen != null && chosen.contains(choiceKey(voice.engineName, uid));
     }
 
+    /** True when the app with {@code uid} (or, with no identity, some app) chose {@code voice} by name. */
     private static boolean isExternalChoice(Context context, String voice, int uid) {
         Set<String> choices = PreferenceManager.getDefaultSharedPreferences(context)
                 .getStringSet(PREF_EXTERNAL_CHOICES, null);
@@ -526,7 +597,7 @@ public final class VoiceSelectorHelper {
 
     /**
      * "Zayd, Compact, Arabic" / "Arthur, Premium, English": the voice's name, its quality when known and its
-     * language, with the interface language's list separator.
+     * language, with the interface language's list separator; for a voice of a package, {@link #nameAndDetails}.
      */
     static boolean isBilingualInstalled(Context context, VoiceCatalog.InstalledVoice voice) {
         return voice != null && ("ArabicEnglish".equalsIgnoreCase(voice.langDirName)
@@ -543,10 +614,9 @@ public final class VoiceSelectorHelper {
         if (VoicePackage.isId(voice.folderId)) {
             return voice.displayName;
         }
-        NeuralVoices.Spec tiny = NeuralVoices.find(voice.engineName);
-        if (tiny != null && tiny.tiny != null) {
-            String of = TinyWords.languageInList(context, tiny.tiny);
-            return NeuralVoices.tinyLabel(context, tiny, true) + (of.isEmpty() ? "" : context.getString(R.string.voice_label_separator) + of);
+        String[] ofPackage = nameAndDetails(context, voice);
+        if (ofPackage != null) {
+            return ofPackage[0] + context.getString(R.string.voice_label_separator) + ofPackage[1];
         }
         String[] nameQuality = VoicePackHelper.nameAndQuality(context, voice, specs);
         String name = voice.isArabic ? VoicePackHelper.baseName(voice.displayName) : nameQuality[0];
@@ -569,12 +639,33 @@ public final class VoiceSelectorHelper {
         if (!TextUtils.isEmpty(language)) {
             label.append(separator).append(language);
         }
-        NeuralVoices.Spec neural = NeuralVoices.find(voice.engineName);
-        String place = neural != null ? NeuralVoices.placeName(context, neural) : "";
-        if (!place.isEmpty()) {
-            label.append(separator).append(place);         // "Everly، Phonon، الإنجليزية، الولايات المتحدة"
-        }
         return label.toString();
+    }
+
+    /**
+     * A voice of a package, the way every list says it: its name, then "its language, its country, its package"
+     * ("عمار" and "العربية، Phonon"). Null for a voice that is no part of a package.
+     */
+    static String[] nameAndDetails(Context context, VoiceCatalog.InstalledVoice voice) {
+        VoicePackage pack = VoicePackage.ofVoice(voice.engineName);
+        if (pack == null) {
+            return null;
+        }
+        NeuralVoices.Spec s = NeuralVoices.find(voice.engineName);
+        CadenceVoices.Spec cadence = CadenceVoices.find(voice.engineName);
+        String name = cadence != null ? CadenceVoices.baseName(CadenceVoices.displayName(context, cadence))
+                : s.tiny != null ? NeuralVoices.tinyLabel(context, s, false) : NeuralVoices.baseName(context, s);
+        String language = s != null && s.tiny != null ? TinyWords.languageInList(context, s.tiny) : "";
+        if (language.isEmpty()) {
+            language = VoiceCatalog.getLocalizedLanguageName(context, voice.langDirName);
+        }
+        StringBuilder details = new StringBuilder();
+        for (String part : new String[]{language, s == null ? "" : NeuralVoices.placeName(context, s), pack.shortName(context)}) {
+            if (!TextUtils.isEmpty(part)) {
+                details.append(details.length() == 0 ? "" : context.getString(R.string.voice_label_separator)).append(part);
+            }
+        }
+        return new String[]{name, details.toString()};
     }
 
     private static List<Choice> primaryChoices(Context context, java.util.Map<String, VoiceCatalogData.VoiceSpec> specs) {
@@ -729,6 +820,9 @@ public final class VoiceSelectorHelper {
     /** Stores a picker choice and tells the speech service when it actually changed. */
     private static void saveChoice(Context context, String key, String voice) {
         try {
+            if (PREF_PRIMARY_VOICE.equals(key)) {
+                ReaderVoices.followFasih(context);
+            }
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
             if (!voice.equalsIgnoreCase(prefs.getString(key, ""))) {
                 SharedPreferences.Editor editor = prefs.edit().putString(key, voice);

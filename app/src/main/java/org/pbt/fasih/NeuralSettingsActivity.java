@@ -89,12 +89,14 @@ public class NeuralSettingsActivity extends AppCompatActivity {
             bindTiny(voice, prefs);
         }
         if (voice.phonon != null && voice.arabic) {
-            bindPhononMarks(prefs);
+            bindPhononMarks(voice, prefs);
         }
         if (voice.phonon != null || voice.tiny != null) {   // the model has neither a vocoder's noise nor a pace of its own
             findViewById(R.id.card_neural_denoise).setVisibility(View.GONE);
             card.setVisibility(View.GONE);
         }
+
+        KhaledLetters.bind(this, voice.id);
 
         CompoundButton whole = findViewById(R.id.switch_neural_whole);
         whole.setChecked(NeuralVoices.whole(this, voice));
@@ -102,8 +104,8 @@ public class NeuralSettingsActivity extends AppCompatActivity {
                 prefs.edit().putBoolean(NeuralVoices.key(voice, NeuralVoices.WHOLE), checked).apply());
     }
 
-    /** Where the vowels come from, the same for all the Arabic Phonon voices. */
-    private void bindPhononMarks(final SharedPreferences prefs) {
+    /** Where the vowels come from: the same for all the Arabic Phonon voices, or each its own ({@link NeuralVoices#placeOf}). */
+    private void bindPhononMarks(final NeuralVoices.Spec voice, final SharedPreferences prefs) {
         View card = findViewById(R.id.card_tiny_marks);
         card.setVisibility(View.VISIBLE);
         ((TextView) findViewById(R.id.tv_tiny_marks_title)).setText(R.string.phonon_marks_title);
@@ -111,11 +113,11 @@ public class NeuralSettingsActivity extends AppCompatActivity {
         final TextView value = findViewById(R.id.tv_tiny_marks_value);
         final CharSequence[] labels = {getString(R.string.rule_default_suffix, getString(R.string.phonon_marks_diacritizer)),
                 getString(R.string.phonon_marks_own)};
-        value.setText(labels[NeuralVoices.MARKS_OWN.equals(NeuralVoices.phononMarks(this)) ? 1 : 0]);
+        value.setText(labels[NeuralVoices.MARKS_OWN.equals(NeuralVoices.phononMarks(this, voice)) ? 1 : 0]);
         card.setOnClickListener(v -> new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.phonon_marks_title)
-                .setSingleChoiceItems(labels, NeuralVoices.MARKS_OWN.equals(NeuralVoices.phononMarks(this)) ? 1 : 0, (dialog, which) -> {
-                    prefs.edit().putString(NeuralVoices.PHONON_MARKS, which == 1 ? NeuralVoices.MARKS_OWN : NeuralVoices.MARKS_DIACRITIZER).apply();
+                .setSingleChoiceItems(labels, NeuralVoices.MARKS_OWN.equals(NeuralVoices.phononMarks(this, voice)) ? 1 : 0, (dialog, which) -> {
+                    prefs.edit().putString(NeuralVoices.placeOf(this, voice, NeuralVoices.PHONON_MARKS), which == 1 ? NeuralVoices.MARKS_OWN : NeuralVoices.MARKS_DIACRITIZER).apply();
                     value.setText(labels[which]);
                     dialog.dismiss();
                 })
@@ -130,20 +132,20 @@ public class NeuralSettingsActivity extends AppCompatActivity {
         return i == 0 ? getString(R.string.rule_default_suffix, getString(MARKS_LABELS[0])) : getString(MARKS_LABELS[i]);
     }
 
-    private int chosenMarks() {
-        return java.util.Arrays.asList(MARKS).indexOf(NeuralVoices.dialectMarks(this));
+    private int chosenMarks(NeuralVoices.Spec voice) {
+        return java.util.Arrays.asList(MARKS).indexOf(NeuralVoices.dialectMarks(this, voice));
     }
 
-    /** The settings of the Tiny Voca voices, the same for all of them; each is shown for the voices that it changes. */
-    private void bindTiny(NeuralVoices.Spec voice, final SharedPreferences prefs) {
+    /** The settings of the Tiny Voca voices, the same for all of them or each its own; each is shown for the voices that it changes. */
+    private void bindTiny(final NeuralVoices.Spec voice, final SharedPreferences prefs) {
         findViewById(R.id.card_tiny_liveliness).setVisibility(voice.tiny.hasLiveliness() ? View.VISIBLE : View.GONE);
         SeekBar liveliness = findViewById(R.id.seek_tiny_liveliness);
-        liveliness.setProgress(NeuralVoices.liveliness(this));
+        liveliness.setProgress(NeuralVoices.liveliness(this, voice));
         liveliness.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int value, boolean fromUser) {
                 if (fromUser) {
-                    prefs.edit().putInt(NeuralVoices.TINY_LIVELINESS, value).apply();
+                    prefs.edit().putInt(NeuralVoices.placeOf(NeuralSettingsActivity.this, voice, NeuralVoices.TINY_LIVELINESS), value).apply();
                 }
             }
 
@@ -158,21 +160,21 @@ public class NeuralSettingsActivity extends AppCompatActivity {
         if (voice.tiny.isDialect()) {
             final View marksCard = findViewById(R.id.card_tiny_marks);
             findViewById(R.id.card_tiny_dialect).setVisibility(View.VISIBLE);
-            marksCard.setVisibility(NeuralVoices.readsDialect(this) ? View.VISIBLE : View.GONE);
+            marksCard.setVisibility(NeuralVoices.readsDialect(this, voice) ? View.VISIBLE : View.GONE);
             CompoundButton dialect = findViewById(R.id.switch_tiny_dialect);
-            dialect.setChecked(NeuralVoices.readsDialect(this));
+            dialect.setChecked(NeuralVoices.readsDialect(this, voice));
             dialect.setOnCheckedChangeListener((button, checked) -> {
-                prefs.edit().putBoolean(NeuralVoices.TINY_DIALECT, checked).apply();
+                prefs.edit().putBoolean(NeuralVoices.placeOf(this, voice, NeuralVoices.TINY_DIALECT), checked).apply();
                 marksCard.setVisibility(checked ? View.VISIBLE : View.GONE);
             });
             final TextView value = findViewById(R.id.tv_tiny_marks_value);
-            value.setText(marksLabel(chosenMarks()));
+            value.setText(marksLabel(chosenMarks(voice)));
             marksCard.setOnClickListener(v -> {
                 final CharSequence[] labels = {marksLabel(0), marksLabel(1), marksLabel(2)};
                 new MaterialAlertDialogBuilder(this)
                         .setTitle(R.string.tiny_marks_title)
-                        .setSingleChoiceItems(labels, chosenMarks(), (dialog, which) -> {
-                            prefs.edit().putString(NeuralVoices.TINY_MARKS, MARKS[which]).apply();
+                        .setSingleChoiceItems(labels, chosenMarks(voice), (dialog, which) -> {
+                            prefs.edit().putString(NeuralVoices.placeOf(this, voice, NeuralVoices.TINY_MARKS), MARKS[which]).apply();
                             value.setText(labels[which]);
                             dialog.dismiss();
                         })
@@ -185,7 +187,7 @@ public class NeuralSettingsActivity extends AppCompatActivity {
             CompoundButton english = findViewById(R.id.switch_tiny_english);
             english.setChecked(NeuralVoices.readsEnglish(this, voice));
             english.setOnCheckedChangeListener((button, checked) ->
-                    prefs.edit().putBoolean(NeuralVoices.TINY_ENGLISH, checked).apply());
+                    prefs.edit().putBoolean(NeuralVoices.placeOf(this, voice, NeuralVoices.TINY_ENGLISH), checked).apply());
         }
     }
 

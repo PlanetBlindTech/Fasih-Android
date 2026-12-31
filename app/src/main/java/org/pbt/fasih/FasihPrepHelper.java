@@ -145,7 +145,7 @@ public final class FasihPrepHelper {
         if (!e.find() || e.group().isEmpty()) {
             return tts;
         }
-        String bare = first.replaceAll("[\u064B-\u0652\u0670]", "");
+        String bare = RegexCache.of("[\u064B-\u0652\u0670]").matcher(first).replaceAll("");
         boolean letters = false;
         for (int i = 0; i < bare.length(); i++) {
             letters |= bare.charAt(i) >= '\u0621' && bare.charAt(i) <= '\u064A';
@@ -154,7 +154,7 @@ public final class FasihPrepHelper {
         if (!letters || e.group().indexOf('\u064D') >= 0 || OWN_FINAL.matcher(bare).find()) {
             return tts;
         }
-        return first.substring(0, e.start()) + e.group().replaceAll("[\u064C\u064D\u064F\u0650]", "") + tts.substring(m.end());
+        return first.substring(0, e.start()) + RegexCache.of("[\u064C\u064D\u064F\u0650]").matcher(e.group()).replaceAll("") + tts.substring(m.end());
     }
 
     /** Fasih 2.1's own words: ones the diacritizer misreads at the edge of a phrase or when they stand alone. */
@@ -290,7 +290,7 @@ public final class FasihPrepHelper {
             sb.append("(?![a-zA-Z0-9_\\u00C0-\\u024F]|['\\u2019][a-zA-Z])");
         }
         boolean exactCaps = capsExact && !arabic && bare.equals(bare.toUpperCase(java.util.Locale.ROOT))
-                && bare.matches(".*[A-Z].*");
+                && RegexCache.of(".*[A-Z].*").matcher(bare).matches();
         try {
             // Latin-only keys match case-insensitively, except a built-in abbreviation in capitals.
             return Pattern.compile(sb.toString(), arabic || exactCaps ? 0 : Pattern.CASE_INSENSITIVE);
@@ -354,7 +354,7 @@ public final class FasihPrepHelper {
         }
         // A final ى read with a kasra before it is a ya written the Egyptian way ("فى" for "في"); for speech
         // only: the diacritization screen keeps the letters as written.
-        return kasraAlifMaqsura(diacritizeChunkCore(diacritizer, text));
+        return kasraAlifMaqsura(FinalYa.letters(text, diacritizeChunkCore(diacritizer, text)));
     }
 
     /**
@@ -388,9 +388,11 @@ public final class FasihPrepHelper {
                     fixed = ArabicTextNormalizer.fixBareHamzaVowel(fixed);
                     fixed = ArabicTextNormalizer.swapTanweenFathaAlif(fixed);
                     // Tanween fath before its alif maqsura ("هُدًى"): written after it ("هُدىً"), the voices read "hudaaan".
-                    text = tanweenBeforeAlifMaqsura(tanweenPost(fixed));
+                    text = JoinedNouns.fix(input, ModelSlips.fix(input,
+                            tanweenBeforeAlifMaqsura(tanweenPost(FinalYa.vowels(text, fixed, restored)))));
                 }
-            } catch (Exception ignored) {
+            } catch (Exception t) {
+                android.util.Log.w("Fasih.FasihPrepHelper", "The diacritizer or the marks after it failed: read as written", t);
                 // The text is spoken undiacritized rather than not at all.
             }
         }
@@ -400,10 +402,11 @@ public final class FasihPrepHelper {
     /**
      * A word-final ى (alif maqsura) after a kasra: the diacritizer reads the word with a final ya, as in
      * the common way of writing "في" as "فى" or "الذي" as "الذى". An alif maqsura is never read after a
-     * kasra, and the voices read "ِى" as "i" followed by "aa", so it becomes the ya the diacritizer meant.
+     * kasra, and the voices read "ِى" as "i" followed by "aa", so it becomes the ya the diacritizer meant, with
+     * any mark of its own («الْمِصْرِىّ»).
      */
     private static final Pattern KASRA_ALIF_MAQSURA = Pattern.compile(
-            "(?<=[\u0621-\u063F\u0641-\u064A])(\u0651?)\u0650(\u0651?)\u0649(?![\u0621-\u064A\u0671\u064B-\u0652\u0670])");
+            "(?<=[\u0621-\u063F\u0641-\u064A])(\u0651?)\u0650(\u0651?)\u0649(?![\u0621-\u064A\u0671])");
 
     private static final Pattern TANWEEN_AFTER_ALIF_MAQSURA = Pattern.compile(
             "\u0649\u064B(?![\u0621-\u064A\u0671\u064B-\u0652\u0670])");
@@ -492,7 +495,8 @@ public final class FasihPrepHelper {
                 return singleCharName(context, expanded, name);
             }
         }
-        String text2 = separateAbd(EmojiPipelineHelper.replaceEmojisIfEnabled(context, expanded));
+        String timed = singleCharRequest ? expanded : AddonNumbers.arabicDayPart(expanded);
+        String text2 = separateAbd(EmojiPipelineHelper.replaceEmojisIfEnabled(context, timed));
         boolean diacritize = !singleCharRequest;
         boolean pauseSukoon = true;
         if (context != null) {
@@ -512,8 +516,11 @@ public final class FasihPrepHelper {
             return arabicCore(context instanceof RHVoiceService ? (RHVoiceService) context : null, normalized, false,
                     pauseSukoon, true);
         }
-        return arabicCore(context instanceof RHVoiceService ? (RHVoiceService) context : null, text2, diacritize,
+        String read = arabicCore(context instanceof RHVoiceService ? (RHVoiceService) context : null, text2, diacritize,
                 pauseSukoon, true);
+        // a Latin word beside a time whose PM became «مساءً» stays readable by the Arabic voice, as it was
+        return read == null || timed.equals(expanded) || ArabicTextNormalizer.useBilingual ? read
+                : ArabicTextNormalizer.LatinTransliterator.transliterate(read);
     }
 
     /**
@@ -545,15 +552,19 @@ public final class FasihPrepHelper {
 
     private static String arabicCoreProtected(RHVoiceService service, String text, boolean diacritize, boolean pausal,
                                               boolean atEnd) {
+        if (!PronunciationRules.on(PronunciationRules.PROOFREADING)) {
+            text = SafeStep.apply("spelling", text, t -> step(t, ArabicSpelling.fix(t, AddonText.startsRequest(t))));
+        }
         NeuralVoices.TinyReading reading = null;
         try {
             reading = NeuralVoices.reading(service, VoiceSelectorHelper.resolveVoice(service, null));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.FasihPrepHelper", "The voice's reading is not known", t);
         }
         if (reading == null) {
-            return arabicCoreRead(service, text, diacritize, pausal, atEnd, true);
+            return arabicCoreRead(service, text, diacritize, pausal, atEnd, true, true);
         }
-        String given = arabicCoreRead(service, text, diacritize && reading.diacritize(), pausal, atEnd, !reading.keepsLetters());
+        String given = arabicCoreRead(service, text, diacritize && reading.diacritize(), pausal, atEnd, !reading.keepsLetters(), false);
         try {
             return step(given, reading.fit(text, given, pausal && !fullCaseEndings(service)));
         } catch (Throwable t) {
@@ -561,13 +572,13 @@ public final class FasihPrepHelper {
         }
     }
 
-    private static String join(String text, boolean join) {
-        return join ? AddonText.markWasl(text) : text;
+    private static String join(String text, boolean join, boolean noon) {
+        return join ? AddonText.markWasl(text, noon) : text;
     }
 
-    /** {@code join}: words are written as they join in speech (فِ ٱلبيت). */
+    /** {@code join}: words are written as they join in speech (فِ ٱلبيت); {@code noon}: a tanween too (رَجُلُنِ ٱسْتَقَالَ). */
     private static String arabicCoreRead(RHVoiceService service, String text, boolean diacritize, boolean pausal,
-                                         boolean atEnd, boolean join) {
+                                         boolean atEnd, boolean join, boolean noon) {
         // (off unless chosen) the writer's harakat exactly as written, for checking a vowelled
         // text (a lesson, a poem, the Qur'an): no fixed words, no phrase breaks, no light case and no pausal ending
         final boolean proofing = PronunciationRules.on(PronunciationRules.PROOFREADING);
@@ -576,16 +587,18 @@ public final class FasihPrepHelper {
         try {
             out = step(out, ArabicTextNormalizer.normalize(
                     AddonText.splitAbd(ArabicTextNormalizer.normalizePresentationForms(out)), false));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.FasihPrepHelper", "The text rules failed: read as written", t);
         }
         if (!LONE_MARKED_LETTER.matcher(out).matches()) {
             out = step(out, AddonText.loosePrefix(AddonText.nameLoneLetters(out), atEnd));
         }
         try {
             if (ArabicTextNormalizer.isPreDiacritizedSpelling(out)) {
-                return step(out, join(AddonText.hiddenA(AddonText.alifMarks(AddonText.alifFatha(out))), join));
+                return step(out, join(AddonText.hiddenA(AddonText.alifMarks(AddonText.alifFatha(out))), join, noon));
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.FasihPrepHelper", "The check of a spelled text failed", t);
         }
         out = step(out, AddonText.tanweenPre(out));
         String[] authored = AddonText.authoredTokens(out);
@@ -600,7 +613,8 @@ public final class FasihPrepHelper {
                 // others (it made مُبِينٌ into مُبِيَّنٌ)
                 out = step(out, AddonText.keepWritten(out, step(out, service.diacritizeArabicChunk(out)),
                         !sukoonAtPause && !proofing));
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.FasihPrepHelper", "The marks could not be added", t);
             }
         }
         try {
@@ -610,7 +624,8 @@ public final class FasihPrepHelper {
                 out = step(out, AddonText.fixedWords(out, authored));
                 out = step(out, AddonText.labels(out));
                 String voice = VoiceSelectorHelper.resolveVoice(service, null);
-                out = step(out, AddonText.phraseBreaks(out, VoiceCatalog.isBilingualVoice(service, voice) && !NeuralVoices.isTiny(voice)));
+                out = step(out, AddonText.phraseBreaks(out, VoiceCatalog.isBilingualVoice(service, voice) && !NeuralVoices.isTiny(voice)
+                        && !PronunciationRules.AMOUNT_FEW.equals(PronunciationRules.choice(PronunciationRules.PHRASE_AMOUNT))));
             }
             boolean fullCase = fullCaseEndings(service);
             boolean sukoonAll = PronunciationRules.ENDINGS_SUKOON.equals(PronunciationRules.choice(PronunciationRules.ENDINGS));
@@ -632,7 +647,7 @@ public final class FasihPrepHelper {
                     && !PausePunctuationHelper.isSuppressSukunActive()) {
                 out = step(out, AddonText.tanweenPost(AddonText.pausalEnding(out, atEnd)));
             }
-            return step(out, join(AddonText.hiddenA(out), join));
+            return step(out, join(AddonText.writersOwn(AddonText.hiddenA(out)), join, noon));
         } catch (Throwable t) {
             return out;
         }

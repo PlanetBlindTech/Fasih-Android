@@ -116,6 +116,7 @@ int Acoustic::begin(const Request& r, Work& w) {
   total_ = 0;
   for (size_t t = 0; t < n; ++t) {
     float v = std::min(std::max(std::exp(std::min(d[t], 20.0f)) - 1.0f, 0.0f), float(max_frames_)) / r.pace;
+    if (r.ids[t] == r.held) v = std::max(v * r.longer, r.least / r.pace);
     if (!(v >= 0.0f)) v = 0.0f;                                   // not a number
     frames_[t] = mask_[t] != 0.0f ? int(std::floor(v + 0.5f)) : 0;
     total_ += frames_[t];

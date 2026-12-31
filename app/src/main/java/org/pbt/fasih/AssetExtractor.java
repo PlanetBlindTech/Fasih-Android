@@ -390,7 +390,7 @@ public final class AssetExtractor {
         boolean schemaChanged = lastExtractedVersion != ASSET_SCHEMA_VERSION;
         boolean firstInstall = schemaChanged && lastExtractedVersion < 0;
         // After an installation nothing is looked for: that would read the whole voice catalog first.
-        boolean anyArabicVoice = !firstInstall && CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) > 0;
+        boolean anyArabicVoice = !firstInstall && !VoiceCatalog.getInstalledArabicVoices(context).isEmpty();
 
         if (lastExtractedVersion == ASSET_SCHEMA_VERSION && languagesPresent && anyArabicVoice) {
             // Question intonation for the Arabic voices: data that copies extracted by earlier versions lack.
@@ -407,7 +407,8 @@ public final class AssetExtractor {
             cleanupLegacyZaydFiles(new File(targetDir, "voices/Arabic/Zayd/24000"));
             // The voices' data takes the longest: it starts first, and the rest is copied meanwhile.
             File zaydDir = new File(targetDir, "voices/Arabic/Zayd");
-            boolean copyZayd = !anyArabicVoice || !VoiceCatalog.isVoiceFolderValid(zaydDir) || firstInstall;
+            // Deleted by the person, with another Arabic voice in its place, it stays deleted; a damaged copy is mended.
+            boolean copyZayd = !anyArabicVoice || firstInstall || zaydDir.isDirectory() && !VoiceCatalog.isVoiceFolderValid(zaydDir);
             if (copyZayd) {
                 copyAssetFolder(context.getAssets(), "data/voices/Arabic/Zayd", zaydDir, schemaChanged, unpacker);
             }

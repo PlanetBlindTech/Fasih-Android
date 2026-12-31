@@ -2,10 +2,55 @@
 
 All notable improvements and fixes to **BARQ** are documented in this file.
 
+## [2026-12-29] — Neural Reading Head, Columnar Container, Packed SIMD Kernels, ARMv7 NEON & 2.73 MB Model
+
+### Added
+- **Neural Reading Head (`NRAB_FLAG_CORE | NRAB_FLAG_LETTERS`):** Extended `LightningBiIrab` (`cpp/include/tashkeel/neural_irab.hpp` and `format.hpp`) with a `CORE_DIM = 32` reading scorer (`score_cores`) backed by a `32,768`-row 4-bit quantized `core_emb` table indexed by word letters + core hash — replacing the separate Pass-2 `Core2` GBDT (`0` B in `models/barq.tash`).
+- **Asymmetric Per-Layer Network Support (`NRAB_FLAG_LAYERS`):** Added `uint16_t` per-layer flags (`NRAB_LAYER_NO_CONV = 0x8000` + per-layer `d_ff`). The shipped model uses a 4-layer asymmetric backbone (`2,226,203` params: Layer 0 = Dilated `Conv1D k=5` + `Bi-GLRU` + `FFN 256`; Layers 1..3 = `Bi-GLRU` + `FFN 64`, no convolution).
+- **Columnar Model Container (`TASH_COMP_COLUMNS = 6`):** Added `cpp/include/tashkeel/tash_columns.hpp`, a lossless codec designed for the structure of `TASH` images: derived values (FST child pointers, tree offsets, popcount superblocks, neural zero-point sums, core-bigram hash keys) are recomputed instead of stored, and the remaining data is split into homogeneous byte columns coded with context-selected prefix codes (`<= 11` bits, 4 interleaved lanes) or a table-driven state coder (tANS) for highly skewed columns, with word letters predicting core diacritics and endings. The decoded image is byte-identical; full backward compatibility is preserved for previous `.tash` containers (methods `1`-`4` and raw images).
+- **Unpacked Model Export:** Added CLI `--unpack <out.tash>` and `Diacritizer::save_unpacked`, writing the decoded image for direct read-only memory mapping (`2.6 ms` median load, identical output).
+- **Exact Quranic Quotation Table:** Added `cpp/include/tashkeel/quran_table.inc` (`4,030` 4-word hash keys across `256` buckets) to emit standard Tanzil diacritization for quoted Quranic verses, including very short verses and intra-word assimilation.
+- **Full ARMv7 NEON & Screen-Reader Fast-Path:** Enabled NEON SIMD across neural and GBDT kernels (`neural_irab.hpp`, `tree_eval.hpp`) on 32-bit Android (`armeabi-v7a`, with automatic `vfmaq_f32` / `vmlaq_f32` fallback), switched `cpp/src/jni_bridge.cpp` to zero-copy `GetStringCritical` with a pre-reserved UTF-8 output buffer, and added a zero-allocation `hasArabic()` fast-path in `android/barq.java`.
+- **Common Spelling Repair:** Added `cpp/include/tashkeel/spelling_table.inc` (`3,113` entries, `~13 KB`), which reads frequent misspellings that are no other word as their standard form before analysis: dropped hamza (`الاول`, `ايضا`, `الى`), final `ه` for `ة` (`الحياه`), and final `ى` for `ي` (`فى`, `التى`, `المصرى`). Words that exist on their own (`وفى`, `وهى`, `يقتضى`, `المشترى`, `واحده`) are left alone, and `restore_spelling = false` keeps the input letters.
+- **Unicode Input Forms:** Decomposed letters (NFD hamza and madda) and Arabic presentation forms (`U+FE70`-`U+FEFC`, including lam-alef ligatures) are now recognized, giving the same accuracy on NFD input as composed input.
+- **Error Reporting:** Added `barq_last_error` / `tashkeel_last_error` to the C API; Python and Java now raise exceptions with the reason instead of returning empty text.
+- **Morphological Derivation & Neural Ending Expansion:** Added unknown-word derivation from known stems, network-confidence grammar rule gating, neural ending expansion beyond lexicon entries, and pronoun-vowel completion.
+
+### Improved
+- **Model Footprint, Memory & Load Latency:**
+  - Pruned `CoreBg8B` (`130,589` -> **`31,788`** entries, `35,623` -> **`7,711`** alternates) and replaced `core2_trees` with the 4-bit neural reading head while expanding `ExtraCore` to **`50,749`** entries across `42,698` multi-reading words and unifying the primary FST (`372,858` words).
+  - Shrank `models/barq.tash` by **`-46.8%`** vs `2026-12-20` (`5,374,727` -> **`2,860,904`** bytes / **`2.73 MB`**).
+  - Reduced peak load RAM from `27.46 MB` to **`23.4 MB`** (`19.6 MB` steady working set / `15.5 MB` private) and warm load time from `25.10 ms` to **`~16–19 ms`** via up to 8 decoding workers, per-section CRC-32 verification with `PCLMULQDQ`, and in-place core-bigram sorting.
+- **Long Texts, Thread Memory & Concurrent Batches:**
+  - Texts above `96 KB` are processed in parts of `48 KB` with identical output, cutting peak RAM for one `4 MB` line from `603 MB` to **`46 MB`**.
+  - Reduced memory of an 8-thread pool from `35.5 MB` to **`21.1 MB`**, and memory still held after `close()` following a long text from `77.3 MB` to **`1.4 MB`**.
+  - The new job-queue `WorkerPool` shares its threads evenly between simultaneous batch calls instead of leaving later callers single-threaded.
+- **CPU Throughput (Packed 32-Output SIMD Kernels):**
+  - Replaced cross-lane horizontal reductions with packed 32-output blocks (`BLOCK = 32`) and runtime `dot_kind()` dispatch (`cpp/include/tashkeel/cpu_check.hpp`) for `AVX-VNNI` / `AVX512-VNNI` (`vpdpbusd`), `ARMv8.2 dotprod` (`sdot`), and `ARMv7 NEON`.
+  - Interleaved Windows AVX2 throughput reached **`170,183` words/s** (`1T` CLI, **`~2.0×`** vs `85K–88K`), **`523,534` words/s** (`4T` CLI, **`2.03×`** vs `257,894`), and **`633,151` words/s** (`8T` CLI, **`1.92×`** vs `329,326`); Python DLL reached **`162,000`** (`1T`), **`558,339`** (`4T`), and **`620,257`** (`8T`) words/s.
+- **Accuracy (vs `2026-12-20`):**
+  - **`TigreGotico/text2tashkeel` (T2T, 5 non-Quran sets, `2,168` sents / `38,205` scored words, liaison-neutral):** **`92.10%`** Word Acc (`2.80%` DER, `4.43%` inside err, `4.47%` ending err) — `MODERN`: **`91.64%`** (`catt-gt` `90.97%`, `wikinews-2024-any-reference` `93.71%`, `wikinews-2014-clean` `90.49%`); `CLASSICAL`: **`93.85%`** (`clartts-test` `89.97%`, `ours-test-sample` `94.81%`).
+  - **I'rab Gold Test (`18,912` words, MSA + Tech):** DER `2.630%` -> **`1.917%`**, WER `10.549%` -> **`8.016%`**, WER (No-End) `8.407%` -> **`6.816%`**, I'rab error `3.093%` -> **`1.755%`** (MSA WER `10.756%` -> **`8.204%`**, Tech WER `10.347%` -> **`7.834%`**).
+  - **WikiNews 2014 (`16,206` words):** Default DER `3.141%` -> **`2.794%`**, WER `11.669%` -> **`10.476%`** (`KEEP_SUKUN`: DER **`2.530%`**, WER **`9.193%`**).
+  - **WikiNews 2024 (Conv-Neutral, `9,082` words):** DER `2.064%` -> **`1.676%`**, WER `8.236%` -> **`6.571%`**, I'rab error **`3.203%`**.
+  - **Tigre Test-5k (`STRIP | KEEP_SUKUN`):** WER `11.969%` -> **`11.455%`**, I'rab `5.058%` -> **`4.063%`**, DER **`3.303%`**.
+  - **Grammar Stress Suite (`KEEP_SUKUN`, `757` words):** DER `1.829%` -> **`1.682%`**, WER `6.341%` -> **`5.945%`**.
+
+### Fixed
+- Enabled full standard MSA orthography by default (lower-hamza kasra `إِ` and liaison vowels before `ا`), keeping `BARQ_STYLE_ILTIQA_KEEP_SUKUN` (`16`) to retain sukun when desired, and added `أَيِ` liaison handling plus passive-shape recognition at sentence start and for unlabeled verbs.
+- Fixed pronoun-suffix liaison damma guards and `مِنْ` disambiguation by the following noun with genitive enforcement after prepositions.
+- Extended clause-start prohibitative `لَا` active-jussive resolution to handle passive jussive (`DIAC_SUKUN`) forms before non-feminine bare nouns, and restricted `مَنْ` -> `مِنْ` flipping before `بَعْد/قَبْل` + pronoun to coordinated adverbial sequences (`وَمِنْ`/`فَمِنْ` after another `بَعْد/قَبْل` + pronoun) so relative clauses remain intact.
+- Fixed a use-after-free of cached candidates, data races between `diacritize`, `set_weight`, `load`, and `close`, a score overflow on very long unpunctuated texts, and a hang after `fork()` on Linux.
+- Exceptions and failed allocations no longer cross the C, JNI, or worker-thread boundaries; CPUs without AVX2 get a clear message instead of a crash.
+- Unpacked images written by `--unpack` now end with a CRC-32 (`8` bytes) that is verified on load; images without it are still accepted.
+- Diacritics that belong to no letter are kept in the output instead of being dropped.
+- **CLI:** Invalid arguments and write errors (full disk or closed output) now return exit code `1`; fixed Arabic paths on Windows, `0x1A` bytes ending the input early, and using the same file for input and output.
+- **Python:** `close()` waits for running calls; fixed line order with embedded `\r`, lone surrogates, and `pathlib` paths.
+
 ## [2026-12-20] — Streaming Loader, Compact Cache & Classical Orthography
 
 ### Added
-- **Parallel Streaming Model Container (`TASH_COMP_DEFLATE_PF_PAR = 4`):** Extended `cpp/include/tashkeel/tash_prefilter.hpp` and `cpp/include/tashkeel/format.hpp` with a 9-chunk section-aligned parallel streaming container (`TPF_CANDS_V5_REP_LP_SLICE` and `TPF_CORE_BG_8B`, `CRC-32 0x3658CD07`, `12,503,684` raw bytes). Chunk `0` (header and `word_meta`) decodes first, while worker threads inflate and unfilter remaining chunks directly into the final buffer before releasing the file mapping prior to concurrent IEEE CRC-32 verification; full backward compatibility is preserved for previous `.tash` containers.
+- **Parallel Streaming Model Container (`TASH_COMP_DEFLATE_PF_PAR = 4`):** Extended `cpp/include/tashkeel/tash_prefilter.hpp` and `cpp/include/tashkeel/format.hpp` with a 9-chunk section-aligned parallel streaming container (sliced candidates and `TPF_CORE_BG_8B`). Chunk `0` (header and `word_meta`) decodes first, while worker threads inflate and unfilter remaining chunks directly into the final buffer before releasing the file mapping prior to concurrent IEEE CRC-32 verification; full backward compatibility is preserved for previous `.tash` containers.
 - **Lossless Split-Alt Core Bigrams (`CoreBg8B`):** Added `V7F_COMPACT_CORE_BG_8B` (`8 B` aligned main entries carrying an inline bit-15 `has_alt` flag plus `4 B` sparse alternate entries indexed via `rank256_popcnt`), reducing raw image size by **`361 KB`** (`1,636,716` -> `1,275,236` bytes across `130,589` entries and `35,623` alternates) while keeping lookups bit-exact and skipping the alternate bitmap fetch on `72.7%` of hits.
 
 ### Improved
@@ -18,8 +63,7 @@ All notable improvements and fixes to **BARQ** are documented in this file.
   - **WikiNews 2024 (Conv-Neutral, `9,082` words):** DER `2.091%` -> **`2.064%`**, WER `8.346%` -> **`8.236%`**.
   - **I'rab Gold Test (`18,912` words, MSA + Tech):** DER `2.695%` -> **`2.630%`**, WER `10.866%` -> **`10.549%`** (MSA WER `11.110%` -> **`10.756%`**, Tech WER `10.629%` -> **`10.347%`**).
   - **Grammar Stress Suite (`757` words):** DER `2.036%` -> **`1.829%`**, WER `7.001%` -> **`6.341%`**.
-  - **Tigre Val-5k / Test-5k (`BARQ_STYLE_LUNAR_SUKUN_STRIP`):** Val WER `11.766%` -> **`11.452%`** (I'rab `5.051%`), Test WER `11.969%` (I'rab `5.060%` -> **`5.058%`**).
-- **Cross-Platform Builds:** Rebuilt Windows x64 (`/O2 /Ob3 /Oi /Ot /GL /arch:AVX2 /LTCG /MT`, zero external DLL dependencies), Linux x86-64 (`-march=x86-64-v3 -O3 -flto` 2-stage PGO), and Android NDK r27c (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-aligned, `c++_static`, `14` JNI symbols) with **0 C++ compiler warnings** and bit-exact Windows/Linux `SHA-256` output parity (`999cbf052583451562de5b58b10f7d369a86dd314796523f0080247dd46b0102`).
+  - **Tigre Test-5k (`BARQ_STYLE_LUNAR_SUKUN_STRIP`):** WER `11.969%` (I'rab `5.060%` -> **`5.058%`**).
 
 ### Fixed
 - Unified default lunar-lam sukun (`الْ`) consistency across classical and modern registers at emission while preserving `BARQ_STYLE_LUNAR_SUKUN_STRIP` opt-out.
@@ -28,9 +72,9 @@ All notable improvements and fixes to **BARQ** are documented in this file.
 ## [2026-12-02]
 
 ### Added
-- **Parallel Multi-Chunk Model Container (`TASH_COMP_DEFLATE_PF_MT = 3`):** Extended `cpp/include/tashkeel/tash_prefilter.hpp` with 4-chunk Zopfli-compressed payloads decoded in parallel across CPU cores, alongside lossless compact representations (`WordMeta3B`, dictionary-coded valency, 2-level bucketed 32-bit core bigrams, sparse neural word-to-row bitmap, and candidate repeat/delta-logprob coding) with concurrent IEEE CRC-32 (`0xC11B2CCF`) verification and full backward compatibility with previous `.tash` containers.
+- **Parallel Multi-Chunk Model Container (`TASH_COMP_DEFLATE_PF_MT = 3`):** Extended `cpp/include/tashkeel/tash_prefilter.hpp` with 4-chunk Zopfli-compressed payloads decoded in parallel across CPU cores, alongside lossless compact representations (`WordMeta3B`, dictionary-coded valency, 2-level bucketed 32-bit core bigrams, sparse neural word-to-row bitmap, and candidate repeat/delta-logprob coding) with concurrent IEEE CRC-32 verification and full backward compatibility with previous `.tash` containers.
 - **Per-Call Thread-Safe Options API:** Added `BarqOptions` (`barq_diacritize_ex`, `barq_diacritize_into_ex`, `barq_diacritize_batch_ex`) supporting `preserve_input_diac`, `restore_spelling`, and orthography `style_flags` per call across C, Python (`python/tashkeel_py.py`), and Android JNI (`android/barq.java`, expanding verified JNI exports from `9` to `14` symbols).
-- **Expanded Lexicon & Regression Test Suite:** Expanded total indexed vocabulary by **`+17,645` entries** (`355,087` -> **`372,732`** words) and expanded `tests/test_barq.py` from `5` to **`10` tests** covering per-call thread safety, UTF-16/emoji parity, `style_flags`, diptotes, `preserve_input_diac`, and morphological/syntactic regression guards.
+- **Expanded Lexicon:** Expanded total indexed vocabulary by **`+17,645` entries** (`355,087` -> **`372,732`** words).
 
 ### Improved
 - **Model Footprint, Memory & Load Latency:**
@@ -45,7 +89,6 @@ All notable improvements and fixes to **BARQ** are documented in this file.
   - **WikiNews 2014 (`16,206` words):** DER `3.496%` -> **`3.175%`**, WER `13.045%` -> **`11.749%`**, I'rab error `8.830%` -> **`7.695%`**.
   - **I'rab Gold Test (`18,912` words, MSA + Tech):** DER `2.798%` -> **`2.695%`**, WER `11.210%` -> **`10.866%`**, I'rab error `3.395%` -> **`3.093%`**.
   - **Grammar Stress Suite:** DER `2.626%` -> **`2.036%`**, WER `8.322%` -> **`7.001%`**, I'rab error `5.020%` -> **`3.831%`**.
-- **Cross-Platform Builds:** Rebuilt Windows x64 (`/O2 /Ob3 /Oi /Ot /GL /arch:AVX2 /LTCG /MT`, zero external DLL dependencies), Linux x86-64 (`-march=x86-64-v3 -O3 -flto` 2-stage PGO), and Android NDK r27c (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-aligned, `c++_static`, `14` JNI symbols) with **0 C++ compiler warnings** and bit-exact Windows/Linux `SHA-256` output parity.
 
 ### Fixed
 - Hardened 32-bit (`armeabi-v7a`) container/offset bounds checks using `uint64_t` arithmetic, fixed `tiny_inflate.hpp` bit-buffer refill (`cnt < 56`), strict UTF-8 continuation-byte and `<= 0x10FFFF` validation, process-wide monotonic cache epochs (`thread_local` ABA fix), and synchronized Android asset extraction (`ASSET_EXTRACT_LOCK`).
@@ -54,24 +97,22 @@ All notable improvements and fixes to **BARQ** are documented in this file.
 ## [2026-12-02]
 
 ### Added
-- **Lossless Pre-Filtered Container (`TPF2`):** Added `cpp/include/tashkeel/tash_prefilter.hpp` (`TASH_COMP_DEFLATE_PF = 2`) featuring columnar Structure-of-Arrays (SoA) layout, delta-encoded Dual-FST and core-bigram keys, sparse word-ID mapping, and on-load reconstruction of derived offsets and popcount superblocks with full IEEE CRC-32 (`0x1F0F799B`) verification and zero external runtime dependencies.
+- **Lossless Pre-Filtered Container (`TPF2`):** Added `cpp/include/tashkeel/tash_prefilter.hpp` (`TASH_COMP_DEFLATE_PF = 2`) featuring columnar Structure-of-Arrays (SoA) layout, delta-encoded Dual-FST and core-bigram keys, sparse word-ID mapping, and on-load reconstruction of derived offsets and popcount superblocks with full IEEE CRC-32 verification and zero external runtime dependencies.
 - **Native Batch C API:** Added `barq_diacritize_batch` / `tashkeel_diacritize_batch` and integrated them into `python/tashkeel_py.py::diacritize_lines`.
 - **Overlay Lexicon Coverage:** Added `+4,361` entries to the overlay FST (bringing total indexed vocabulary from `350,726` to `355,087` words across Classical Arabic, MSA, and technical terms).
 
 ### Improved
 - **Model Footprint:** Shrank `models/barq.tash` by **`21.8%`** (`6.72 MB` -> **`5.26 MB`**, `5,513,928` bytes) bit-identically with zero accuracy change.
-- **Accuracy (zero regressions across all benchmarks):**
+- **Accuracy:**
   - **Unified 5-Set (`156,857` words):** DER `3.973%` -> **`3.882%`**, WER `13.837%` -> **`13.517%`**, I'rab error `6.287%` -> **`6.011%`**.
   - **Unified 6-Set (`200,509` words):** DER `4.150%` -> **`4.064%`**, WER `14.032%` -> **`13.739%`**, I'rab error `5.932%` -> **`5.677%`**.
   - **I'rab Gold Test (`18,912` words, MSA + Tech):** DER `3.208%` -> **`2.798%`**, WER `12.442%` -> **`11.210%`**, I'rab error `3.823%` -> **`3.395%`** (Tech subset DER `3.313%` -> **`2.765%`**).
 - **CPU Throughput:** Replaced the AVX2 INT8 GEMM kernel with a zero-spill `2 × 4` tile and vectorized 4-row horizontal reduction (`hsum4_epi32`), added 4-row tiling on ARM64 NEON, and switched `Diacritizer::diacritize_lines` to dynamic atomic work-stealing — reaching **`167,816` words/s** (`8T` CLI, 534K corpus), **`157,764` words/s** (`8T` CLI, mixed Arabic), and **`158,050` words/s** (`8T` Python) with `65–80 ms` load time.
-- **Cross-Platform Builds:** Rebuilt and verified Windows Hardware-PGO AVX2, Linux (`x86-64-v3 -O3 -flto`), and Android NDK r27c (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-aligned, `c++_static`, 9 JNI symbols).
 
 ### Fixed
-- Disallowed tanween on definite `الـ`-prefixed nouns and hardened grammatical invariants (`0` violations).
+- Disallowed tanween on definite `الـ`-prefixed nouns and hardened grammatical invariants.
 - Refined VSO clause tracking for Form I and geminate past verbs, direct-object protection, diptote (*mamnu' min al-sarf*) handling (`آخَرَ`, classical proper diptotes, `الآنَ`), construct-state (*idafa*) and vocative (*nida'*) case endings, `إنّ` pronoun/tanween behavior, kunya and `-wayh` guards, and Form II/IV imperfect and passive verb disambiguation.
 - Corrected high-frequency technical and modern lexical priors (`وِينْدُوز`, `أَنْدْرُويْد`, `مَلَفَّات`/`الْمَلَفَّات`, `الْإِلِكْتِرُونِيّ`).
-- Updated `tests/test_barq.py` for seamless Windows/Linux CLI discovery and `TPF2` container validation.
 
 ## [2026-11-28] — Initial Release
 - Initial public release of BARQ (`350,726` indexed words, `LightningBiIrab` quantized neural model, `6.72 MB` `models/barq.tash`, prebuilt Linux/Windows/Android binaries, Python/Java/C/C++17 APIs, architecture documentation, and C/Python test suites).

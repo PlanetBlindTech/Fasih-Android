@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.3 (2027-01-01)
+
+### New voices and languages
+
+- The Arabic female voice Nada in Compact and Premium quality, trained by the Planet Blind Tech team on about 11.8 hours of recordings generated with Gemini TTS. For non-commercial use.
+- The Arabic male voice Omar in Compact quality, trained by Omar Ahmad from Jordan on his own voice. For non-commercial use.
+- The Kabyle (Amazigh) voice Aghiles in Compact and Premium quality, for texts in Latin letters. It reads numbers in Kabyle words, and the names of many emojis and flags in Kabyle.
+- 28 new Tiny Voca voices for fifteen languages: Kurdish (Sorani and Badini), Hebrew, Kazakh, Bengali, Gujarati, Malayalam, Telugu, Sanskrit, Malagasy, Indonesian, Tamil, Kannada, Marathi, Punjabi and Odia. Each language has its own names of emojis and signs, which are downloaded with the voice.
+- When a voice for a language with an alphabet of its own is installed, such as Hebrew or Bengali, an option for it appears in **Voice customization**.
+
+### Managing voices
+
+- New voices, packages and languages appear in **Manage voices** as soon as they are published, without updating the app.
+- When an update of a downloaded package is available, it says so next to it. Update it from the package's page, from the screen reader's actions or with a long press.
+- **Download voices from Telegram**, at the end of the "More options" menu of Manage voices.
+- The voices of packages appear in every list with their name, language and kind, such as "Ammar, Arabic, Phonon".
+- The advanced settings of Tiny Voca voices, and the source of the vowels in the Arabic Phonon voices, are separate for each voice when **Use independent settings for each voice** is on.
+- **Restore default settings** at the end of each voice's settings.
+- Any Arabic voice can be deleted as long as another Arabic voice is installed, even one from a package.
+
+### Screen readers and other apps
+
+- The Arabic voice can be changed from the screen reader itself. The last choice is the one used, whether made in the screen reader or in Fasih.
+- Fasih tells other apps the languages of all the installed voices, not only Arabic and the language of the phone.
+
+### Stability and speed
+
+- Fixed lost sentences, or several seconds of silence, in the middle of long texts. When a part of a text cannot be spoken, it is read again instead of being skipped.
+- Fixed the engine stopping when an app asked for the sound in a way that the system refuses, and speech lost in some texts sent as SSML.
+- When a rule of the text fails, Fasih goes on reading without it.
+- A text in a language that the chosen voice cannot read is announced instead of being silent.
+- Phonon voices start speaking sooner, and Tiny Voca voices are faster.
+- The voices of packages are freed from memory about a minute after moving to another voice, and speech takes less work from the processor.
+- The app is smaller.
+
+### Sound quality
+
+- Premium voices: removed a click before some doubled letters and a faint hum at the end of words with ta marbuta, and fixed short vowels and tanween that disappeared at the end of a sentence and the cut-off endings of some words.
+- A lighter ending of ta marbuta after an alif at a pause, as in "الحياة".
+- **Improve the sound of some letters**, a new option in the advanced settings of the Khaled voices, off by default.
+- Fixed the repeated S at the end of some English words in Phonon voices, and H in the French Tiny Voca voices.
+
+### Qur'anic text
+
+- Verses are read on without a pause at the marks "pausing allowed" and "better to pause", unless **Pause at Qur'anic pause marks** is on. Fasih always pauses at "pausing required" and at the saktah, and never at the marks that ask to go on.
+- Fixed the options for the names of the marks, which did not work inside verses, and two names that were exchanged.
+
+### Diacritization and Arabic reading
+
+- The Barq diacritizer is updated to its latest version, at about half its former size. Rawi alone is now weak compared with Barq: we recommend Barq or Rawi + Barq, and Rawi may be removed in a later version.
+- The vowels written by the user are kept.
+- **Merge letters when words are joined (idgham)**, a new option, on by default: dal before ta as in "أردت", the idgham written in the Uthmani script, and five common phrases such as "أن لا".
+- Tanween before a hamzat wasl takes a kasra in connected speech, as in "رجلٌ استقال".
+- Better reading of texts written without hamzas, with a ha for a ta marbuta or with repeated letters, of genitive phrases, and of abbreviations and slashes between words.
+- A letter is read with its vowel when moving between letters.
+
+### Numbers, time and dates
+
+- A full review of the rules of numbers: gender, dual, case, ordinals, match results, hours and units.
+- **Reading of ordinary numbers**, a new option: as sent by the screen reader, which is the default, digit by digit, digit by digit for numbers of four digits or more, or in pairs.
+- **Reading of phone and account numbers** now covers long and grouped numbers too, and can read them as sent by the screen reader. **Read verification codes digit by digit** alone decides how codes are read.
+- **Names of the Gregorian months**, a new option: as written, the Arabic names or the English names.
+- The voice chosen for numbers reads them in its own language in all texts, with the rules of dates, negative numbers and ranges.
+- Fixed years with a tatweel between them, such as "1998 ـ 2000", billions such as "2 مليار", and the time beside the battery level.
+
+### Dictionary and conversion to audio
+
+- A **Listen** button in the dictionary window, to hear a word before saving it.
+- NVDA dictionaries can be imported into Fasih's dictionary.
+- Fixed parts that were missing when long texts were converted to an audio file, and opening large books takes less memory.
+
 ## 1.2 (2026-12-27)
 
 ### New voices

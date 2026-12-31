@@ -209,7 +209,8 @@ public final class VoiceCatalog {
                         return voices;
                     }
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.VoiceCatalog", "The kept list of voices could not be read", t);
             }
         }
         return VoiceCatalogData.getDefaultArabicVoices();
@@ -262,7 +263,8 @@ public final class VoiceCatalog {
                 spec.versionName = version;
                 voices.add(spec);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.VoiceCatalog", "The list of voices could not be read", t);
         }
         return voices;
     }
@@ -620,6 +622,10 @@ public final class VoiceCatalog {
         if (TextUtils.isEmpty(language)) {
             return "Hello, this is a voice sample.";
         }
+        String published = PublishedVoices.sampleText(language);
+        if (published != null) {
+            return published;
+        }
         if ("Arabic".equalsIgnoreCase(language) || "Arabic_fasih".equalsIgnoreCase(language)) {
             return "مَرْحَبًا، هَذَا نَمُوذَجٌ لِتَجْرِبَةِ الصَّوْتِ الْعَرَبِيِّ فِي مَحَرِّكِ فَصِيحْ.";
         }
@@ -721,6 +727,15 @@ public final class VoiceCatalog {
         }
         if ("Japanese".equalsIgnoreCase(language)) {
             return "こんにちは、これは日本語の音声サンプルです。";
+        }
+        if ("Kurdish-Sorani".equalsIgnoreCase(language)) {
+            return "سڵاو، ئەمە نموونەی دەنگێکی کوردیی سۆرانییە.";
+        }
+        if ("Kurdish-Badini".equalsIgnoreCase(language)) {
+            return "سلاڤ، ئەڤە نموونەیا دەنگەکێ کوردیێ بادینی یە.";
+        }
+        if ("Hebrew".equalsIgnoreCase(language)) {
+            return "שלום, זוהי דוגמה לקול בעברית.";
         }
         return "Nepali".equalsIgnoreCase(language) ? "नमस्ते, यो नेपाली आवाजको नमुना हो।" : "Hello, this is a voice sample.";
     }
@@ -905,15 +920,24 @@ public final class VoiceCatalog {
         List<Voice> voices = new ArrayList<>();
         Set<String> names = new HashSet<>();
         Locale arabic = new Locale("ar");
-        for (InstalledVoice voice : getInstalledArabicVoices(context)) {
-            addAndroidVoice(voices, names, voice.systemName, arabic);
-        }
-        for (InstalledVoice voice : getInstalledSecondaryVoices(context)) {
-            Locale own = NeuralVoices.localeOf(voice.engineName);
-            Locale locale = own != null ? own : UnitsPackageHelper.localeForLanguage(voice.langDirName);
-            if (locale != null) {
-                addAndroidVoice(voices, names, voice.systemName, locale);
+        // One voice, or one side, that cannot be read now must not take the others out of the list that apps see.
+        try {
+            for (InstalledVoice voice : getInstalledArabicVoices(context)) {
+                addAndroidVoice(voices, names, voice.systemName, arabic);
             }
+        } catch (Throwable t) {
+            android.util.Log.w("VoiceCatalog", "The Arabic voices could not be listed", t);
+        }
+        try {
+            for (InstalledVoice voice : getInstalledSecondaryVoices(context)) {
+                Locale own = NeuralVoices.localeOf(voice.engineName);
+                Locale locale = own != null ? own : UnitsPackageHelper.localeForLanguage(voice.langDirName);
+                if (locale != null) {
+                    addAndroidVoice(voices, names, voice.systemName, locale);
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("VoiceCatalog", "The voices of other languages could not be listed", t);
         }
         return voices;
     }
@@ -956,6 +980,7 @@ public final class VoiceCatalog {
             case "uz": country = "UZ"; break;
             case "tk": country = "TM"; break;
             case "vi": country = "VN"; break;
+            case "kab": country = "DZ"; break;
             case "ne": country = "NP"; break;
             case "lb": country = "LU"; break;
             case "de": country = "DE"; break;

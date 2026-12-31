@@ -78,6 +78,8 @@ public final class DictionaryDialogHelper {
         final TextInputLayout originalLayout = dialogView.findViewById(R.id.layout_original);
         final View replacementLayout = dialogView.findViewById(R.id.layout_replacement);
         final View help = dialogView.findViewById(R.id.tv_regex_help);
+        final View listen = dialogView.findViewById(R.id.btn_listen_reading);
+        DictionaryListen.bind(dialogView);
         if (spinner == null) {
             return;
         }
@@ -88,7 +90,7 @@ public final class DictionaryDialogHelper {
         ArrayAdapter<String> adapter = new ArrayAdapter<>(context, android.R.layout.simple_spinner_item, labels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinner.setAdapter(adapter);
-        applyType(originalLayout, replacementLayout, help, type);
+        applyType(originalLayout, replacementLayout, help, listen, type);
         spinner.setSelection(type, false);
         // the list says its own name with what is chosen; the text above it is only for the eye
         final String title = context.getString(R.string.dict_entry_type) + " ";
@@ -100,7 +102,7 @@ public final class DictionaryDialogHelper {
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                applyType(originalLayout, replacementLayout, help, position);
+                applyType(originalLayout, replacementLayout, help, listen, position);
                 spinner.setContentDescription(title + labels[position]);
                 if (remember) {
                     try {
@@ -117,7 +119,7 @@ public final class DictionaryDialogHelper {
         });
     }
 
-    private static void applyType(TextInputLayout original, View replacement, View help, int type) {
+    private static void applyType(TextInputLayout original, View replacement, View help, View listen, int type) {
         if (original != null) {
             original.setHint(type == TYPE_REGEX ? R.string.dict_regex_pattern
                     : type == TYPE_IGNORE ? R.string.dict_ignore_text : R.string.dict_original);
@@ -127,6 +129,10 @@ public final class DictionaryDialogHelper {
         }
         if (help != null) {
             help.setVisibility(type == TYPE_REGEX ? View.VISIBLE : View.GONE);
+        }
+        if (listen != null) {
+            // nothing is heard for text never spoken, and $1 of a pattern has no text of its own
+            listen.setVisibility(type == TYPE_REPLACE ? View.VISIBLE : View.GONE);
         }
     }
 

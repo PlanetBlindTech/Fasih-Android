@@ -15,11 +15,14 @@
         <com.google.android.material.appbar.MaterialToolbar
             android:id="@+id/settings_toolbar"
             android:layout_width="match_parent"
-            android:layout_height="?attr/actionBarSize"
+            android:layout_height="wrap_content"
+            android:minHeight="?attr/actionBarSize"
             app:navigationContentDescription="@string/abc_action_bar_up_description"
             app:navigationIcon="@drawable/abc_ic_ab_back_material"
             app:navigationIconTint="@color/on_surface"
             app:title="@string/secondary_voice_settings"
+            app:subtitleCentered="true"
+            app:subtitleTextColor="@color/on_surface_variant"
             app:titleCentered="true"
             app:titleTextColor="@color/on_surface" />
     </com.google.android.material.appbar.AppBarLayout>
@@ -295,6 +298,16 @@
                 android:textSize="16sp"
                 android:visibility="gone"
                 style="@style/Widget.Material3.Button.TonalButton" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_voice_reset"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="56dp"
+                android:text="@string/rules_reset"
+                android:textSize="16sp"
+                android:visibility="gone"
+                style="@style/Widget.Material3.Button.OutlinedButton" />
         </LinearLayout>
     </ScrollView>
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

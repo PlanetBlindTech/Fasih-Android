@@ -300,6 +300,7 @@ public class DefaultDictionaryActivity extends AppCompatActivity {
         etOriginal.setText(row.term);
         etOriginal.setEnabled(false);
         etReplacement.setText(row.reading);
+        DictionaryListen.bind(dialogView);
 
         final AlertDialog dialog = new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.dict_edit)

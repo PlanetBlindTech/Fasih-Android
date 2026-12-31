@@ -137,6 +137,8 @@ final class EnglishTimeReader {
             period = "a m";
         } else if (hour > 12) {
             period = "p m";
+        } else if (PhoneClock.is24()) {
+            period = hour == 12 ? "p m" : "a m";             // a time alone on a phone with the 24-hour clock
         }
         int clockHour = hour % 12 == 0 ? 12 : hour % 12;
         StringBuilder words = new StringBuilder(number(clockHour));

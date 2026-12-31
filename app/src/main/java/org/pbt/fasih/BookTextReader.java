@@ -3,19 +3,25 @@ package org.pbt.fasih;
 import android.content.Context;
 import android.net.Uri;
 import android.text.Html;
+import android.util.Log;
 
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserFactory;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -26,6 +32,7 @@ import java.util.zip.ZipInputStream;
  * OpenDocument (.odt), EPUB, FictionBook (.fb2), web pages, Markdown and RTF. Paragraphs end in a new line.
  */
 final class BookTextReader {
+    private static final String TAG = "Fasih.BookText";
     private static final long MAX_BYTES = 64L * 1024 * 1024;
 
     private BookTextReader() {
@@ -37,17 +44,20 @@ final class BookTextReader {
         if (lower.endsWith(".txt") || lower.endsWith(".docx") || lower.isEmpty() && !isZip(context, uri)) {
             return clean(DiacritizeActivity.readText(context, uri, name));
         }
+        Source book = () -> context.getContentResolver().openInputStream(uri);
+        if (lower.endsWith(".epub")) {
+            return clean(epub(book));
+        }
+        if (lower.endsWith(".odt")) {
+            return clean(odt(book));
+        }
         byte[] raw = bytes(context, uri);
         if (raw == null) {
             return null;
         }
         boolean zip = raw.length > 4 && raw[0] == 'P' && raw[1] == 'K';
-        String text = null;
-        if (lower.endsWith(".epub")) {
-            text = epub(raw);
-        } else if (lower.endsWith(".odt")) {
-            text = odt(raw);
-        } else if (lower.endsWith(".fb2")) {
+        String text;
+        if (lower.endsWith(".fb2")) {
             text = fb2(raw);
         } else if (lower.endsWith(".htm") || lower.endsWith(".html") || lower.endsWith(".xhtml")) {
             text = html(decode(raw));
@@ -56,9 +66,10 @@ final class BookTextReader {
         } else if (lower.endsWith(".rtf")) {
             text = rtf(new String(raw, StandardCharsets.ISO_8859_1));
         } else if (zip) {
-            text = epub(raw);
+            raw = null;                                    // read again below, a part at a time
+            text = epub(book);
             if (text == null) {
-                text = odt(raw);
+                text = odt(book);
             }
             if (text == null) {
                 text = DiacritizeActivity.readText(context, uri, name + ".docx");
@@ -100,28 +111,48 @@ final class BookTextReader {
         return DiacritizeActivity.decodeText(raw);
     }
 
-    private static Map<String, byte[]> unzip(byte[] raw) {
-        Map<String, byte[]> files = new HashMap<>();
-        long total = 0;
-        try (ZipInputStream z = new ZipInputStream(new ByteArrayInputStream(raw))) {
+    /** Opens the book from its start; each reading of a zip goes through it once. */
+    private interface Source {
+        InputStream open() throws Exception;
+    }
+
+    /** What is done with one file of a zip. */
+    private interface Part {
+        void read(String name, byte[] data);
+    }
+
+    /**
+     * Goes through a zip and reads only the files {@code wanted}, one at a time: a book's pictures and fonts, often
+     * most of it, never come into memory.
+     */
+    private static void unzip(Source book, Set<String> wanted, Part part) throws Exception {
+        Set<String> left = new HashSet<>(wanted);
+        InputStream in = book.open();
+        if (in == null) {
+            return;
+        }
+        try (ZipInputStream z = new ZipInputStream(new BufferedInputStream(in, 64 * 1024))) {
             ZipEntry e;
-            while ((e = z.getNextEntry()) != null) {
-                if (e.isDirectory()) {
+            while (!left.isEmpty() && (e = z.getNextEntry()) != null) {
+                if (e.isDirectory() || !left.remove(e.getName())) {
                     continue;
                 }
                 byte[] data = readAll(z);
                 if (data == null) {
-                    return files;
+                    Log.w(TAG, "A part of the book is too large to read");
+                    continue;
                 }
-                total += data.length;
-                if (total > 4 * MAX_BYTES) {
-                    return files;
-                }
-                files.put(e.getName(), data);
+                part.read(e.getName(), data);
             }
-        } catch (Throwable ignored) {
+        } catch (IOException e) {
+            Log.w(TAG, "The book is damaged: what came before is read", e);
         }
-        return files;
+    }
+
+    private static byte[] unzipOne(Source book, String name) throws Exception {
+        byte[][] found = new byte[1][];
+        unzip(book, Collections.singleton(name), (n, data) -> found[0] = data);
+        return found[0];
     }
 
     /** Paragraph and line ends of (X)HTML as new lines, the rest as text. */
@@ -141,9 +172,8 @@ final class BookTextReader {
         return Html.fromHtml(s.replace("<", "&lt;").replace("\n", "<br>")).toString();
     }
 
-    private static String epub(byte[] raw) {
-        Map<String, byte[]> files = unzip(raw);
-        byte[] container = files.get("META-INF/container.xml");
+    private static String epub(Source book) throws Exception {
+        byte[] container = unzipOne(book, "META-INF/container.xml");
         if (container == null) {
             return null;
         }
@@ -152,7 +182,7 @@ final class BookTextReader {
             return null;
         }
         String opfPath = m.group(1);
-        byte[] opfRaw = files.get(opfPath);
+        byte[] opfRaw = unzipOne(book, opfPath);
         if (opfRaw == null) {
             return null;
         }
@@ -169,13 +199,22 @@ final class BookTextReader {
                 items.put(id, base + Uri.decode(hash >= 0 ? href.substring(0, hash) : href));
             }
         }
-        StringBuilder out = new StringBuilder();
+        List<String> order = new ArrayList<>();
         Matcher ref = Pattern.compile("<itemref\\b[^>]*idref=\"([^\"]+)\"").matcher(opf);
         while (ref.find()) {
             String path = items.get(ref.group(1));
-            byte[] page = path != null ? files.get(normalize(path)) : null;
+            if (path != null) {
+                order.add(normalize(path));
+            }
+        }
+        // The pages in the order of the file, each kept as its text only, then read in the order of the book.
+        Map<String, String> pages = new HashMap<>();
+        unzip(book, new HashSet<>(order), (name, data) -> pages.put(name, html(new String(data, StandardCharsets.UTF_8))));
+        StringBuilder out = new StringBuilder();
+        for (String path : order) {
+            String page = pages.get(path);
             if (page != null) {
-                out.append(html(new String(page, StandardCharsets.UTF_8))).append('\n');
+                out.append(page).append('\n');
             }
         }
         return out.length() > 0 ? out.toString() : null;
@@ -200,8 +239,8 @@ final class BookTextReader {
         return m.find() ? m.group(1) : null;
     }
 
-    private static String odt(byte[] raw) {
-        byte[] content = unzip(raw).get("content.xml");
+    private static String odt(Source book) throws Exception {
+        byte[] content = unzipOne(book, "content.xml");
         if (content == null) {
             return null;
         }

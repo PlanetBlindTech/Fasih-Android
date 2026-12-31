@@ -18,11 +18,44 @@ final class RequestOutput {
     private final SynthesisCallback callback;
     private boolean asked;
     private boolean accepted;
+    /** The rate its sound is to begin with, once it is known. */
+    int rate;
     /** The filter whose rate the sound began with, when it began before its voice was known; else null. */
     AudioFilter filter;
 
     RequestOutput(SynthesisCallback callback) {
         this.callback = callback;
+    }
+
+    /** A first sound that took longer than this is slow. */
+    private static final long SLOW_MS = 400;
+    private static final long SLOW_KEPT_MS = 10 * 60 * 1000;
+    private static final long WARM_MS = 60 * 1000;
+    private static final int QUICK_ENOUGH = 3;
+    private static long slowAt;
+    private static long quickAt;
+    private static int quick;
+
+    /**
+     * Whether the way to the loudspeaker may be made while the text is still being prepared. That saves a few
+     * milliseconds where the first sound comes at once, as it lately did; where it takes long, the way would be left
+     * open with nothing to play.
+     */
+    static synchronized boolean comesQuickly() {
+        long now = android.os.SystemClock.uptimeMillis();
+        return quick >= QUICK_ENOUGH && now - quickAt < WARM_MS && (slowAt == 0 || now - slowAt > SLOW_KEPT_MS);
+    }
+
+    /** The first sound of a request came {@code ms} after its preparation began. */
+    static synchronized void firstSoundAfter(long ms) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (ms > SLOW_MS) {
+            slowAt = now;
+            quick = 0;
+        } else {
+            quick = Math.min(QUICK_ENOUGH, quick + 1);
+            quickAt = now;
+        }
     }
 
     /**
@@ -54,6 +87,9 @@ final class RequestOutput {
 
     /** The end of a request that was read, or that Android refused. */
     void done() {
+        if (!asked && rate > 0) {
+            open(rate);                             // read, but nothing in it was to be heard
+        }
         if (asked) {
             callback.done();
         } else {

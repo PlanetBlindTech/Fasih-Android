@@ -526,6 +526,8 @@ namespace RHVoice
                 for(std::size_t k=a0+1;k<a1;++k)
                   if(T[k].phone>=0&&(k+1>=T.size()||T[k+1].phone<0)&&labs[lab_of[k]]->is_pausal_ta_marbuta())
                     sm.ta_marbuta.push_back(k-a0);
+                  else if(T[k].phone>=0&&(k+1>=T.size()||T[k+1].phone<0)&&labs[lab_of[k]]->is_pausal_long_ta_marbuta())
+                    sm.long_ta_marbuta.push_back(k-a0);
                 if(psola_pitch)
                   {
                     // the end of this piece: the phrase goes on (0), a pause inside the sentence ('c'), or its end

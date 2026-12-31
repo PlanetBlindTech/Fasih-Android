@@ -1429,7 +1429,8 @@ final class VoicePackHelper {
             while ((n = in.read(buffer)) > 0) {
                 out.write(buffer, 0, n);
             }
-        } catch (IOException ignored) {
+        } catch (IOException t) {
+            android.util.Log.w("Fasih.VoicePackHelper", "The file was not copied", t);
         }
     }
 

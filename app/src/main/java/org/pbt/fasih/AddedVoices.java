@@ -290,7 +290,7 @@ final class AddedVoices {
             JSONArray codes = o.optJSONArray("languages");
             for (int i = 0; codes != null && i < codes.length(); i++) {
                 String code = codes.optString(i, "");
-                if (PhononCatalog.PACKS.containsKey(code)) {
+                if (NeuralPackage.takesAdded(code)) {
                     languages.add(code);
                 }
             }
@@ -384,7 +384,7 @@ final class AddedVoices {
             return true;
         }
         String folded = VoiceSearch.fold(name);
-        for (NeuralVoices.Spec s : NeuralVoices.SPECS) {
+        for (NeuralVoices.Spec s : NeuralVoices.specs()) {
             if (s.phonon != null && (VoiceSearch.fold(s.nameAr).equals(folded) || VoiceSearch.fold(s.nameEn).equals(folded))) {
                 return true;
             }
@@ -518,6 +518,16 @@ final class AddedVoices {
         state = read(app);
         revision++;
         FRAMES.clear();
+    }
+
+    /** To be called when {@link PublishedVoices} changed the catalogues: read again when they are asked for. */
+    static void rebuild() {
+        synchronized (LOCK) {
+            if (state != null) {
+                state = null;
+                revision++;
+            }
+        }
     }
 
     private static void tell(Context app) {

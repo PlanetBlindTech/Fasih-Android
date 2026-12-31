@@ -52,6 +52,8 @@ namespace fasih_us
     bool open_start{false}, open_end{false};
     // Fasih Android 1.2: half-phones (places in the selection) that end the h of a ta marbuta at a pause
     std::vector<size_t> ta_marbuta;
+    // 1.3: the same after a long a (الصلاة)
+    std::vector<size_t> long_ta_marbuta;
     // Fasih Android 1.2: a piece that joins the one before it without carrying on from the same recording. prev is that
     // piece's last sound: up to place prev_end what it said, then how its recording goes on. The two are joined as two
     // units inside one piece are (waveform match, a few milliseconds each side); *back receives how many samples of
@@ -135,6 +137,8 @@ namespace fasih_us
     bool pred{false};            // statistical targets available
     float pdur, plf0, pspec[JD_MAX];
     double dur_more{1.0};        // Fasih Android 1.2: how much more than usual the predicted length counts here
+    float full_voice{0};         // Fasih Android 1.3: a short vowel said last is looked for among those at least this loud (0: not one)
+    bool whole{false};           // Fasih Android 1.3: the last sound of "message": a recording that was cut short is not taken for it
   };
 
   struct weights

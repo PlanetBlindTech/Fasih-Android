@@ -39,7 +39,8 @@ final class LongTextState {
         try (FileOutputStream file = new FileOutputStream(file(context, name))) {
             file.write(text.toString().getBytes(StandardCharsets.UTF_8));
             out.putInt(KEY + name, Math.max(0, box.getSelectionStart()));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.LongTextState", "The text was not kept", t);
             // no room: the text is lost with the screen, the app is not
         }
     }
@@ -54,7 +55,8 @@ final class LongTextState {
             String text = DictionaryManager.readUtf8(in);
             box.setText(text);
             box.setSelection(Math.min(saved.getInt(KEY + name), box.length()));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.LongTextState", "The kept text could not be read", t);
         }
     }
 }

@@ -47,10 +47,20 @@ final class TinyCatalog {
         final String url;
         final String urlSha;
         final long urlSize;
+        /** {address, SHA-256, size} of the files that follow the model in its recipe: the reader of a language's letters (Hebrew). */
+        final List<String[]> alongside = new ArrayList<>();
         final List<Voice> voices = new ArrayList<>();
+        /** What the online catalogue says of a package it added or renewed ({@link PublishedVoices}); null for one that is as it came with the app. */
+        final PublishedVoices.More more;
 
         Pack(String key, String language, String family, String author, String license, String also,
              String sha256, long size, String recipeSha, long recipeSize, String url, String urlSha, long urlSize, String voices) {
+            this(null, key, language, family, author, license, also, sha256, size, recipeSha, recipeSize, url, urlSha, urlSize, voices);
+        }
+
+        Pack(PublishedVoices.More more, String key, String language, String family, String author, String license, String also,
+             String sha256, long size, String recipeSha, long recipeSize, String url, String urlSha, long urlSize, String voices) {
+            this.more = more;
             this.key = key;
             this.language = language;
             this.family = family;
@@ -71,7 +81,7 @@ final class TinyCatalog {
 
         /** The Egyptian model takes no wish about its tune. */
         boolean hasLiveliness() {
-            return !key.equals("arzn");
+            return !key.equals("arzn") && (more == null || more.liveliness);
         }
 
         boolean isDialect() {
@@ -85,20 +95,33 @@ final class TinyCatalog {
         final String kind;
         final String language;
         final List<Pack> packs = new ArrayList<>();
+        /** Its name and description in the online catalogue, by the interface's language; null when the app has them. */
+        final PublishedVoices.Words words;
 
         Group(String kind, String... keys) {
             this.kind = kind;
+            this.words = null;
             for (String key : keys) {
                 packs.add(PACKS.get(key));
             }
             language = packs.get(0).language;
         }
+
+        Group(String kind, PublishedVoices.Words words, List<Pack> packs) {
+            this.kind = kind;
+            this.words = words;
+            this.packs.addAll(packs);
+            language = packs.get(0).language;
+        }
     }
 
     /** By key. */
-    static final Map<String, Pack> PACKS = new LinkedHashMap<>();
+    static volatile Map<String, Pack> PACKS = new LinkedHashMap<>();
+    /** Those that came with the app. */
+    static final Map<String, Pack> BUILT_IN = PACKS;
     /** In the order of the lists. */
-    static final List<Group> GROUPS = new ArrayList<>();
+    static volatile List<Group> GROUPS = new ArrayList<>();
+    static final List<Group> BUILT_IN_GROUPS = GROUPS;
 
     static {
         add("ar21", "Arabic", "ar", "oddadmix", "apache-2.0", "",
@@ -345,6 +368,23 @@ final class TinyCatalog {
     }
 
     private TinyCatalog() {
+    }
+
+    /** The app's packages with those the online catalogue renewed in their place, and the ones it added, with their groups, after them. */
+    static void publish(Map<String, Pack> published, List<Group> added) {
+        Map<String, Pack> all = new LinkedHashMap<>(BUILT_IN);
+        all.putAll(published);
+        List<Group> groups = new ArrayList<>();
+        for (Group g : BUILT_IN_GROUPS) {
+            List<Pack> packs = new ArrayList<>();
+            for (Pack p : g.packs) {
+                packs.add(all.get(p.key));
+            }
+            groups.add(packs.equals(g.packs) ? g : new Group(g.kind, null, packs));
+        }
+        groups.addAll(added);
+        PACKS = all;
+        GROUPS = groups;
     }
 
     private static void add(String key, String language, String family, String author, String license, String also,

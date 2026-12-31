@@ -28,10 +28,13 @@ int main(int argc, char** argv) {
     assert(barq_create(NULL) == NULL);
     assert(barq_create("/nonexistent/model.tash") == NULL);
     assert(barq_vocab_size(NULL) == 0);
+    assert(strlen(barq_last_error()) > 0);
     assert(barq_diacritize(NULL, "test", 4, NULL) == NULL);
+    assert(strlen(barq_last_error()) > 0);
 
     void* eng = barq_create(model_path);
     assert(eng != NULL);
+    assert(strlen(barq_last_error()) == 0);
 
     uint32_t vocab = barq_vocab_size(eng);
     assert(vocab > 300000);

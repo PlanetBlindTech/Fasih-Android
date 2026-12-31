@@ -165,8 +165,37 @@ final class AddonNumbers {
     /** The digits of a code after its name («رمز التحقق 4829»), written apart so that a number voice says them one by one. */
     static String codesApart(String text) {
         final boolean codes = PronunciationRules.on(PronunciationRules.CODES);
-        return sub(CODE, text, m -> !codes && CODE_WORD.matcher(m.group(1)).find() ? m.group()
-                : m.group(1) + NON_DIGIT.matcher(toAsciiDigits(m.group(2))).replaceAll("").replaceAll("(?<=\\d)(?=\\d)", " "));
+        String t = sub(CODE, text, m -> {
+            if (CODE_WORD.matcher(m.group(1)).find()) {       // the way chosen for telephone numbers is not that of codes
+                String[] sent = codes ? null : PhoneNumberHelper.longAsSent(toAsciiDigits(m.group(2)));
+                return codes ? m.group(1) + apart(m.group(2)) : sent != null ? m.group(1) + String.join("، ", sent) : m.group();
+            }
+            return m.group(1) + groupsApart(m.group(2), !m.group(1).contains("الحساب"));
+        });
+        if (PhoneNumberHelper.STYLE_DIGITS.equals(PronunciationRules.choice(PhoneNumberHelper.PREF_STYLE))) {
+            return t;
+        }
+        // The way chosen for phone numbers and codes holds for those too that begin with no 0 and no +
+        String numbers = sub(PHONE_ALONE, t, m -> ROUND_NUMBER.matcher(m.group()).matches() ? m.group()
+                : groupsApart(m.group(), isPhone(t, m.start())));
+        return PhoneNumberHelper.STYLE_PAIRS.equals(PronunciationRules.choice(PhoneNumberHelper.PREF_STYLE))
+                ? sub(NUMBER_OF, numbers, m -> m.group(1) + groupsApart(m.group(2), false)) : numbers;
+    }
+
+    /** 8 to 40 digits that count nothing: no Arabic word after them, unless one before says what they are. */
+    private static final Pattern PHONE_ALONE = p("(?<![\\d.,:/٫\\p{L}+*#-])(?<!\\d )[1-9١-٩]\\d{7,39}(?![\\d*#]|[.,:/٫-]\\d| \\d|\\s*[%$€]|\\s*[\u0621-\u064A])"
+            + "|(?<=(?:رقم|الرقم|رقمي|رقمه|رقمها|على|واتساب|الهوية|الوطني|الحساب|البطاقة|الجواز|الشحنة|الطلب|الفاتورة|المرجع|التسلسلي|السجل) )[1-9١-٩]\\d{7,39}(?![\\d*#]|[.,:/٫-]\\d| \\d|\\s*[%$€])");
+
+    /** «رقم الطلب 48291»: 4 to 7 digits that are the number of something, which are a code and count nothing. */
+    private static final Pattern NUMBER_OF = p("((?<![\u0621-\u064A])(?:ال)?رقم (?:ال[\u0621-\u064A]+ ){1,2}(?:هو |هي )?:? ?)(\\d{4,7})(?![\\d]|[.,:/٫-]\\d| \\d)");
+
+    private static String apart(String digits) {
+        return RegexCache.of("(?<=\\d)(?=\\d)").matcher(NON_DIGIT.matcher(toAsciiDigits(digits)).replaceAll("")).replaceAll(" ");
+    }
+
+    private static String groupsApart(String number, boolean phone) {
+        String[] groups = PhoneNumberHelper.groupsOf(toAsciiDigits(number), phone);
+        return groups == null ? apart(number) : String.join("، ", groups);
     }
 
     private static final String[] U_M = {"صفر", "واحد", "اثنان", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثمانية", "تسعة", "عشرة"};
@@ -299,14 +328,25 @@ final class AddonNumbers {
     private static final Pattern NOUN_MARKS = p("[\u064B-\u0652\u0640]");
     private static final Pattern NOUN_VERBAL = p("^(?:است|ا.ت)");
 
+    private static final Pattern VERBAL_MASC = p("^(?:إ..ا.ات|إ..اءات|ان..ا.ات|ات.ا.ات)$");
+    private static final Pattern VERBAL_FEM = p("^(?:إ.ا.ات|است.ا.ات)$");
+
     /** _noun_gender: whether the noun counted by n is feminine. */
     static boolean nounGender(String word, long n) {
         String w = NOUN_MARKS.matcher(word == null ? "" : word).replaceAll("");
-        if (w.startsWith("بال")) {
+        if (w.startsWith("بال") || w.startsWith("لل") || YEAR_OF.contains(w)) {
             return false;                               // «85 بالمئة»: not the noun the number counts
         }
         if (w.startsWith("ال")) {
             w = w.substring(2);
+        }
+        boolean few = n % 100 >= 3 && n % 100 <= 10;
+        if (!few && CountedNouns.isSingular(w)) {
+            return CountedNouns.isFeminineSingular(w);  // 44 أسرة (a family), and not the plural of سرير
+        }
+        char known = CountedNouns.genderOfPlural(w);
+        if (known != 0) {
+            return known == 'f';
         }
         if (w.isEmpty() || MASC_AT.contains(w)) {
             return false;
@@ -315,6 +355,15 @@ final class AddonNumbers {
             return true;
         }
         if (w.endsWith("ات") && w.length() > 3) {
+            if (w.endsWith("يات")) {
+                return true;                            // اتفاقيات, احتفاليات: of a noun in ية
+            }
+            if (VERBAL_FEM.matcher(w).find()) {
+                return true;                            // إضافات, استشارات: إضافة, استشارة
+            }
+            if (VERBAL_MASC.matcher(w).find()) {
+                return false;                           // إعلانات, انفجارات, اتصالات: إعلان, انفجار, اتصال
+            }
             if ((w.startsWith("ت") && w.length() >= 7) || NOUN_VERBAL.matcher(w).find()) {
                 return false;
             }
@@ -343,14 +392,16 @@ final class AddonNumbers {
         }
     }
 
-    private static final Set<String> FEM_SING = words("شمس أرض نفس عين يد رجل حرب دار ريح نار بنت أخت أم أذن سن كأس بئر");
+    private static final Set<String> FEM_SING = words("شمس أرض نفس عين يد حرب دار ريح نار بنت أخت أم أذن سن كأس بئر");
     // Fasih Android: «يساوي» (from =) is never a counted noun (1+1=2 was «زائد يساوي واحد اثنان»)
-    private static final Set<String> COUNT_STOP = words("ونصف وربع وثلث وثلثان وثلاثة من إلى الى في على عن أو او و ثم مع بين حتى ـ نقطة فاصلة زائد ناقص ضرب على قسمة بالمئة بالمائة "
+    private static final Set<String> COUNT_STOP = words("ونصف وربع وثلث وثلثان وثلاثة من إلى الى في على عن أو او و ثم مع بين حتى ـ نقطة فاصلة زائد ناقص ضرب على قسمة بالمئة بالمائة مقابل لكل كل فقط "
             + "غير سوى في المئة ألف آلاف مليون ملايين مليار مليارات صفر يساوي أس أُس");
     // Fasih Android: after the math words the number takes the oblique form (زائد اثنين، يساوي اثني عشر)
     private static final Set<String> GEN_BEFORE = words("في من إلى الى على عن حتى منذ مذ بعد قبل خلال حوالي حوالى نحو لمدة مدة "
             + "عام سنة العام السنة بين أكثر أقل أي كل بحوالي بنحو وفي ومن وإلى وعلى وعن وبعد وقبل وخلال وحوالي "
-            + "فمن ففي لكل بكل يساوي زائد ناقص ضرب قسمة");
+            + "فمن ففي لكل بكل يساوي زائد ناقص ضرب قسمة "
+            // Fasih Android: nouns and adverbs said together with their number
+            + "مدى غضون حدود بحدود ضد أصل نصف ربع ثلث ضعف مجموع إجمالي عامي سنتي أفضل أكبر أصغر أعلى أدنى أسرع أول آخر ضمن دون فوق تحت طيلة طوال قرابة زهاء");
 
     /** وسنة after a number (عام 2026 وسنة 1990): the conjunction starts a new phrase, the word is not counted. */
     private static boolean startsNewPhrase(String word) {
@@ -557,11 +608,13 @@ final class AddonNumbers {
         }
     }
 
-    private static final String[][] ABBREV = {{"أ.د", "أستاذ دكتور"}, {"ص.ب", "صندوق بريد"}, {"ق.م", "قبل الميلاد"},
-            {"ب.م", "بعد الميلاد"}, {"إلخ", "إلى آخره"}, {"ا.هـ", "انتهى"}, {"د.", "دكتور"}, {"م.", "مهندس"}, {"أ.", "أستاذ"},
+    private static final String[][] ABBREV = {{"أ.د.", "الأستاذ الدكتور"}, {"أ.د", "الأستاذ الدكتور"}, {"ص.ب", "صندوق بريد"}, {"ق.م", "قبل الميلاد"},
+            {"ب.م", "بعد الميلاد"}, {"إلخ", "إلى آخره"}, {"ا.هـ", "انتهى"}, {"د.", "الدكتور"}, {"م.", "المهندس"}, {"أ.", "الأستاذ"},
             {"ت.", "توفي"}, {"ولد.", "ولد"}};
 
     private static final Pattern DATE_NAMED;
+    /** 12 و13 مايو، من 5 إلى 12 مايو: the first day is one too. */
+    private static final Pattern DAYS_OF_MONTH;
     // Fasih Android: also with و ف ب ل ك attached before it (و31/12/2025)
     private static final Pattern DATE_NUMERIC = p("(?:\\b|(?<=^[وفبلك])|(?<=[^\u0621-\u064A\\d_][وفبلك]))(\\d{1,2})[/\\-](\\d{1,2})[/\\-](\\d{2,4})\\b");
     private static final Pattern DATE_HIJRI = p("(?<![\\d/\\-])(\\d{1,2})[/\\-](\\d{1,2})[/\\-](\\d{3,4})\\s*(?:هجرية|هجريا|هجري|هـ|ه)(?![\u0621-\u064A])");
@@ -588,17 +641,27 @@ final class AddonNumbers {
             }
             alt.append(Pattern.quote(n));
         }
+        // the dictionary has already vowelled ذو الحجة and ذو القعدة
+        alt.append("|ذ[وي\u064B-\u0652]*\\s+[\u0627\u0671]ل[\u064B-\u0652]*(?:ح[\u064B-\u0652]*ج[\u064B-\u0652]*ة|ق[\u064B-\u0652]*ع[\u064B-\u0652]*د[\u064B-\u0652]*ة)[\u064B-\u0652]*");
+        DAYS_OF_MONTH = p("((?:(?<![\u0621-\u064A])[وف]?(?:من|بين|في|أيام|يومي|بتاريخ|خلال)\\s+)?)(?<![\\d.,:/-])(\\d{1,2})(\\s+(?:إلى|الى|حتى|أو)\\s+|\\s*(?:،\\s*)?و\\s*)(\\d{1,2})(\\s+(?:" + alt + ")(?![\u0621-\u064A]))");
         DATE_NAMED = p("(?<!\\d)(\\d{1,2})\\s+(" + alt + ")(?![\u0621-\u064A])(?:\\s+(\\d{3,4})(?!\\d))?");
     }
 
     /** A Hijri month after «من»: ذي الحجة; صَفَر with its vowels, or it is read as the number zero. */
     private static String monthSaid(String month) {
-        return month.equals("صفر") ? "صَفَر" : month.replace("ذو ", "ذي ");
+        return month.equals("صفر") ? "صَفَر" : month.startsWith("ذ") ? "ذِي" + month.substring(month.indexOf(' ')) : month;
     }
 
     private static String xDates(String t) {
         // the case of the day: after a preposition the oblique form; after «و» the case of the date before it
         final boolean[] lastGen = {false};
+        final String dsrc = t;
+        t = sub(DAYS_OF_MONTH, t, m -> {
+            int d = num(m.group(2));
+            int e = num(m.group(4));
+            return 1 <= d && d <= 31 && 1 <= e && e <= 31 && (m.group(3).trim().startsWith("إلى") ? d < e : d != e)
+                    ? m.group(1) + ordinalDay(d, !m.group(1).trim().isEmpty() || genAt(dsrc, m.start(2))) + m.group(3) + m.group(4) + m.group(5) : m.group();
+        });
         final String s1 = t;
         t = sub(DATE_NAMED, t, m -> {
             int d = num(m.group(1));
@@ -647,7 +710,7 @@ final class AddonNumbers {
         if (d > daysInMonth(mo, y)) {
             return null;            // 31/02/2026 and 29/02/2025 are not dates
         }
-        return ordinalDay(d, gen) + " من " + MONTHS[mo] + " " + arCardinal(y, false, true) + hijriOf(d, mo, y);
+        return ordinalDay(d, gen) + " من " + MonthNames.of(mo) + " " + arCardinal(y, false, true) + hijriOf(d, mo, y);
     }
 
     /**
@@ -681,7 +744,8 @@ final class AddonNumbers {
 
     /** Whether a day or an hour after {@code before} is genitive: «يوم», «بتاريخ», «في الساعة». */
     static boolean dayOf(String before) {
-        String b = before.replaceAll("[\u064B-\u0652\u0640]", "").replaceFirst("(?<![\u0621-\u064A])الساعة\\s*$", "");
+        String b = RegexCache.of("(?<![\u0621-\u064A])الساعة\\s*$")
+                .matcher(RegexCache.of("[\u064B-\u0652\u0640]").matcher(before).replaceAll("")).replaceFirst("");
         return DAY_OF.matcher(b).find() || genAt(b, b.length());
     }
 
@@ -711,17 +775,9 @@ final class AddonNumbers {
         return hh == 1 ? "الواحدة" : ordinalDef(hh, true);
     }
 
+    /** The hour as it is said and its part of the day: «صباحا» before noon and «مساء» from noon on, as ص and م divide it. */
     private static String[] dayPart(int h) {
-        if (h == 0) {
-            return new String[]{"12", "ليلا"};
-        }
-        if (h < 12) {
-            return new String[]{String.valueOf(h), "صباحا"};
-        }
-        if (h == 12) {
-            return new String[]{"12", "ظهرا"};
-        }
-        return new String[]{String.valueOf(h - 12), "مساء"};
+        return new String[]{String.valueOf(h % 12 == 0 ? 12 : h % 12), h < 12 ? "صباحا" : "مساء"};
     }
 
     private static String toPhrase(int mi) {
@@ -781,16 +837,16 @@ final class AddonNumbers {
         int hh;
         if (h == 0) {
             hh = 12;
-            period = "ليلا";
+            period = "صباحا";
         } else if (h == 12) {
             hh = 12;
-            period = "ظهرا";
+            period = PhoneClock.is24() ? "مساء" : "";      // 12:30 may be of the night
         } else if (h > 12) {
             hh = h - 12;
             period = "مساء";
         } else {
             hh = h;
-            period = hourDigits.startsWith("0") ? "صباحا" : "";
+            period = hourDigits.startsWith("0") || PhoneClock.is24() ? "صباحا" : "";
         }
         if (given != null) {
             period = written(given, h, period);
@@ -810,12 +866,9 @@ final class AddonNumbers {
         String to = toPhrase(mi);
         String[] dp = dayPart(to != null ? (h + 1) % 24 : h);
         int hh = Integer.parseInt(dp[0]);
-        String period = dp[1];
+        String period = dayPart(h)[1];                    // «الثانية عشرة إلا ربعا مساء» for 23:45: that of the time itself
         if (given != null) {
             period = written(given, h, period);
-            if (to != null && h % 12 == 11) {
-                period = period.equals("مساء") ? "ليلا" : "ظهرا";
-            }
         }
         boolean said = SAID_HOUR.matcher(before).find();
         String base = (said ? "" : "الساعة ") + hourName(hh);
@@ -847,7 +900,9 @@ final class AddonNumbers {
             String given = m.group(4);
             String s = t0;
             String before = s.substring(0, m.start());
-            boolean isClock = given != null || CLOCK_BEFORE.matcher(before).find();
+            final boolean battery = se != null && given == null && h <= 23 && mi <= 59 && num(se) <= 59
+                    && clockBeforeBattery(s, m.start(), m.end());
+            boolean isClock = given != null || battery || CLOCK_BEFORE.matcher(before).find();
             if (!isClock) {
                 boolean joined = lastDur[0] && TIME_JOINED.matcher(lastEnd[0] >= 0 ? s.substring(lastEnd[0], m.start()) : "x").matches();
                 boolean range = TIME_RANGE_AFTER.matcher(s.substring(m.end())).lookingAt()
@@ -882,10 +937,17 @@ final class AddonNumbers {
             if (!(0 <= h && h <= 23 && 0 <= mi && mi <= 59 && (se == null || num(se) <= 59))) {
                 return m.group();
             }
-            String out = natural ? clock(h, mi, given, before) : literalClock(h, mi, hourDigits, given);
+            String out = natural && !battery ? clock(h, mi, given, before) : literalClock(h, mi, hourDigits, given);
+            if (given == null && h > 0 && h < 12 && out.endsWith(" صباحا") && dayPartFollows(s, m.end())) {
+                out = out.substring(0, out.length() - " صباحا".length());
+            }
+            if (battery && h > 0 && h < 12 && !PhoneClock.is24() && out.endsWith(" صباحا")) {
+                // 09:45:11 may be of the morning or of the evening: nothing in the text says which
+                out = out.substring(0, out.lastIndexOf(' '));
+            }
             if (se != null && num(se) != 0) {
                 int sec = num(se);
-                String secs = " و" + arCardinal(sec, true, false) + " " + (3 <= sec && sec <= 10 ? "ثوان" : "ثانية");
+                String secs = battery && sec < 3 ? (sec == 1 ? " وثانية" : " وثانيتان") : " و" + arCardinal(sec, true, false) + " " + (3 <= sec && sec <= 10 ? "ثوان" : "ثانية");
                 int sp = out.lastIndexOf(' ');
                 String last = sp >= 0 ? out.substring(sp + 1) : "";
                 boolean hasPeriod = last.equals("صباحا") || last.equals("مساء") || last.equals("ظهرا") || last.equals("ليلا")
@@ -938,14 +1000,18 @@ final class AddonNumbers {
             Pattern post = p(amount + "\\s*" + esym + (sym.indexOf('.') > 0 ? "(?![\u0621-\u064A])"
                     : word ? "(?![\u0621-\u064A\u064B-\u0652\u0640])" : ""));
             Pattern pre = "$£€¥\u20AA\uFDFC\u20C1\u20BA\u20B9\u20BD\u20BF".contains(sym)
-                    ? p(esym + "\\s*(\\d+(?:\\.\\d+)?)")
+                    ? p(esym + "\\s*(\\d++(?:\\.\\d++(?!\\.\\d))?+)(?!\\.\\d)")      // $12.50.75 is no amount
                     // Fasih Android: a dotted symbol before the amount, as banks write it (د.أ 50)
                     : sym.indexOf('.') > 0 ? p("(?<![\u0621-\u064A.])" + esym + "\\s*(\\d+(?:\\.\\d+)?)(?![\\d.,]*\\d)") : null;
             CURRENCY_PATTERNS.add(new Object[]{sym, post, pre});
         }
     }
 
+    /** A currency sign before a number with two dots or more ($12.50.75), which is no amount: the sign has nothing to count. */
+    private static final Pattern SIGN_BEFORE_VERSION = p("[$£€¥]\\s*(?=\\d+\\.\\d+\\.\\d)");
+
     private static String xCurrency(String t) {
+        t = SIGN_BEFORE_VERSION.matcher(t).replaceAll("");
         for (Object[] c : CURRENCY_PATTERNS) {
             if (t.indexOf((String) c[0]) < 0) {
                 continue;
@@ -1063,7 +1129,7 @@ final class AddonNumbers {
         }
         if (dot < 0 && n.length() > 1 && n.charAt(0) == '0' && n.length() <= 12) {
             // 007 د.ك is an amount of seven: it agrees like 7 د.ك
-            String bare = n.replaceFirst("^0+", "");
+            String bare = RegexCache.of("^0+").matcher(n).replaceFirst("");
             n = bare.isEmpty() ? "0" : bare;
         }
         String[] sub = SUBUNITS.get(unit);
@@ -1291,7 +1357,7 @@ final class AddonNumbers {
      * or {"دينار كويتي واحد", null} when the noun is the number itself; null for a name it does not know.
      */
     static String[] moneyNoun(String whole, String unitArabic, String text, int start) {
-        String[] u = unitArabic.replaceAll("[\u064B-\u0652\u0640]", "").trim().split(" ");
+        String[] u = RegexCache.of("[\u064B-\u0652\u0640]").matcher(unitArabic).replaceAll("").trim().split(" ");
         if (u.length > 2 || whole.length() > 9 || whole.isEmpty()) {
             return null;
         }
@@ -1375,6 +1441,73 @@ final class AddonNumbers {
 
     private static final Pattern TIME_AMPM_AFTER_AR =
             p("(?<=[\u0621-\u064A\u064B-\u0652]\\s)(\\d{1,2}:\\d{2})\\s*([AaPp])\\.?\\s?[Mm]\\.?(?![A-Za-z])");
+
+    /** A clock time with AM/PM, whatever stands before it; after «الساعة» the minutes may be missing. */
+    private static final Pattern TIME_AMPM = p("(?<![\\d:.,/A-Za-z-])((\\d{1,2}):(\\d{2})(?::[0-5]\\d)?|(?<=ساعة\\s)(\\d{1,2}))"
+            + "[\\s\u200E\u200F\u061C\u2066-\u2069]*([AaPp])(\\.?)\\s?[Mm](?![A-Za-z\\d])(\\.?)");
+
+    private static final Pattern LATIN_LETTER = p("[A-Za-z\u00C0-\u024F]");
+
+    /**
+     * Where the Arabic voice alone reads the text, the AM/PM of a time is «صباحًا» and «مساءً»:
+     * spelled by that voice it was «بي إم», «بم» or nothing at all, and 05:30 PM was «صباحًا».
+     */
+    static String arabicDayPart(String t) {
+        if (t == null || t.length() < 4 || !hasDigit(t) && !hasArabicIndicDigit(t) || t.indexOf('m') < 0 && t.indexOf('M') < 0) {
+            return t;
+        }
+        try {
+            // with Latin words in the text, the time is first kept with them and only the letter «م» waits for it
+            final boolean latin = LATIN_LETTER.matcher(TIME_AMPM.matcher(t).replaceAll(" ")).find();
+            return sub(TIME_AMPM, t, m -> {
+                int h = num(toAsciiDigits(m.group(2) != null ? m.group(2) : m.group(4)));
+                if (h > 23 || m.group(3) != null && num(toAsciiDigits(m.group(3))) > 59) {
+                    return m.group();
+                }
+                boolean morning = "Aa".indexOf(m.group(5).charAt(0)) >= 0;
+                if (latin) {
+                    return m.group(1) + (morning ? " ص" : " م") + (m.end() < t.length() && Character.isLetter(t.charAt(m.end())) ? " " : "");
+                }
+                String part = morning ? "صباحًا" : "مساءً";
+                // the dot of "p.m." is its own unless the text ends there; that of "PM." ends the sentence
+                boolean stop = !m.group(7).isEmpty() && (m.group(6).isEmpty() || EnglishTimeReader.endsSentence(t, m.end()));
+                boolean joined = m.end() < t.length() && t.charAt(m.end()) >= '\u0621' && t.charAt(m.end()) <= '\u064A';
+                return m.group(1) + " " + part + (stop ? "." : joined ? " " : "");
+            });
+        } catch (RuntimeException e) {
+            return t;
+        }
+    }
+
+    /** «05:30 في المساء», «01:15 بعد الظهر»: the part of the day follows in words, and the hour's zero does not say another. */
+    private static final Pattern DAY_PART_AFTER = p("[\\s\u200E\u200F]*(?:في\\s+(?:ال)?(?:صباح|مساء|ليل)|(?:قبل|بعد)\\s+(?:ال)?(?:ظهر|عصر|مغرب|عشاء|فجر|منتصف))"
+            + "(?![\u0621-\u064A])");
+
+    private static final String MARK_RUN = "[\u064B-\u0652\u0670\u0640]*";
+    private static final Pattern BATTERY_AFTER = p("[\\s\u200E\u200F]*[،,.:-]?[\\s\u200E\u200F]*(?:(?:" + marked("مستوى") + "|" + marked("مستوي") + "|"
+            + marked("نسبة") + "|" + marked("شحن") + ")\\s+){0,2}(?:" + marked("ال") + ")?" + marked("بطارية") + "(?![\u0621-\u064A])");
+    private static final Pattern NOTHING_YET = p("[\\s\u200E\u200F\u202A-\u202E\u2066-\u2069]*");
+
+    private static String marked(String word) {
+        StringBuilder out = new StringBuilder();
+        for (char c : word.toCharArray()) {
+            out.append(c).append(MARK_RUN);
+        }
+        return out.toString();
+    }
+
+    /**
+     * «12:45:11 مستوى البطارية: 100 بالمئة»: a screen reader's time and battery. Three numbers alone are a length; at the
+     * start of the text and right before the battery they are the time of day.
+     */
+    static boolean clockBeforeBattery(String text, int start, int end) {
+        return BATTERY_AFTER.matcher(text).region(end, text.length()).lookingAt()
+                && NOTHING_YET.matcher(text.substring(0, start)).matches();
+    }
+
+    static boolean dayPartFollows(String text, int from) {
+        return DAY_PART_AFTER.matcher(text).region(from, text.length()).lookingAt();
+    }
 
     private static final Pattern ISO_STAMP = p("(?<![\\d./-])(\\d{4})-(\\d{1,2})-(\\d{1,2})T(\\d{1,2}:\\d{2})(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?(?![\\dA-Za-z])");
     private static final Pattern DEC_COMMA_SCALE = p("(?<![\\d,.])(\\d{1,3}),(\\d{1,2})(?=\\s*(?:مليون|ملايين|مليار|مليارات|ألف|آلاف|بالمئة|بالمائة|%))");
@@ -1564,29 +1697,58 @@ final class AddonNumbers {
     }
 
     private static final Pattern PHONE = p("\\+?\\d[\\d\\s\\-]{6,}\\d");
-    private static final Pattern ROUND_NUMBER = p("[1-9]\\d{4,5}000|[1-9]\\d{0,2}000000");
+    private static final Pattern ROUND_NUMBER = p("[1-9]\\d{4,5}000|[1-9]\\d{0,2}000000|[1-9]\\d{2}0000000|[1-9]\\d{0,2}000000000");
+    /** 2 مليار is written 2000000000 by {@link #ONE_TWO_SCALE}: a count, as no telephone number ends so. */
+    private static final Pattern ROUND_BILLIONS = p("[1-9]\\d{2}0000000|[1-9]\\d{0,2}000000000");
     private static final Pattern NON_DIGIT = p("\\D");
 
-    private static String xPhone(String t) {
+    private static String xPhone(String t, Set<String> counts) {
         return sub(PHONE, t, m -> {
             String s = m.group();
-            if (ROUND_NUMBER.matcher(s).matches()) {
+            if (ROUND_NUMBER.matcher(s).matches() || counts.contains(s)) {
                 return s;                               // 12000000: twelve million, as Fasih 1.0 read it
             }
-            String out = spellDigits(NON_DIGIT.matcher(s).replaceAll(""));
-            return s.startsWith("+") ? "زائد " + out : out;
+            String out = inGroups(s, isPhone(t, m.start()));
+            boolean joined = m.start() > 0 && Character.isLetter(t.charAt(m.start() - 1));       // «جوال0791234567»
+            return (joined ? " " : "") + (s.startsWith("+") ? "زائد " + out : out);
         });
     }
 
+    /** Before a long number that is no phone number: no country code is looked for in it. */
+    private static final Pattern ACCOUNT_BEFORE = p("(?:العدد|عدد|بلغ|المبلغ|مبلغ|السكان|الهوية|هوية|الوطني|الحساب|حساب|حسابي|البطاقة|بطاقة|الجواز|جواز|الشحنة|التتبع|تتبع|الطلب|الطلبية|الفاتورة|فاتورة|"
+            + "المرجع|المرجعي|التسلسلي|العضوية|المعاملة|السجل|الضريبي|الإقامة|التأمين|الاشتراك|الآيبان|آيبان|IBAN|ID|IMEI|ISBN)(?:\\s+(?:هو|هي|رقم))?\\s*[:#]?\\s*$");
+
+    private static boolean isPhone(String text, int start) {
+        return !ACCOUNT_BEFORE.matcher(text.substring(Math.max(0, start - 40), start)).find();
+    }
+
+    /** A phone number or a code in words, in the way chosen for them: digit by digit, in pairs, in the groups as written, or as numbers. */
+    private static String inGroups(String raw, boolean phone) {
+        String[] groups = PhoneNumberHelper.groupsOf(raw, phone);
+        if (groups == null) {
+            return spellDigits(NON_DIGIT.matcher(raw).replaceAll(""));
+        }
+        return groupWords(groups);
+    }
+
+    private static String groupWords(String[] groups) {
+        StringBuilder out = new StringBuilder();
+        for (String g : groups) {
+            out.append(out.length() > 0 ? "، " : "").append(g.indexOf(' ') >= 0 || g.startsWith("0")
+                    ? spellDigits(NON_DIGIT.matcher(g).replaceAll("")) : cardinal(g));
+        }
+        return out.toString();
+    }
+
     private static final String ORD_MASC = "الفصل|الباب|الدرس|الجزء|الطابق|القرن|المجلد|الصف|المؤتمر|البند|المستوى|الأسبوع|اليوم|المركز|الشوط|الجيل|"
-            + "المقطع|المحور|الموسم|المهرجان|الكتاب|الإصحاح|العقد|الحزب|الربع|الفصل الدراسي|الاجتماع|المقال|السطر|التمرين|السؤال";
+            + "المقطع|المحور|الموسم|المهرجان|الكتاب|الإصحاح|العقد|الحزب|الربع|الفصل الدراسي|الاجتماع|المقال|السطر|التمرين|السؤال|الدور|النوع|الفوج";
     private static final String ORD_FEM = "الصفحة|الحلقة|المرحلة|السورة|الآية|الدورة|النسخة|الطبعة|السنة|الجولة|المادة|الفقرة|الدرجة|العالمية|القمة|"
-            + "الوحدة|المحاضرة|الحصة|المباراة|الليلة|الخطوة|المسألة|القاعدة|الجلسة|الفئة|المجموعة|الحركة|المرة|الدقيقة";
+            + "الوحدة|المحاضرة|الحصة|المباراة|الليلة|الخطوة|المسألة|القاعدة|الجلسة|الفئة|المجموعة|الحركة|المرة|الدقيقة|المرتبة|الذكرى|الدفعة";
     private static final Set<String> ORD_FEM_SET = new HashSet<>(Arrays.asList(ORD_FEM.split("\\|")));
     private static final Set<String> ORD_MASC_SET = new HashSet<>(Arrays.asList(ORD_MASC.split("\\|")));
     private static final Pattern ORD_COUNTED = p("(?<![\u0621-\u064A])((?:[وف])?(?:" + ORD_MASC + "|" + ORD_FEM + "))\\s+(\\d{1,2})(?![\\d.,:/٫])(?!\\s*(?:من|/)\\s*\\d)"
             // A count after it is not an ordinal ("اليوم 35 درجة" was «اليوم الخامس والثلاثون درجةً»)
-            + "(?!\\s*(?:%|٪|°|درجة|درجات|ساعة|ساعات|دقيقة|دقائق|ثانية|ثوان|يوما|أيام|يوم|شهرا|أشهر|سنة|سنوات|عاما|أعوام|"
+            + "(?!\\s*(?:%|٪|°|درجة|درجات|ساعة|ساعات|دقيقة|دقائق|ثانية|ثوان|يوما|أيام|يوم(?!\\s+ال)|شهرا|أشهر|سنة|سنوات|عاما|أعوام|"
             + "شخصا|أشخاص|شخص|طالبا|طلاب|كم|كيلو|متر|مترا|أمتار|كغ|كجم|غرام|لتر|دولار|دولارا|دينار|دينارا|ريال|ريالا|درهم|درهما|جنيه|جنيها|ليرة|ليرات|مليون|ألف|آلاف|بالمئة|بالمائة|في المئة)(?![\u0621-\u064A]))");
     private static final Pattern WAW_FA_BEFORE_AL = p("^[وف](?=ال)");
     private static final Pattern ORD_AL = p("([\u0621-\u064A]+\\s+)?(?<![\u0621-\u064A])ال(?:ـ\\s*)?(\\d{1,3})(?!\\d)");
@@ -1607,7 +1769,7 @@ final class AddonNumbers {
 
     private static String definiteCardinal(int n) {
         StringBuilder out = new StringBuilder();
-        for (String w : cardinal(String.valueOf(n)).split("\\s+")) {
+        for (String w : RegexCache.of("\\s+").split(cardinal(String.valueOf(n)))) {
             if (w.isEmpty()) {
                 continue;
             }
@@ -1631,7 +1793,7 @@ final class AddonNumbers {
      * («للمادة 2 و3»، «بالمادة 5/2») or that counts the word after it («للمادة 3 فقرات»).
      */
     private static final Pattern ORD_PREFIXED = p("(?<![\u0621-\u064A])([وف]?(?:لل|[بك]ال)(مادة|فقرة|بند|فصل الدراسي|فصل|باب|مجلد|طابق|قرن|صف|مؤتمر|مركز|شوط|"
-            + "جيل|مقطع|محور|موسم|مهرجان|إصحاح|حزب|سورة|آية|طبعة|جولة|قمة|عالمية|مرحلة|خطوة|مسألة|قاعدة))\\s+(\\d{1,2})(?![\\d.,:/٫٪%°])"
+            + "جيل|مقطع|محور|موسم|مهرجان|إصحاح|حزب|سورة|آية|طبعة|جولة|قمة|عالمية|مرحلة|خطوة|مسألة|قاعدة|مرة))\\s+(\\d{1,2})(?![\\d.,:/٫٪%°])"
             + "(?!\\s*\\)?\\s*(?:(?:و|أو|او|أم|إلى|الى|على|حتى|ثم|من|في|ف)?\\s*\\(?\\s*\\d|[-–—,،/:+*×=]\\s*\\(?\\s*\\d|[:%٪°]|في\\s+ال(?:مئة|مائة|مية|ألف)))"
             + "(?=\\s*\\)?\\s*(?:$|[.,،؛!؟»\"\\n]|([\u0621-\u064A]+)))");
     /** للمرة 3 على التوالي، لليوم 5 على التوالي. */
@@ -1665,23 +1827,169 @@ final class AddonNumbers {
         return ordinal.endsWith("ون") ? ordinal.substring(0, ordinal.length() - 2) + "ين" : ordinal;
     }
 
+    /** The heads that take two ordinals or more: المادة 2 و3، المادتان 2 و3، الفصول 2 و3. */
+    private static final String ORD_MANY_MASC = "الفصلان|الفصلين|الفصول|البابان|البابين|الأبواب|الدرسان|الدرسين|الدروس|الجزءان|الجزأين|الجزءين|الأجزاء|القرنان|القرنين|القرون|البندان|البندين|البنود|الطابقان|الطابقين|الموسمان|الموسمين|المركزان|المركزين";
+    private static final String ORD_MANY_FEM = "المادتان|المادتين|المواد|الفقرتان|الفقرتين|الفقرات|الآيتان|الآيتين|السورتان|السورتين|الصفحتان|الصفحتين|الحلقتان|الحلقتين|الحلقات|المرحلتان|المرحلتين|المراحل|الجولتان|الجولتين|الدورتان|الدورتين|السنتان|السنتين|المرتبتان|المرتبتين";
+    private static final Pattern ORD_LIST = p("(?<![\u0621-\u064A])((?:[وف])?(?:[بك])?(" + ORD_MASC + "|" + ORD_FEM + "|" + ORD_MANY_MASC + "|" + ORD_MANY_FEM + ")|[وف]?لل(?:مادة|فقرة|مادتين|فقرتين|فصل|فصلين|بند|بندين))"
+            + "\\s+(\\d{1,2})((?:\\s*(?:،\\s*)?(?:و|أو\\s+|ثم\\s+|،\\s*)\\d{1,2})+)(?![\\d.,:/٫٪%°])(?!\\s*(?:من|على|إلى|/|-)\\s*\\d)(?=\\s*([\u0621-\u064A]*))");
+    private static final Set<String> ORD_LIST_FEM = new HashSet<>();
+
+    static {
+        ORD_LIST_FEM.addAll(Arrays.asList(ORD_FEM.split("\\|")));
+        ORD_LIST_FEM.addAll(Arrays.asList(ORD_MANY_FEM.split("\\|")));
+    }
+
+    /** «الدورة 62 عام 2007»، «الجلسة 12 يوم الأحد»: the noun belongs to what follows it. */
+    private static final Pattern NAMES_NEXT = p("\\s*(?:\\d|ال)");
+    private static final Pattern OUT_OF = p("\\s*(?:على|/)\\s*\\d");
+    private static final Set<String> MEASURE_WORDS = words("بالمئة بالمائة مئوية كم كيلو سم مم كغ غ مليون مليار ألف آلاف ملايين");
+
+    /** Whether {@code w}, after a number, is what the number counts (12 فصلا، 5 صفحات، 20 طالبا). */
+    private static boolean isCountedAfter(String w, int n) {
+        if (w == null || w.isEmpty()) {
+            return false;
+        }
+        if (n >= 3 && n <= 10) {
+            return CountedNouns.isPlural(w) || isCounted(w, true) || isCounted(w, false) || w.endsWith("ة") && CountedNouns.isSingular(w) || MEASURE_WORDS.contains(w);
+        }
+        // a masculine one only as it is written after a number (فصلا): «في الدقيقة 68 سجل» is a verb
+        return w.endsWith("ة") && CountedNouns.isSingular(w) || isCounted(w, false) || w.length() > 3 && w.endsWith("ا") && CountedNouns.isSingular(w.substring(0, w.length() - 1))
+                || MEASURE_WORDS.contains(w);
+    }
+
+    /** Whether the noun that ends right before {@code at} is genitive: after a preposition, or with one joined to it. */
+    private static boolean nounGenitive(String t, int start, String noun) {
+        if (noun.startsWith("بال") || noun.startsWith("كال") || noun.startsWith("لل") || noun.startsWith("وبال") || noun.startsWith("ولل") || noun.startsWith("فبال") || noun.startsWith("فلل")) {
+            return true;
+        }
+        Matcher m = GEN_AT.matcher(t.substring(0, start));
+        return m.find() && isGenBefore(m.group(1));
+    }
+
+    private static String ordinalAt(int n, boolean fem, boolean gen) {
+        String o = ordinalDef(n, fem);
+        return gen ? afterPreposition(o) : o;
+    }
+
+    private static final Set<String> FEM_DEFINITE = words("الذكرى المستشفى الأخرى الكبرى الأولى السنة");
+
+    /** The noun before «الـ5» is more than one: الدول، الأيام، الطالبات، اللاعبون. */
+    private static boolean isDefinitePlural(String noun) {
+        String w = RegexCache.of("^[وف]?(?:[بك]?ال|لل)").matcher(noun).replaceFirst("");
+        return !w.equals(noun) && (CountedNouns.isPlural(w) || SINGULAR.containsKey(w) || FEM_BROKEN.contains(w) || MASC_AT.contains(w)
+                || w.length() > 4 && (w.endsWith("ات") || w.endsWith("ون")) || w.length() > 5 && w.endsWith("ين") && !NOT_DUAL.contains(w));
+    }
+
+    private static final Set<String> GROUP_OF = words("مجموعة لمجموعة بمجموعة ومجموعة قمة لقمة بقمة دول لدول بدول");
+    private static final Pattern AL_NUMBER = p("(?:([\u0621-\u064A]+)(\\s+))?(?<![\u0621-\u064A])(و?)((?:[بك])?ال|لل)(?:\u0640\\s*)?(\\d{1,3})(?!\\d|[.,:/]\\d)(?=\\s*([\u0621-\u064A]*))");
+
+    /** «الـ» and a number: how many there are (الـ24 ساعة، الدول الـ7، مجموعة الـ20), or which one it is (المركز الـ3). */
+    private static String definiteCounts(String t) {
+        final String src = t;
+        return sub(AL_NUMBER, src, m -> {
+            String said = definiteWords(src, m);
+            return said == null ? m.group() : g(m, 1) + g(m, 2) + m.group(3) + said;
+        });
+    }
+
+    /** The reading of the number at {@code at} that has «ال» before it, with its article, for a voice of its own; or null. */
+    static String definiteAt(String text, int at) {
+        Matcher m = AL_NUMBER.matcher(text);
+        while (m.find()) {
+            if (m.start(5) == at) {
+                return definiteWords(text, m);
+            }
+        }
+        return null;
+    }
+
+    private static String definiteWords(String src, Matcher m) {
+        String prev = g(m, 1);
+        String next = g(m, 6);
+        int n = num(m.group(5));
+        if (n < 1 || n > 100) {
+            return null;
+        }
+        String art = m.group(4);
+        boolean joined = art.length() > 2 || art.equals("لل");
+        boolean before = !prev.isEmpty() && m.group(3).isEmpty();
+        boolean gen = joined || before && isGenBefore(prev);
+        // «واحدة من الـ21 مستوطنة»: no noun before it that it could number, and an indefinite one after it
+        boolean unknown = n > 10 && next.length() > 3 && (!before || gen) && !next.startsWith("ال") && (next.endsWith("ة") || next.endsWith("ا"));
+        if ((isCountedAfter(next, n) || unknown) && n > 2) {
+            boolean fem = CountedNouns.isPlural(next) || SINGULAR.containsKey(next) || n > 10 ? nounGender(next, n) || CountedNouns.isFeminineSingular(next)
+                    : CountedNouns.isFeminineSingular(next);
+            return withArticle(art, NumberGrammar.definite(n, fem, gen || before && NumberGrammar.oblique(src.substring(0, m.start()) + prev, next)));
+        }
+        if (before && GROUP_OF.contains(prev)) {
+            return withArticle(art, NumberGrammar.definite(n, n < 20, true));
+        }
+        if (before && n > 2 && isDefinitePlural(prev)) {
+            String w = RegexCache.of("^[وف]?(?:[بك]?ال|لل)").matcher(prev).replaceFirst("");
+            return withArticle(art, NumberGrammar.definite(n, nounGender(w, 5), nounGenitive(src, m.start(), prev)));
+        }
+        boolean fem = before && (prev.endsWith("ة") || FEM_DEFINITE.contains(prev) || FEM_DEFINITE.contains(RegexCache.of("^[وفبك](?=ال)").matcher(prev).replaceFirst("")));
+        boolean named = before && (prev.startsWith("ال") || nounGenitive(src, m.start(), prev) && !isGenBefore(prev));
+        return withArticle(art, ordinalAt(n, fem, gen || named && nounGenitive(src, m.start(), prev)));
+    }
+
+    /** {@code def} starts with ال: بال، كال، لل take its place. */
+    private static String withArticle(String art, String def) {
+        return art + def.substring(2);
+    }
+
     private static String xOrdinals(String t) {
-        t = prefixedOrdinals(t);
-        t = sub(ORD_COUNTED, t, m -> {
-            int n = num(m.group(2));
-            if (n < 1) {
+        final String s0 = t;
+        t = sub(ORD_LIST, s0, m -> {
+            Matcher one = RegexCache.of("\\d+").matcher(m.group(4));
+            int last = 0;
+            while (one.find()) {
+                last = num(one.group());
+                if (last < 1) {
+                    return m.group();
+                }
+            }
+            int first = num(m.group(3));
+            if (first < 1 || isCountedAfter(g(m, 5), last) || last <= 2 && isCountedAfter(g(m, 5), 20)) {
                 return m.group();
             }
-            String noun = WAW_FA_BEFORE_AL.matcher(m.group(1)).replaceFirst("");
-            return m.group(1) + " " + ordinalDef(n, ORD_FEM_SET.contains(noun));
+            String head = m.group(1);
+            String noun = m.group(2);
+            boolean fem = noun != null ? ORD_LIST_FEM.contains(noun) : head.contains("مادة") || head.contains("فقرة") || head.contains("مادتين") || head.contains("فقرتين");
+            boolean gen = nounGenitive(s0, m.start(), head) || head.endsWith("ين");
+            return head + " " + ordinalAt(first, fem, gen) + sub(RegexCache.of("\\d+"), m.group(4), x -> ordinalAt(num(x.group()), fem, gen));
+        });
+        t = prefixedOrdinals(t);
+        final String s1 = t;
+        t = sub(ORD_COUNTED, s1, m -> {
+            int n = num(m.group(2));
+            Matcher noun = NOUN_AFTER.matcher(s1);
+            noun.region(m.end(), s1.length());
+            if (n < 1 || noun.lookingAt() && !NAMES_NEXT.matcher(s1.substring(noun.end())).lookingAt() && isCountedAfter(MARKS.matcher(noun.group(1)).replaceAll(""), n)) {
+                return m.group();                       // «في الكتاب 12 فصلا»: twelve chapters
+            }
+            String head = WAW_FA_BEFORE_AL.matcher(m.group(1)).replaceFirst("");
+            if (head.equals("الدرجة") && OUT_OF.matcher(s1.substring(m.end())).lookingAt()) {
+                return m.group();                       // «الدرجة 12/20»: a mark
+            }
+            return m.group(1) + " " + ordinalAt(n, ORD_FEM_SET.contains(head), nounGenitive(s1, m.start(), m.group(1)));
         });
         // "الـ5 الأوائل" is «الخمسة الأوائل», a definite count, not «الخامس الأوائل»
         t = sub(AL_COUNT, t, m -> g(m, 1) + definiteCardinal(num(m.group(2))) + m.group(3));
+        t = definiteCounts(t);
         return sub(ORD_AL, t, m -> {
             String before = g(m, 1);
             boolean fem = !before.isEmpty() && rstrip(before).endsWith("ة");
             return before + ordinalDef(num(m.group(2)), fem);
         });
+    }
+
+    /** كتابان، رسالتين; null for a noun whose dual is not made by adding to it (مستشفى، سماء). */
+    static String dualOf(String one, boolean oblique) {
+        if (one.endsWith("ة")) {
+            return one.substring(0, one.length() - 1) + (oblique ? "تَيْنِ" : "تَانِ");
+        }
+        return one.endsWith("ى") || one.endsWith("ا") || one.endsWith("ء") || one.endsWith("و") ? null : one + (oblique ? "َيْنِ" : "َانِ");
     }
 
     private static String rstrip(String s) {
@@ -1755,7 +2063,11 @@ final class AddonNumbers {
         return last;
     }
 
-    private static String xNumbers(String t) {
+    private static final Pattern POINT_OF = p("\\s*[\\u0621-\\u064A]*\\d|\\s+(?:صفر|واحد|اثن|ثلاث|أربع|خمس|ست|سبع|ثمان|تسع|عشر)");
+    /** رسالتان جديدة → رسالتان جديدتان. */
+    private static final Pattern DUAL_ADJECTIVE = p("(ت?َ(ان|يْن)ِ)(\\s+)(غ[\u064B-\u0652]*ي[\u064B-\u0652]*ر[\u064B-\u0652]*\\s+)?([\u0621-\u064A][\u0621-\u0652]{2,})(?![\u0621-\u064A\u064B-\u0652])");
+
+    private static String xNumbers(String t, Set<String> counts) {
         t = sub(VERSION, t, m -> {
             String[] parts = m.group().split("\\.", -1);
             List<String> out = new ArrayList<>(parts.length);
@@ -1778,8 +2090,9 @@ final class AddonNumbers {
                 prevWord = "";
             }
             // «قوس مفتوح 2 قوس مغلق»: the name of a mark after the number, as in «2/ب»
-            if (bare.equals("قوس") || bare.equals("حاصرة") || bare.equals("شرطة") || !bare.equals("غير") && COUNT_STOP.contains(bare) || bare.length() < 2 || WITH_AL.matcher(bare).find()
-                    || (prevWord.startsWith("ال") && !isGenBefore(prevWord))) {
+            if (bare.equals("قوس") || bare.equals("حاصرة") || bare.equals("شرطة") || !bare.equals("غير") && COUNT_STOP.contains(bare) && !(bare.equals("نقطة") && !POINT_OF.matcher(src[0].substring(m.end())).lookingAt()) || bare.length() < 2 || WITH_AL.matcher(bare).find()
+                    || (prevWord.startsWith("ال") && !isGenBefore(prevWord)) || prevWord.endsWith("رقم")
+                    || bare.startsWith("لل") || (bare.charAt(0) == 'و' || bare.charAt(0) == 'ل' && bare.length() > 4) && !isSingular(bare) && !CountedNouns.isSingular(bare) && !CountedNouns.isPlural(bare)) {
                 return m.group();
             }
             // Fasih Android: «2 غير مقروءة» counts things that are not named: اثنتان غير مقروءة, not a pair of غير
@@ -1801,14 +2114,15 @@ final class AddonNumbers {
             if (ROLE_WORDS.contains(bare)) {
                 return m.group();                       // «2 زر»: the button named 2, not two buttons
             }
-            String sing = SINGULAR.containsKey(bare) ? SINGULAR.get(bare) : bare;
+            String sing = SINGULAR.containsKey(bare) ? SINGULAR.get(bare) : CountedNouns.singularOf(bare);
             if (sing.equals(bare) && (FEM_BROKEN.contains(bare) || MASC_AT.contains(bare) || bare.endsWith("ات"))) {
                 return m.group();
             }
             String prev = lastArabicWord(g1);
             // Fasih Android: money after a preposition joined to the number (ب2 ريال سعودي: بريالين)
-            boolean gen = prev != null && isGenBefore(prev) || NOUNS.containsKey(sing) && amountGenAt(src[0], m.start(2));
-            boolean fem = sing.endsWith("ة") || FEM_SING.contains(sing);
+            boolean gen = prev != null && isGenBefore(prev) || amountGenAt(src[0], m.start(2))
+                    || n == 2 && NumberGrammar.oblique(src[0].substring(0, m.start(2)), sing);
+            boolean fem = sing.endsWith("ة") || FEM_SING.contains(sing) || CountedNouns.isFeminineSingular(sing);
             if (n == 1) {
                 return g1 + sing + (fem ? " واحدة" : " واحد");
             }
@@ -1820,21 +2134,45 @@ final class AddonNumbers {
             }
             return g1 + sing + (gen ? "َيْنِ" : "َانِ");
         });
+        t = t.indexOf("َانِ") < 0 && t.indexOf("َيْنِ") < 0 ? t : sub(DUAL_ADJECTIVE, t, m -> {
+            boolean f = m.group(1).startsWith("ت");
+            String adj = MARKS.matcher(m.group(5)).replaceAll("");
+            String bare = adj.endsWith("ة") ? adj.substring(0, adj.length() - 1) : adj;
+            if (!PLAIN_ADJECTIVES.contains(bare)) {
+                return m.group();
+            }
+            boolean gen = m.group(4) != null || m.group(1).contains("ي");     // غير مقروءتين: always in the genitive
+            return m.group(1) + m.group(3) + (m.group(4) == null ? "" : m.group(4)) + bare + (f ? "ت" : "") + (gen ? "َيْنِ" : "َانِ");
+        });
         // Fasih Android: 11..99 with a known counted noun after it: the noun in the accusative (خمسون دولارًا)
+        if (PronunciationRules.on(PronunciationRules.TAMYIZ)) {
+            t = fewOfSingular(t);
+        }
+        if (PronunciationRules.on(PronunciationRules.DUAL)) {
+            t = oneOrTwoOverHundred(t);
+        }
+        final String[] beforeTamyiz = {t};
         t = !PronunciationRules.on(PronunciationRules.TAMYIZ) ? t : sub(TAMYIZ, t, m -> {
             String digits = m.group(1);
-            if (digits.length() > 9 || (digits.length() > 1 && digits.charAt(0) == '0') || !TAMYIZ_NOUNS.contains(m.group(3))) {
+            if (digits.length() > 9 || (digits.length() > 1 && digits.charAt(0) == '0')
+                    || !TAMYIZ_NOUNS.contains(m.group(3)) && !tamyizOfTable(beforeTamyiz[0], m)) {
                 return m.group();
             }
             long n = lnum(digits) % 100;
+            if (m.group(3).equals("يوم") && NAMES_NEXT.matcher(beforeTamyiz[0].substring(m.end())).lookingAt()) {
+                return m.group();                       // «12 يوم الأحد»
+            }
             return 11 <= n && n <= 99 ? m.group() + TAMYIZ_MARK : m.group();
         });
+        // طفلًا فلسطينيًا: an adjective in the case of its noun
+        t = t.indexOf(TAMYIZ_MARK) < 0 ? t : sub(TAMYIZ_ADJECTIVE, t, m -> PLAIN_ADJECTIVES.contains(MARKS.matcher(m.group(2)).replaceAll("")) ? m.group(1) + MARKS.matcher(m.group(2)).replaceAll("") + TAMYIZ_MARK : m.group(2).length() > 3 && "\u064A\u062A".indexOf(m.group(2).charAt(0)) < 0 && !NOT_NISBA.contains(m.group(2)) && m.group(2).endsWith("ي")
+                && !m.group(2).startsWith("ال") ? m.group() + TAMYIZ_MARK : m.group());
         final String beforeIntegers = t;
         t = sub(INTEGER, t, m -> {
             String s = m.group(2);
             String before = g(m, 1);
             String follow = g(m, 3);
-            if ((s.length() > 1 && s.charAt(0) == '0') || s.length() >= 10) {
+            if ((s.length() > 1 && s.charAt(0) == '0') || s.length() >= 10 && !(s.length() <= 15 && (counts.contains(s) || ROUND_BILLIONS.matcher(s).matches()))) {
                 return before + spellDigits(s);
             }
             String prev = lastArabicWord(before);
@@ -1845,14 +2183,112 @@ final class AddonNumbers {
             }
             long n = lnum(s);
             boolean fem = noun.lookingAt() && n % 100 != 1 && n % 100 != 2 && !startsNewPhrase(noun.group(1))
-                    && nounGender(noun.group(1), n);
+                    && !(n > 99 && n < 2300 && prev != null && YEAR_BEFORE.contains(prev))
+                    && !(yearLike(s, "") && !noun.group(1).endsWith("ة")) && nounGender(noun.group(1), n) || n > 0 && n < 100 && ofFeminine(beforeIntegers, m.end(2));
             return before + cardinal(s, fem, gen);
         });
         return t.indexOf(TAMYIZ_MARK) < 0 ? t : sub(TAMYIZ_WORD, t, m -> accusative(m.group(1)));
     }
 
+    private static final Pattern OF_THEM = p("^\\s+(?:منهن|من\\s+(?:هؤلاء\\s+)?ال([\u0621-\u064A]+))(?![\u0621-\u064A])");
+
+    /** «5 من النساء»، «3 منهن»: the number agrees with what it is a part of. */
+    private static boolean ofFeminine(String t, int end) {
+        Matcher m = OF_THEM.matcher(t.substring(end, Math.min(t.length(), end + 60)));
+        return m.find() && (m.group(1) == null || CountedNouns.genderOfPlural(m.group(1)) == 'f');
+    }
+
+    private static final Pattern FEW = p("(?:([\u0621-\u064A]+)\\s*)?(?<![\\d.,:/])(\\d{1,9})(\\s+)([\u0621-\u064A]+)(?![\u0621-\u064A\u064B-\u0652])(?:(\\s+)([\u0621-\u0652]+)(?![\u0621-\u064A\u064B-\u0652]))?(?=(\\s*:?\\s*\\d)?)");
+    private static final Set<String> PLAIN_ADJECTIVES = words("جديد قديم كبير صغير وارد صادر فائت مهم هام مفتوح مغلق طويل قصير ثقيل خفيف كامل محذوف محفوظ مرسل مؤكد معلق نشط متصل إضافي "
+            + "يومي شهري سنوي أسبوعي متاح جاهز مربع مكعب متتال متأخر مجاني عاجل مقروء مشترك مختلف متنوع حديث عربي أجنبي محلي سابق لاحق");
+
+    /** The noun after 3 to 10 written in the singular, as counters and forms write it (5 دقيقة، 10 متر): its plural. */
+    private static String fewOfSingular(String t) {
+        return sub(FEW, t, m -> {
+            String n = m.group(2);
+            if (n.length() > 1 && n.charAt(0) == '0') {
+                return m.group();
+            }
+            long r = lnum(n) % 100;
+            String noun = m.group(4);
+            if (r < 3 || r > 10 || yearLike(n, g(m, 1))) {
+                return m.group();
+            }
+            String prev = g(m, 1);
+            String next = g(m, 6);
+            String plural = noun.equals("مليون") ? "ملايين" : noun.equals("مليار") ? "مليارات" : noun.equals("ألف") || noun.equals("الف") ? "آلاف" : CountedNouns.pluralAfterFew(noun);
+            boolean label = prev.startsWith("ال") && !isGenBefore(prev) || ROLE_WORDS.contains(noun) || next.startsWith("ال") && !next.startsWith("الـ")
+                    || m.group(7) != null && next.isEmpty() || prev.equals("رقم") || prev.endsWith("رقم");
+            if (plural == null || label && !lnumScale(noun)) {
+                return m.group();
+            }
+            String tail = next;
+            String bareNext = MARKS.matcher(next).replaceAll("");
+            if (!next.isEmpty() && PLAIN_ADJECTIVES.contains(bareNext) && !lnumScale(noun)) {
+                tail = bareNext + "ة";
+            }
+            return m.group().substring(0, m.start(4) - m.start()) + plural + g(m, 5) + tail;
+        });
+    }
+
+    private static final Set<String> YEAR_BEFORE = words("عام سنة العام السنة لعام لسنة بعام بسنة وعام وسنة موسم يناير فبراير مارس أبريل ابريل إبريل مايو يونيو يونيه يوليو يوليه أغسطس اغسطس سبتمبر أكتوبر اكتوبر نوفمبر ديسمبر "
+            + "محرم رجب شعبان رمضان شوال جانفي فيفري أفريل ماي جوان جويلية أوت شباط آذار نيسان أيار حزيران تموز آب أيلول");
+
+    /** 2007 before a noun is a year more often than a count («2007 مهرجان قرطاج»); after عام or a month any number of it is. */
+    private static boolean yearLike(String n, String before) {
+        if (n.length() > 4 || n.length() < 3) {
+            return false;
+        }
+        long v = lnum(n);
+        return v >= 1700 && v <= 2100 || v < 2300 && YEAR_BEFORE.contains(before);
+    }
+
+    private static boolean lnumScale(String noun) {
+        return noun.equals("مليون") || noun.equals("مليار") || noun.equals("ألف") || noun.equals("الف");
+    }
+
+    private static final Pattern OVER_HUNDRED = p("(?:([\u0621-\u064A]+)\\s*)?(?<![\\d.,:/])(\\d{3,9})\\s+([\u0621-\u064A]+)(?![\u0621-\u064A\u064B-\u0652])(?!\\s+ال)");
+
+    /** 101 and 102 of a known noun (1001 ليلة): ألف ليلة وليلة، مئة صفحة وصفحتان. */
+    private static String oneOrTwoOverHundred(String t) {
+        final String src = t;
+        return sub(OVER_HUNDRED, src, m -> {
+            long n = lnum(m.group(2));
+            long r = n % 100;
+            String noun = m.group(3);
+            String one = noun.length() > 3 && noun.endsWith("ا") && CountedNouns.isSingular(noun.substring(0, noun.length() - 1)) ? noun.substring(0, noun.length() - 1) : noun;
+            if (m.group(2).charAt(0) == '0' || r != 1 && r != 2 || yearLike(m.group(2), g(m, 1)) || !CountedNouns.isSingular(one) || ROLE_WORDS.contains(one) || NOUNS.containsKey(one) || UNIT_PLURALS.containsKey(one) || one.equals("ميل") || one.equals("قدم")) {
+                return m.group();
+            }
+            String prev = g(m, 1);
+            if (prev.startsWith("ال") && !isGenBefore(prev) || prev.endsWith("رقم")) {
+                return m.group();
+            }
+            String before = src.substring(0, m.start(2));
+            boolean gen = amountGenAt(src, m.start(2)) || NumberGrammar.oblique(before, one);
+            String last = r == 1 ? one : dualOf(one, gen);
+            return last == null ? m.group() : src.substring(m.start(), m.start(2)) + (n - r) + " " + one + " و" + last;
+        });
+    }
+
+    /** 12 طن، 50 قرش: a noun of the table in the singular, not in construct with a definite one. */
+    private static boolean tamyizOfTable(String t, Matcher m) {
+        String w = m.group(3);
+        if (!CountedNouns.isSingular(w) || CountedNouns.pluralAfterFew(w) == null || w.endsWith("ة")) {
+            return false;
+        }
+        String prev = lastArabicWord(t.substring(Math.max(0, m.start() - 24), m.start()));
+        if (yearLike(m.group(1), prev == null ? "" : prev)) {
+            return false;
+        }
+        boolean label = prev != null && prev.startsWith("ال") && !isGenBefore(prev) && t.substring(0, m.start()).trim().endsWith(prev);
+        return !label && !RegexCache.of("^\\s+ال|^\\s*:?\\s*\\d").matcher(t.substring(m.end(3))).find();
+    }
+
     private static final char TAMYIZ_MARK = '\uE7FE';
     private static final Pattern TAMYIZ = p("(?<![\\d.,])(\\d+)(\\s+)([\u0621-\u064A]+)(?![\u0621-\u064A\u064B-\u0652\\d]|\\.[\u0621-\u064A])");
+    private static final Pattern TAMYIZ_ADJECTIVE = p("(\uE7FE\\s+)([\u0621-\u0652]+)(?![\u0621-\u064A\u064B-\u0652])");
+    private static final Set<String> NOT_NISBA = words("حوالي والتي والذي التي الذي اللاتي يعطي يأتي وتأتي ويأتي ينتهي وينتهي وتنتهي تنتهي يكفي تكفي وهي يحتوي تحتوي ويحتوي وتحتوي يمضي تمضي يجري تجري ولدي لغايتي بالتالي وبالتالي كالتالي يبني تبني يحوي تحوي ويحوي وتحوي يؤدي تؤدي يغطي تغطي ويغطي وتغطي يلتقي يرتقي يستدعي ماضي الثاني ثاني");
     private static final Pattern TAMYIZ_WORD = p("([\u0621-\u064A]+)\uE7FE");
     private static final Set<String> TAMYIZ_NOUNS = words("دولار دينار ريال درهم جنيه ليرة شيكل متر كيلومتر كيلوغرام غرام "
             + "لتر ميل سنتيمتر مليمتر ثانية دقيقة ساعة يوم أسبوع شهر عام سنة قرن رسالة ملف إشعار تعليق صورة مكالمة طلب منشور "
@@ -1889,7 +2325,7 @@ final class AddonNumbers {
     private static final Pattern YEAR_AH = p("(?<![\\d:])(\\d{3,4})\\s*(?:هـ|ه)(?=\\.?(?:$|[\\s.,،؛:!?؟)\\]»]))");
     private static final List<Object[]> ABBREV_PATTERNS = new ArrayList<>();
     /** Titles before a name; read only while "read abbreviated titles" is on. */
-    private static final Set<String> TITLES = new HashSet<>(Arrays.asList("أ.د", "د.", "م.", "أ."));
+    private static final Set<String> TITLES = new HashSet<>(Arrays.asList("أ.د.", "أ.د", "د.", "م.", "أ."));
     private static final Pattern SPACE_BEFORE_PUNCT = p(" +(?=[.,،؛:!?؟])");
 
     static {
@@ -1953,8 +2389,11 @@ final class AddonNumbers {
             }
             t = ((Pattern) ab[0]).matcher(t).replaceAll((String) ab[1]);
         }
+        t = CALLED_TITLE.matcher(t).replaceAll("$1");              // يا د. أحمد: يا دكتور أحمد
         return SPACE_BEFORE_PUNCT.matcher(t).replaceAll("");
     }
+
+    private static final Pattern CALLED_TITLE = p("(?<=(?:^|[^\u0621-\u064A])يا\\s{1,2})ال(أستاذ|دكتور|مهندس)(?= )");
 
     private static final String[][] HONORIFICS = {{"\uFDFA", " صلى الله عليه وسلم "}, {"\uFDFB", " جل جلاله "},
             {"\uFDFD", " بسم الله الرحمن الرحيم "}, {"(ص)", " صلى الله عليه وسلم "}, {"(صلعم)", " صلى الله عليه وسلم "},
@@ -2260,6 +2699,49 @@ final class AddonNumbers {
     private static final Pattern SPACED_MINUS = p("^\\s*(\\d{1,9}) [-−] (\\d{1,9})\\s*$");
     private static final Pattern LONG_DIGIT_RUN = p("\\d{16,}");
 
+    /** One dash between two numbers, with nothing more joined to them. */
+    private static final Pattern ONE_RANGE = p("(?<![\\d\\-\u2013/.:,])(\\d+(?:[.:,]\\d+)*)[-\u2013](\\d+(?:[.:,]\\d+)*)(?![\\-\u2013/]?\\d)");
+    private static final Pattern PLAIN_DATE = p("(?<![\\d./\\-])(\\d{1,4})([/\\-])(\\d{1,2})\\2(\\d{2,4})(?![\\d/\\-]|\\.\\d)");
+
+    /**
+     * The signs of numbers in Arabic words, for a text whose numbers a voice of another language says: it says the
+     * numbers alone, so a date, a minus or a range has to be in words before («-5» was read "5").
+     */
+    static String signsSaid(String t) {
+        if (t.indexOf('-') < 0 && t.indexOf('\u2212') < 0 && t.indexOf('\u2013') < 0 && t.indexOf('/') < 0 && t.indexOf('.') < 0) {
+            return t;
+        }
+        if (PronunciationRules.on(PronunciationRules.DATES)) {
+            t = ISO_DATE.matcher(t).replaceAll("$3/$2/$1");
+            t = DOT_DATE.matcher(t).replaceAll("$1/$2/$3");
+            t = sub(SLASH_ISO, t, m -> {
+                String v = validDate(num(m.group(3)), num(m.group(2)), m.group(1));
+                return v != null ? v : m.group();
+            });
+            t = sub(DASH_DATE, t, m -> {
+                String v = validDate(num(m.group(1)), num(m.group(2)), m.group(3));
+                return v != null ? v : m.group();
+            });
+        } else {
+            t = sub(PLAIN_DATE, t, m -> {
+                String sign = m.group(2).equals("/") ? " على " : " ناقص ";
+                return m.group(1) + sign + m.group(3) + sign + m.group(4);
+            });
+        }
+        t = MINUS_BEFORE_EQ.matcher(t).replaceAll(" ناقص ");
+        if (PronunciationRules.on(PronunciationRules.NEGATIVE)) {
+            t = NEGATIVE.matcher(t).replaceAll("سالب ");
+        }
+        final String to = PronunciationRules.on(PronunciationRules.RANGES) ? " إلى " : " ناقص ";
+        t = SPACED_RANGE.matcher(t).replaceAll(to);
+        return sub(ONE_RANGE, t, m -> {
+            int first = m.group(1).length();
+            int second = m.group(2).length();
+            // 0791234567-12: no range
+            return Math.max(first, second) > 5 && Math.abs(first - second) > 2 ? m.group() : m.group(1) + to + m.group(2);
+        });
+    }
+
     /** {@link #normalize(String)} with the reading of clock times given (natural: the add-on's). */
     /** Three numbers or more joined by dashes ("3-0-0", "1-2-3-4"): read one by one, not as a sum or a range. */
     private static final Pattern DASH_CHAIN = p("(?<![\\d\\-/.:])\\d{1,3}(?:[-\u2013]\\d{1,3}){2,}(?![\\d\\-/.:])");
@@ -2278,7 +2760,7 @@ final class AddonNumbers {
         }
         StringBuffer sb = new StringBuffer();
         do {
-            String[] parts = m.group().split("[-\u2013]");
+            String[] parts = RegexCache.of("[-\u2013]").split(m.group());
             boolean date = parts.length == 3 && parts[0].length() <= 2 && parts[1].length() <= 2 && parts[2].length() >= 2
                     && Integer.parseInt(parts[0]) >= 1 && Integer.parseInt(parts[0]) <= 31
                     && Integer.parseInt(parts[1]) >= 1 && Integer.parseInt(parts[1]) <= 12;
@@ -2316,16 +2798,16 @@ final class AddonNumbers {
             return text;
         }
         try {
-            String t = unitColonDurations(dashChains(isoAndScale(toAsciiDigits(abbreviationsFirst(text)))));
+            String t = unitColonDurations(dashChains(isoAndScale(toAsciiDigits(abbreviationsFirst(NumberContext.prepare(text))))));
             // 2 مليون دولار is مليونا دولار, not «اثنان مليون دولار»; 1 ألف is ألف
             t = signsBeforeNumbers(t);
             t = sub(SIGN_AND_SCALE, t, m -> m.group(2) + " " + m.group(3) + " " + CURRENCY.get(m.group(1)));
             t = SAME_UNIT_TWICE.matcher(t).replaceAll("$1");
             t = sub(ONE_TWO_SCALE, t, m -> m.group(1) + (m.group(2).equals("ألف") || m.group(2).equals("الف") ? "000"
                     : m.group(2).equals("مليون") ? "000000" : "000000000"));
-            // A run of 16 digits or more (a hash, a code, a log line) is no number anyone reads: it is spelled
-            // digit by digit before the other rules, which would otherwise spend time on it that grows with its square
-            t = sub(LONG_DIGIT_RUN, t, m -> " " + spellDigits(m.group()) + " ");
+            // A run of 16 digits or more (a hash, a code, a log line) is no number anyone reads: it is read in the
+            // way chosen for codes before the other rules, which would otherwise spend time on it that grows with its square
+            t = sub(LONG_DIGIT_RUN, t, m -> " " + inGroups(m.group(), false) + " ");
             if (SCRIPT_OR_FRACTION.matcher(t).find()) {
                 t = sub(SUPER_AFTER_DIGIT, t, m -> (m.group(1).isEmpty() ? "^" : " أُس سالب ") + plainScriptDigits(m.group(2)));
                 t = otherFractions(t);
@@ -2358,7 +2840,12 @@ final class AddonNumbers {
             // Abbreviated durations ("3 س 16 د") and data-rate units ("2 م.ب/ث"), each with its own switch.
             t = ArabicCountHelper.expandUnits(t);
             t = ArabicCountHelper.expandUnitDurations(t);
-            t = sub(THOUSANDS, t, m -> m.group().replace(",", ""));
+            final Set<String> counts = new HashSet<>();          // «123,456,789»: its commas say that it is no phone number
+            t = sub(THOUSANDS, t, m -> {
+                String n = m.group().replace(",", "");
+                counts.add(n);
+                return n;
+            });
             t = sub(DOT_THOUSANDS, t, m -> m.group().replace(".", ""));
             t = DOT_THOUSANDS_MONEY.matcher(t).replaceAll("$1$2");
             // Each step below that a user can turn off is asked about (pronunciation rules screen).
@@ -2376,8 +2863,18 @@ final class AddonNumbers {
             t = HASH_AFTER_RAQM.matcher(t).replaceAll("$1");
             t = sub(PERCENT_BEFORE, t, m -> m.group(1) + "%");
             final boolean codes = PronunciationRules.on(PronunciationRules.CODES);
-            t = sub(CODE, t, m -> !codes && CODE_WORD.matcher(m.group(1)).find() ? m.group() : m.group(1) + spellDigits(NON_DIGIT.matcher(m.group(2)).replaceAll("")));
-            t = sub(DASHED_PHONE, t, m -> spellDigits(m.group(1) + m.group(2)));
+            t = sub(CODE, t, m -> {
+                String name = m.group(1) + (Character.isLetter(m.group(1).charAt(m.group(1).length() - 1)) ? " " : "");
+                if (CODE_WORD.matcher(name).find()) {         // the way chosen for telephone numbers is not that of codes
+                    String[] sent = codes ? null : PhoneNumberHelper.longAsSent(m.group(2));
+                    return codes ? name + spellDigits(NON_DIGIT.matcher(m.group(2)).replaceAll("")) : sent != null ? name + groupWords(sent) : m.group();
+                }
+                return name + inGroups(m.group(2), !m.group(1).contains("الحساب"));
+            });
+            if (PhoneNumberHelper.STYLE_PAIRS.equals(PronunciationRules.choice(PhoneNumberHelper.PREF_STYLE))) {
+                t = sub(NUMBER_OF, t, m -> m.group(1) + inGroups(m.group(2), false));
+            }
+            t = sub(DASHED_PHONE, t, m -> inGroups(m.group(), true));
             if (dates) {
                 // after the codes, so that «رقم الهاتف 01-10-2030» stays a telephone number
                 t = sub(DASH_DATE, t, m -> {
@@ -2413,6 +2910,10 @@ final class AddonNumbers {
                         w = "الطبعة";
                         break;
                 }
+                int part = num(m.group(2));
+                if (!w.equals("صفحة") && !w.equals("العدد") && part >= 1 && part <= 99) {
+                    return w + " " + ordinalDef(part, w.endsWith("ة"));      // ج 2، ط 2
+                }
                 return w + " " + cardinal(m.group(2));
             });
             t = WAW_NUMBER.matcher(t).replaceAll("و");
@@ -2425,9 +2926,9 @@ final class AddonNumbers {
             if (PronunciationRules.on(PronunciationRules.TITLE_DR)) {
                 Matcher title = TITLE_ABBR.matcher(t);
                 if (title.find()) {
-                    String abbr = title.group(1).replaceAll("\\s", "");
-                    String word = "أ.د".equals(abbr) ? "أستاذ دكتور" : "د".equals(abbr) ? "دكتور"
-                            : "أ".equals(abbr) ? "أستاذ" : "م".equals(abbr) ? "مهندس" : "شيخ";
+                    String abbr = RegexCache.of("\\s").matcher(title.group(1)).replaceAll("");
+                    String word = "أ.د".equals(abbr) ? "الأستاذ الدكتور" : "د".equals(abbr) ? "الدكتور"
+                            : "أ".equals(abbr) ? "الأستاذ" : "م".equals(abbr) ? "المهندس" : "الشيخ";
                     t = t.substring(0, title.start()) + word + " " + t.substring(title.end());
                 }
             }
@@ -2476,8 +2977,8 @@ final class AddonNumbers {
                 t = xRoman(t);
             }
             t = xOrdinals(t);
-            t = xPhone(t);
-            t = xNumbers(t);
+            t = xPhone(t, counts);
+            t = xNumbers(t, counts);
             t = xSymbols(t);
             t = MULTI_SPACE.matcher(t).replaceAll(" ").trim();
             return t.isEmpty() ? text : NumberGrammar.vowel(toAsciiDigits(text), t);

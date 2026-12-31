@@ -72,7 +72,7 @@ final class CadenceVoices {
     private static final Object LOCK = new Object();
     private static final Object SPEAK_LOCK = new Object();
     private static Boolean supported;
-    private static CadenceEngine engine;
+    private static volatile CadenceEngine engine;
     private static volatile CadenceEngine speakingEngine;
 
     private CadenceVoices() {
@@ -92,21 +92,14 @@ final class CadenceVoices {
         return null;
     }
 
-    /** How many of {@code voices} are voices of Fasih's own engine (not Cadence or neural voices). */
-    static int engineVoiceCount(List<VoiceCatalog.InstalledVoice> voices) {
-        int count = 0;
-        if (voices != null) {
-            for (VoiceCatalog.InstalledVoice voice : voices) {
-                if (voice != null && !NeuralVoices.isOutsideEngine(voice.engineName)) {
-                    count++;
-                }
-            }
-        }
-        return count;
-    }
-
     static boolean isCadence(String name) {
         return find(name) != null;
+    }
+
+    /** Tariq and Layla: they speak Arabic letters only. */
+    static boolean isArabicCadence(String name) {
+        Spec spec = find(name);
+        return spec != null && spec.isArabic();
     }
 
     /** The package language of a catalog entry's Cadence voice, or null. */
@@ -234,9 +227,33 @@ final class CadenceVoices {
         }
     }
 
+    private static volatile long usedAt;
+
+    static boolean anyLoaded() {
+        return engine != null;
+    }
+
+    /** Frees the voices when none of {@code wanted} is one of them and they have been silent for {@code keptMs}; true when still there. */
+    static boolean freeUnused(java.util.Set<String> wanted, long keptMs) {
+        if (engine == null) {
+            return false;
+        }
+        for (String name : wanted) {
+            if (isCadence(name)) {
+                return false;
+            }
+        }
+        if (speakingEngine != null || android.os.SystemClock.uptimeMillis() - usedAt < keptMs) {
+            return true;
+        }
+        release();
+        return false;
+    }
+
     /** Builds the engine with both languages on first use; null when the voices cannot run. */
     private static CadenceEngine engine(Context context) {
         synchronized (SPEAK_LOCK) {
+            usedAt = android.os.SystemClock.uptimeMillis();
             if (engine != null) {
                 return engine;
             }
@@ -359,7 +376,7 @@ final class CadenceVoices {
                 if (inCallback[0] != null) {
                     fail(context, spec, "sound output failed", Log.getStackTraceString(inCallback[0]));
                 } else if (!cancelled && going[0] && (result < 0 || delivered[0] == 0)) {
-                    fail(context, spec, "no sound", "result " + result + ", samples " + delivered[0]
+                    fail(context, spec, NO_SOUND, "result " + result + ", samples " + delivered[0]
                             + ", text " + textLength + " characters (" + text.length() + " after fixing)"
                             + ", rate " + rate + ", pitch " + pitch + ", engine rate " + cadence.getSampleRate());
                 }
@@ -369,6 +386,7 @@ final class CadenceVoices {
                         + Log.getStackTraceString(t));
             } finally {
                 speakingEngine = null;
+                usedAt = android.os.SystemClock.uptimeMillis();
             }
         }
         return true;
@@ -377,6 +395,8 @@ final class CadenceVoices {
     /** What went wrong the last time a Cadence voice could not speak; read once (null when nothing did). */
     private static volatile String lastFailure;
     private static volatile boolean cancelled;
+    /** A text the voice has nothing to say for: no error, another voice says it. */
+    private static final String NO_SOUND = "no sound";
     private static final java.util.Set<String> REPORTED =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
@@ -391,7 +411,7 @@ final class CadenceVoices {
         String message = spec.id + ": " + step + (TextUtils.isEmpty(details) ? "" : " (" + details + ")");
         lastFailure = message;
         Log.w(TAG, message);
-        if (!REPORTED.add(spec.id + "|" + step)) {
+        if (NO_SOUND.equals(step) || !REPORTED.add(spec.id + "|" + step)) {
             return;                                     // one report per voice and step while the app runs
         }
         try {

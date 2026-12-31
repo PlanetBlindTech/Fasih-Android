@@ -119,6 +119,36 @@ inline bool is_arabic_letter(uint32_t cp) {
            cp == 0x0671;
 }
 
+// Letters of the block "Arabic Presentation Forms-B" (text copied from old programs and PDF files) as ordinary letters.
+// A lam-alef ligature is two letters: the second one goes to `second`. Other code points come back unchanged.
+inline uint32_t unshape(uint32_t cp, uint32_t& second) {
+    if (cp < 0xFE70u || cp > 0xFEFCu) return cp;
+    if (cp < 0xFE80u) {
+        static constexpr uint16_t MARKS[8] = {0x064B, 0x064C, 0x064D, 0x064E, 0x064F, 0x0650, 0x0651, 0x0652};
+        // FE73 is the tail of a letter and FE75 is not assigned
+        return (cp == 0xFE73u || cp == 0xFE75u) ? cp : MARKS[(cp - 0xFE70u) >> 1];
+    }
+    if (cp >= 0xFEF5u) {
+        static constexpr uint16_t ALEFS[4] = {0x0622, 0x0623, 0x0625, 0x0627};
+        second = ALEFS[(cp - 0xFEF5u) >> 1];
+        return 0x0644u;
+    }
+    // Number of shapes of every letter from hamza (0621) to ghain (063A) and from feh (0641) to yeh (064A).
+    static constexpr uint8_t SHAPES[36] = {1, 2, 2, 2, 2, 4, 2, 4, 2, 4, 4, 4, 4, 4, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4,
+                                           4, 4, 4, 4, 4, 4, 4, 2, 2, 4};
+    uint32_t k = 0;
+    for (uint32_t at = 0xFE80u; cp >= at + SHAPES[k]; ++k) at += SHAPES[k];
+    return k < 26u ? 0x0621u + k : 0x0641u + (k - 26u);
+}
+
+// Letter + separate madda (0653), hamza above (0654) or hamza below (0655), as macOS file names and some editors write
+// them. Returns the single letter, or 0 when the two do not make one.
+inline uint32_t compose_letter(uint32_t base, uint32_t mark) {
+    if (mark == 0x0654u) return base == 0x0627u ? 0x0623u : (base == 0x0648u ? 0x0624u : (base == 0x064Au ? 0x0626u : 0u));
+    if (base != 0x0627u) return 0u;
+    return mark == 0x0653u ? 0x0622u : (mark == 0x0655u ? 0x0625u : 0u);
+}
+
 // Map Arabic base letter to compact symbol ID [0..36], or 37 for non-standard
 inline uint8_t char_to_sym(uint32_t cp) {
     if (cp >= 0x0621 && cp <= 0x063A) {

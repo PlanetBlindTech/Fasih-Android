@@ -17,4 +17,9 @@
         android:title="@string/voice_pack_create"
         app:showAsAction="never" />
 
+    <item
+        android:id="@+id/action_voices_telegram"
+        android:title="@string/voices_from_telegram"
+        app:showAsAction="never" />
+
 </menu>

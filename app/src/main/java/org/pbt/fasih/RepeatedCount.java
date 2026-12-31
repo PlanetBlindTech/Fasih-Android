@@ -85,7 +85,7 @@ final class RepeatedCount {
             StringBuilder out = null;
             int from = 0;
             while (m.find()) {
-                if (m.start() > 0 && isSaid(text.substring(from, m.start()), Long.parseLong(m.group(1).replaceAll("[,.]", "")))) {
+                if (m.start() > 0 && isSaid(text.substring(from, m.start()), Long.parseLong(RegexCache.of("[,.]").matcher(m.group(1)).replaceAll("")))) {
                     out = out == null ? new StringBuilder(text.length()) : out;
                     out.append(text, from, m.start());
                     from = m.end();
@@ -145,7 +145,7 @@ final class RepeatedCount {
 
     /** Whether the words at the end of {@code before} count {@code n}. */
     private static boolean isSaid(String before, long n) {
-        String[] all = before.substring(Math.max(0, before.lastIndexOf('\n') + 1)).trim().split("[\\s\u00A0]+");
+        String[] all = RegexCache.of("[\\s\u00A0]+").split(before.substring(Math.max(0, before.lastIndexOf('\n') + 1)).trim());
         int first = all.length;
         String[] raw = new String[all.length];
         String[] w = new String[all.length];

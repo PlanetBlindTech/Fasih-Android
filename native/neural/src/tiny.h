@@ -17,7 +17,7 @@ class Tiny {
   ~Tiny();
   int rate() const { return rate_; }
   int speakers() const { return speakers_; }
-  int tokens() const { return 3 * tokens_; }           // a token's stress, 0 to 2, is part of its number: token + stress * tokens
+  int tokens() const { return levels_ * tokens_; }     // a token's stress, 0 to 2 (more in a voice of many languages), is part of its number: token + stress * tokens
   int hop() const { return hop_; }
   bool own_pitch() const { return own_pitch_; }        // the model makes other pitches itself
   int longest() const { return longest_; }             // tokens in one go
@@ -28,7 +28,7 @@ class Tiny {
  private:
   struct Program;
   std::unique_ptr<Program> p_;
-  int rate_, speakers_, tokens_, hop_, longest_;
+  int rate_, speakers_, tokens_, levels_, hop_, longest_;
   bool own_pitch_;
 };
 

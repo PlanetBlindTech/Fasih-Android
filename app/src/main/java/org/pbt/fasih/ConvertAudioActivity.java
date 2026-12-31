@@ -319,7 +319,8 @@ public class ConvertAudioActivity extends AppCompatActivity implements Backgroun
             String text = null;
             try {
                 text = BookTextReader.read(app, uri, name);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.ConvertAudioActivity", "The file could not be read", t);
             }
             final String loaded = text;
             main.post(() -> {

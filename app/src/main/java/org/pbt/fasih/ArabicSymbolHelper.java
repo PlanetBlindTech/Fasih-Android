@@ -32,7 +32,7 @@ public final class ArabicSymbolHelper {
     private static final Pattern PAT_MULTI_SPACE = Pattern.compile("[ \\t]{2,}");
     private static final Pattern PAT_LEAD_BOUNDARY_PUNCT = Pattern.compile("^[\\s,\\u060C;\\u061B:]+|^(?:[.!?\\u061F]+)(?:\\s+|$)");
     private static final Pattern PAT_WAAHID_DIAC = Pattern.compile("(?<=^|[^\\p{L}])\\u0648[\\u064B-\\u065F\\u0670]*(?:\\u0627[\\u064B-\\u065F\\u0670]+\\u062D([\\u064B-\\u065F\\u0670]*)|[\\u0623\\u0625][\\u064B-\\u065F\\u0670]*\\u062D\\u0650)\\u062F");
-    private static final Pattern PAT_ITHN_DIAC = Pattern.compile("(?<=^|[^\\p{L}])[\\u0627\\u0623\\u0625][\\u064B-\\u065F\\u0670]*\\u062B[\\u064B-\\u065F\\u0670]*\\u0646([\\u064B-\\u065F\\u0670]*(?:\\u0627[\\u064B-\\u065F\\u0670]*\\u0646|\\u062A[\\u064B-\\u065F\\u0670]*\\u0627[\\u064B-\\u065F\\u0670]*\\u0646|\\u0627|\\u062A[\\u064B-\\u065F\\u0670]*\\u0627)(?![\\p{L}]))");
+    private static final Pattern PAT_ITHN_DIAC = Pattern.compile("(?<=^|[^\\p{L}])(?<!\u0644[\\u064B-\\u0652])[\\u0627\\u0623\\u0625][\\u064B-\\u065F\\u0670]*\\u062B[\\u064B-\\u065F\\u0670]*\\u0646([\\u064B-\\u065F\\u0670]*(?:\\u0627[\\u064B-\\u065F\\u0670]*\\u0646|\\u062A[\\u064B-\\u065F\\u0670]*\\u0627[\\u064B-\\u065F\\u0670]*\\u0646|\\u0627|\\u062A[\\u064B-\\u065F\\u0670]*\\u0627)(?![\\p{L}]))");
     private static final String[] DIGIT_WORDS = {"صِفْر", "وَاحِد", "إِثْنَان", "ثَلَاثَة", "أَرْبَعَة", "خَمْسَة", "سِتَّة", "سَبْعَة", "ثَمَانِيَة", "تِسْعَة"};
 
     private static final Object WARM_LOCK = new Object();
@@ -333,7 +333,8 @@ public final class ArabicSymbolHelper {
             }
             try {
                 warmUpVoices(service, ttsManager);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.ArabicSymbolHelper", "The voices were not prepared", t);
             } finally {
                 PREWARM_RUNNING.set(false);
             }

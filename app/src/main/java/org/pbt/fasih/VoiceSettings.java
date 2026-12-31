@@ -280,6 +280,39 @@ final class VoiceSettings {
         }
     }
 
+    /**
+     * Gives one voice the settings that Fasih came with, its advanced ones too; the other voices and the general
+     * settings are not touched. {@code engineName} and {@code folder} tell which advanced settings it has.
+     */
+    static void restoreDefaults(Context context, String voiceId, String engineName, java.io.File folder) {
+        SharedPreferences prefs = prefs(context);
+        if (prefs == null || voiceId == null) {
+            return;
+        }
+        SharedPreferences.Editor editor = prefs.edit();
+        for (Object[] spec : SETTINGS) {
+            String own = key(voiceId, (String) spec[0]);
+            char type = (Character) spec[1];
+            if (type == INT) {
+                editor.putInt(own, (Integer) spec[4]);
+            } else if (type == BOOL) {
+                editor.putBoolean(own, (Boolean) spec[4]);
+            } else {
+                editor.putString(own, (String) spec[4]);
+            }
+        }
+        NeuralVoices.Spec neural = NeuralVoices.find(engineName);
+        if (neural != null) {
+            NeuralVoices.putDefaults(editor, neural);
+        }
+        KhaledLetters.putDefault(editor, neural != null || folder == null ? engineName : folder.getName());
+        editor.apply();
+        if (PremiumSettingsActivity.isPremiumFolder(folder)) {
+            PremiumSettingsActivity.restoreDefaults(folder);
+        }
+        FasihQualityHelper.scheduleApply(context);
+    }
+
     /** Turns the option off; the voices' own values are kept for the next time it is turned on. */
     static void disable(Context context) {
         SharedPreferences prefs = prefs(context);

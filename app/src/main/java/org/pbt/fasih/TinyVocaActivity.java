@@ -56,7 +56,13 @@ public class TinyVocaActivity extends AppCompatActivity implements VoicePackage.
         PlayButtonHelper.forceToolbarWhiteTitle(toolbar);
         setTitle(R.string.tiny_engine);
         ViewCompat.setAccessibilityHeading(findViewById(R.id.tv_packages_heading), true);
+        showPackages();
+    }
+
+    private void showPackages() {
         LinearLayout list = findViewById(R.id.tv_packages);
+        list.removeAllViews();
+        rows.clear();
         for (final VoicePackage p : packages) {
             View row = getLayoutInflater().inflate(R.layout.item_voice_card, list, false);
             ((LinearLayout.LayoutParams) row.getLayoutParams()).topMargin = Math.round(12 * getResources().getDisplayMetrics().density);
@@ -73,6 +79,29 @@ public class TinyVocaActivity extends AppCompatActivity implements VoicePackage.
         super.onResume();
         VoicePackage.addListener(this);
         refresh();
+        CatalogAutoRefreshHelper.refreshOnResume(this, () -> {
+            if (!isFinishing() && !isDestroyed()) {
+                showNews();
+            }
+        });
+    }
+
+    /** The rows again when the catalogue that has just come has other packages or other names; else they stay where they are. */
+    private void showNews() {
+        List<VoicePackage> now = packagesOf(getIntent().getStringExtra(EXTRA_LANGUAGE));
+        boolean same = now.size() == packages.size();
+        for (int i = 0; same && i < now.size(); i++) {
+            same = now.get(i).equals(packages.get(i))
+                    && now.get(i).name(this).contentEquals(((TextView) rows.get(i).findViewById(R.id.vm_item_title)).getText());
+        }
+        if (!now.isEmpty()) {
+            packages.clear();
+            packages.addAll(now);
+            if (!same) {
+                showPackages();
+            }
+        }
+        refresh();
     }
 
     @Override
@@ -84,9 +113,7 @@ public class TinyVocaActivity extends AppCompatActivity implements VoicePackage.
     private void refresh() {
         for (int i = 0; i < rows.size(); i++) {
             VoicePackage p = packages.get(i);
-            String state = p.isDownloading() ? getString(R.string.cadence_row_downloading, p.progress())
-                    : getString(p.isInstalled(this) ? R.string.cadence_state_downloaded : R.string.cadence_state_not_downloaded);
-            state += getString(R.string.voice_label_separator) + getString(R.string.cadence_tap_details);
+            String state = p.state(this) + getString(R.string.voice_label_separator) + getString(R.string.cadence_tap_details);
             ((TextView) rows.get(i).findViewById(R.id.vm_item_subtitle)).setText(state);
             rows.get(i).setContentDescription(p.name(this) + getString(R.string.voice_label_separator) + state);
         }

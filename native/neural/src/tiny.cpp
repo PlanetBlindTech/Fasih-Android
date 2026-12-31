@@ -61,17 +61,18 @@ class Fft8 {
     for (int l = m_ / 2; l >= 1; l /= 2)
       for (int j = 0; j < l; ++j) { cr_.push_back(float(std::cos(pi * j / l))); ci_.push_back(float(way * std::sin(pi * j / l))); }
     for (int k = 0; k <= m_; ++k) { wr_.push_back(float(std::cos(2 * pi * k / n))); wi_.push_back(float(way * std::sin(2 * pi * k / n))); }
-    for (auto* v : {&ar_, &ai_, &br_, &bi_}) v->reset(size_t(m_ + 1) * L);
   }
+  struct Room { Aligned<float> ar, ai, br, bi; };          // of one thread
   // `rows` sounds of n numbers, `lx` apart -> n/2+1 numbers each, `ly` apart
-  void forward(const float* x, ptrdiff_t lx, int rows, float* re, float* im, ptrdiff_t ly) {
-    float *pr = ar_.data(), *pi = ai_.data();
+  void forward(const float* x, ptrdiff_t lx, int rows, float* re, float* im, ptrdiff_t ly, Room& o) const {
+    room(o);
+    float *pr = o.ar.data(), *pi = o.ai.data();
     for (int l = 0; l < L; ++l) {
       const float* z = x + ptrdiff_t(std::min(l, rows - 1)) * lx;
       for (int k = 0; k < m_; ++k) { pr[k * L + l] = z[2 * k]; pi[k * L + l] = z[2 * k + 1]; }
     }
     float *xr, *xi;
-    turn(xr, xi);
+    turn(xr, xi, o);
     float tr[L], ti[L];
     for (int k = 0; k <= m_; ++k) {                       // the two real halves apart
       const float *ar = xr + (k % m_) * L, *ai = xi + (k % m_) * L, *br = xr + ((m_ - k) % m_) * L, *bi = xi + ((m_ - k) % m_) * L;
@@ -85,9 +86,10 @@ class Fft8 {
     }
   }
   // the way back, divided by n; the first and last numbers of `im` do not count
-  void back(const float* re, const float* im, ptrdiff_t lx, int rows, float* y, ptrdiff_t ly) {
+  void back(const float* re, const float* im, ptrdiff_t lx, int rows, float* y, ptrdiff_t ly, Room& o) const {
     const float g = 1.0f / float(n_);
-    float *ar = ar_.data(), *ai = ai_.data(), *br = br_.data(), *bi = bi_.data();
+    room(o);
+    float *ar = o.ar.data(), *ai = o.ai.data(), *br = o.br.data(), *bi = o.bi.data();
     for (int l = 0; l < L; ++l) {
       const float *r = re + ptrdiff_t(std::min(l, rows - 1)) * lx, *i = im + ptrdiff_t(std::min(l, rows - 1)) * lx;
       for (int k = 0; k <= m_; ++k) { br[k * L + l] = r[k]; bi[k * L + l] = k && k < m_ ? i[k] : 0.0f; }
@@ -102,16 +104,17 @@ class Fft8 {
       }
     }
     float *xr, *xi;
-    turn(xr, xi);
+    turn(xr, xi, o);
     for (int l = 0; l < rows; ++l) {
       float* z = y + l * ly;
       for (int k = 0; k < m_; ++k) { z[2 * k] = xr[k * L + l]; z[2 * k + 1] = xi[k * L + l]; }
     }
   }
  private:
-  void turn(float*& xr, float*& xi) {                      // Stockham: the result is in order
-    xr = ar_.data(); xi = ai_.data();
-    float *yr = br_.data(), *yi = bi_.data();
+  void room(Room& o) const { for (auto* v : {&o.ar, &o.ai, &o.br, &o.bi}) v->at_least(size_t(m_ + 1) * L); }
+  void turn(float*& xr, float*& xi, Room& o) const {       // Stockham: the result is in order
+    xr = o.ar.data(); xi = o.ai.data();
+    float *yr = o.br.data(), *yi = o.bi.data();
     const float *cr = cr_.data(), *ci = ci_.data();
     for (int l = m_ / 2, s = L; l >= 1; l /= 2, s *= 2) {
       for (int j = 0; j < l; ++j) {
@@ -133,7 +136,6 @@ class Fft8 {
   }
   int n_, m_;
   std::vector<float> cr_, ci_, wr_, wi_;
-  Aligned<float> ar_, ai_, br_, bi_;
 };
 
 int share(const Work& w, int rows) {                     // as few pieces as threads, cut the same way for any number of them
@@ -163,13 +165,13 @@ enum class Op {
   Add, Sub, Mul, Div, Min, Max, Pow, Mod, Equal, Less, LessOrEqual, Greater, GreaterOrEqual, And, Or, Xor, Not, Where, Exp, Log, Sqrt,
   Sin, Cos, Tanh, Sigmoid, Abs, Neg, Floor, Round, Reciprocal, Clip, Cast, Shape, Full, Range, Reshape, Unsqueeze, Squeeze, Flatten,
   Transpose, Slice, Split, Concat, Gather, GatherElements, ScatterAdd, Expand, CumSum, ReduceSum, ReduceMean, Softmax, MatMul, Pad, AveragePool,
-  Resize, Conv, ConvTranspose, Noise, LayerNorm, lin, gelu, dw, conv, block, cnx, take, polar, stft, istft, pulses, count_
+  Resize, Conv, ConvTranspose, Noise, LayerNorm, lin, gelu, dw, conv, block, cnx, take, polar, stft, istft, pulses, attend, Sort, count_
 };
 const char* const kNames[] = {
   "Add", "Sub", "Mul", "Div", "Min", "Max", "Pow", "Mod", "Equal", "Less", "LessOrEqual", "Greater", "GreaterOrEqual", "And", "Or", "Xor", "Not", "Where", "Exp", "Log", "Sqrt",
   "Sin", "Cos", "Tanh", "Sigmoid", "Abs", "Neg", "Floor", "Round", "Reciprocal", "Clip", "Cast", "Shape", "Full", "Range", "Reshape", "Unsqueeze", "Squeeze", "Flatten",
   "Transpose", "Slice", "Split", "Concat", "Gather", "GatherElements", "ScatterAdd", "Expand", "CumSum", "ReduceSum", "ReduceMean", "Softmax", "MatMul", "Pad", "AveragePool",
-  "Resize", "Conv", "ConvTranspose", "Noise", "LayerNorm", "lin", "gelu", "dw", "conv", "block", "cnx", "take", "polar", "stft", "istft", "pulses"};
+  "Resize", "Conv", "ConvTranspose", "Noise", "LayerNorm", "lin", "gelu", "dw", "conv", "block", "cnx", "take", "polar", "stft", "istft", "pulses", "attend", "Sort"};
 static_assert(sizeof kNames / sizeof *kNames == size_t(Op::count_), "one name for each");
 
 struct Step {
@@ -218,6 +220,9 @@ struct Tiny::Program {
   bool noisy{true};
   std::vector<float> t1, t2, t3;
   std::vector<Panels> kp, vp;
+  std::vector<Fft8::Room> rooms;                         // one for each thread
+  std::vector<float> cosines, sines;                     // [row][pair]: every block turns its rows by the same angles
+  std::vector<float> angles;                             // the ones they were made for
 
   Program(const ModelFile& f, const Kernels& kernels);
   void run(Step& s);
@@ -256,6 +261,8 @@ struct Tiny::Program {
   void linear(const Linear& l, const float* x, int rows, float* y);
   void block(const Block& b, const float* x, int rows, float* y);
   void attend(const Block& b, int rows);
+  void turned(const Block& b, int from, int to);
+  void angle(const Block& b, int rows);
   void noise(float* x, size_t n);
 };
 
@@ -433,31 +440,60 @@ void Tiny::Program::attend(const Block& b, int rows) {
   });
 }
 
+// n pairs of numbers, each turned by its angle; `halves`: the second ones lie together after the first ones
+static void turn(float* __restrict v, const float* __restrict c, const float* __restrict s, size_t n, bool halves) {
+  if (halves) {
+    float* __restrict u = v + n;
+    for (size_t i = 0; i < n; ++i) {
+      const float p = v[i], q = u[i];
+      v[i] = p * c[i] - q * s[i];
+      u[i] = p * s[i] + q * c[i];
+    }
+    return;
+  }
+  for (size_t i = 0; i < n; ++i) {
+    const float p = v[2 * i], q = v[2 * i + 1];
+    v[2 * i] = p * c[i] - q * s[i];
+    v[2 * i + 1] = p * s[i] + q * c[i];
+  }
+}
+
+void Tiny::Program::angle(const Block& b, int rows) {
+  const size_t R = size_t(rows), H = size_t(b.h);
+  if (angles != b.freq) { angles = b.freq; cosines.clear(); sines.clear(); }
+  for (size_t t = cosines.size() / std::max<size_t>(1, H / 2); t < R; ++t)      // where a row is, as an angle for each pair of numbers
+    for (size_t i = 0; i < H / 2; ++i) {
+      const float g = float(t) * b.freq[i];
+      cosines.push_back(std::cos(g));
+      sines.push_back(std::sin(g));
+    }
+}
+
+// the queries and keys of rows from .. to turned to where they are
+void Tiny::Program::turned(const Block& b, int from, int to) {
+  const size_t C = size_t(b.c), H = size_t(b.h);
+  for (size_t t = size_t(from); t < size_t(to); ++t)
+    for (size_t h = 0; h < size_t(b.heads); ++h)
+      for (float* v : {t1.data() + t * 3 * C + h * H, t1.data() + t * 3 * C + C + h * H})
+        turn(v, cosines.data() + t * (H / 2), sines.data() + t * (H / 2), H / 2, b.halves);
+}
+
 void Tiny::Program::block(const Block& b, const float* x, int rows, float* y) {
-  const size_t C = size_t(b.c), R = size_t(rows), H = size_t(b.h);
+  const size_t C = size_t(b.c), R = size_t(rows);
   const int grain = share(*w, rows);
   const float* from = x;
   const int half = b.K / 2 * b.step;
   if (b.attention) {
     t1.resize(R * 3 * C);
     t2.resize(R * C);
+    angle(b, rows);
     w->pool->rows(rows, grain, [&](int a, int e, int id) {
       if (w->stopped()) return;
       Scratch& s = (*w->scratch)[size_t(id)];
       s.a.at_least(size_t(e - a) * C);
       b.n1.run(x + size_t(a) * C, s.a.data(), e - a);
       b.qkv.run(s.a.data(), b.c, e - a, t1.data() + size_t(a) * 3 * C, s);
-      for (size_t t = size_t(a); t < size_t(e); ++t)
-        for (size_t i = 0; i < H / 2; ++i) {              // where a row is, as an angle for each pair of numbers
-          const float g = float(t) * b.freq[i], c = std::cos(g), n = std::sin(g);
-          const size_t first = b.halves ? i : 2 * i, second = b.halves ? i + H / 2 : 2 * i + 1;
-          for (size_t h = 0; h < size_t(b.heads); ++h)
-            for (float* v : {t1.data() + t * 3 * C + h * H, t1.data() + t * 3 * C + C + h * H}) {
-              const float p = v[first], q = v[second];
-              v[first] = p * c - q * n;
-              v[second] = p * n + q * c;
-            }
-        }
+      turned(b, a, e);
     });
     if (w->stopped()) return;
     attend(b, rows);
@@ -903,7 +939,10 @@ void Tiny::Program::run(Step& s) {
       Array o = like(a, a.real);
       const int64_t m = a.d[ax];
       for (int64_t i = 0, n = a.count(); i < n; i += m) {
-        if (a.real) { float t = 0; for (int64_t j = i; j < i + m; ++j) o.fl()[j] = t += a.fl()[j]; }
+        if (s.num.count("turn")) {                              // of turns: only the part of a turn matters, so a long sentence loses no exactness
+          double t = 0;
+          for (int64_t j = i; j < i + m; ++j) { t += a.fl()[j]; t -= std::floor(t); o.fl()[j] = float(t); }
+        } else if (a.real) { float t = 0; for (int64_t j = i; j < i + m; ++j) o.fl()[j] = t += a.fl()[j]; }
         else { int64_t t = 0; for (int64_t j = i; j < i + m; ++j) o.in()[j] = t += a.in()[j]; }
       }
       return put(s, 0, std::move(o));
@@ -1016,7 +1055,14 @@ void Tiny::Program::run(Step& s) {
     }
     case Op::Resize: {                                    // the last dimension, straight lines between the middles
       const Array& a = fin(s, 0);
-      const Array& to = iin(s, 1);
+      Array to;                                           // the size asked for, or so many times as long
+      if (has(s, 1)) to = iin(s, 1);
+      else {
+        const int64_t nd = a.nd;
+        to = whole(1, &nd);
+        std::copy(a.d, a.d + a.nd, to.in());
+        if (a.nd) to.in()[a.nd - 1] *= s.whole("by", 1);
+      }
       if (!a.nd || to.count() != a.nd) wrong("a wrong size");
       for (int i = 0; i + 1 < a.nd; ++i) if (to.in()[i] != a.d[i]) wrong("a wrong size");
       const int64_t n = a.d[a.nd - 1], m = to.in()[a.nd - 1];
@@ -1029,6 +1075,31 @@ void Tiny::Program::run(Step& s) {
           const float t = float(p - double(l)), *x = a.fl() + i * n;
           o.fl()[i * m + j] = x[l] * (1.0f - t) + x[h] * t;
         }
+      return put(s, 0, std::move(o));
+    }
+    case Op::Sort: {                                      // the numbers of each row, the smallest first
+      const Array& a = fin(s, 0);
+      const int64_t n = a.nd ? a.d[a.nd - 1] : 0;
+      if (n < 1) wrong("a wrong size");
+      Array o = like(a, true);
+      std::copy(a.fl(), a.fl() + a.count(), o.fl());
+      for (int64_t i = 0; i < a.count(); i += n) std::sort(o.fl() + i, o.fl() + i + n);
+      return put(s, 0, std::move(o));
+    }
+    case Op::attend: {                                    // a block's attention by itself, from its queries, keys and values
+      const Array& a = fin(s, 0);
+      const Block& b = *s.block;
+      if (a.nd != 3 || a.d[0] != 1 || a.d[2] != 3 * b.c || a.d[1] < 1) wrong("a wrong size");
+      const int rows = int(a.d[1]);
+      const int64_t d[3] = {1, rows, b.c};
+      Array o = real(3, d);
+      t1.assign(a.fl(), a.fl() + a.count());
+      t2.resize(size_t(rows) * size_t(b.c));
+      angle(b, rows);
+      w->pool->rows(rows, share(*w, rows), [&](int from, int to, int) { turned(b, from, to); });
+      attend(b, rows);
+      if (w->stopped()) return;
+      std::copy(t2.begin(), t2.begin() + ptrdiff_t(o.count()), o.fl());
       return put(s, 0, std::move(o));
     }
     case Op::Conv:                                        // one channel, a short row of weights
@@ -1099,19 +1170,26 @@ void Tiny::Program::run(Step& s) {
       if (a.nd != 3 || a.d[1] != 1 || a.d[2] < L) wrong("a wrong size");
       const int64_t n = a.d[2], S = a.d[0], F = (n - L) / h + 1, d[3] = {S, F, B};
       Array re = real(3, d), im = real(3, d);
-      t1.resize(size_t(N) * Fft8::L);
-      for (int64_t f = 0; f < S * F; f += Fft8::L) {
+      const int all = int(S * F), groups = (all + Fft8::L - 1) / Fft8::L;
+      const size_t one = size_t(N) * Fft8::L;
+      t1.resize(one * size_t(w->pool->threads()));
+      rooms.resize(size_t(w->pool->threads()));
+      w->pool->rows(groups, groups < 8 ? groups : 4, [&](int a0, int e0, int id) {
+       float* const mine = t1.data() + one * size_t(id);
+       for (int g = a0; g < e0; ++g) {
+        const int64_t f = int64_t(g) * Fft8::L;
         const int rows = int(std::min<int64_t>(Fft8::L, S * F - f));
-        if (L < N) std::fill(t1.begin(), t1.end(), 0.0f);
+        if (L < N) std::fill(mine, mine + one, 0.0f);
         for (int r = 0; r < rows; ++r) {
           const float* x = a.fl() + (f + r) / F * n + (f + r) % F * h;
-          float* t = t1.data() + ptrdiff_t(r) * N;
+          float* t = mine + ptrdiff_t(r) * N;
           const int first = std::min(L, N - off);          // the window may start in the middle and go round
           k->mul(x, s.window.data(), t + off, first);
           if (first < L) k->mul(x + first, s.window.data() + first, t, L - first);
         }
-        s.fft->forward(t1.data(), N, rows, re.fl() + f * B, im.fl() + f * B, B);
-      }
+        s.fft->forward(mine, N, rows, re.fl() + f * B, im.fl() + f * B, B, rooms[size_t(id)]);
+       }
+      });
       put(s, 0, std::move(re));
       return put(s, 1, std::move(im));
     }
@@ -1123,12 +1201,20 @@ void Tiny::Program::run(Step& s) {
       if (m <= 2 * pad) wrong("a wrong size");
       Array o = real(3, d);
       std::fill(o.fl(), o.fl() + S * d[2], 0.0f);
-      t1.resize(size_t(N) * Fft8::L);
-      for (int64_t f = 0; f < S * F; f += Fft8::L) {
-        const int rows = int(std::min<int64_t>(Fft8::L, S * F - f));
-        const float* x = a.fl() + f * 2 * B;
-        s.fft->back(x, x + B, 2 * B, rows, t1.data(), N);
-        for (int r = 0; r < rows; ++r) {
+      // each thread turns a few groups of frames into sound; they are then added up in order by one
+      const int threads = w->pool->threads(), some = threads > 1 ? 4 * threads : 1;
+      const size_t one = size_t(N) * Fft8::L;
+      t1.resize(one * size_t(some));
+      rooms.resize(size_t(threads));
+      for (int64_t f = 0; f < S * F; f += int64_t(some) * Fft8::L) {
+        const int now = int(std::min<int64_t>(int64_t(some) * Fft8::L, S * F - f)), groups = (now + Fft8::L - 1) / Fft8::L;
+        w->pool->rows(groups, groups < 8 ? groups : 2, [&](int a0, int e0, int id) {
+          for (int g = a0; g < e0; ++g) {
+            const float* x = a.fl() + (f + int64_t(g) * Fft8::L) * 2 * B;
+            s.fft->back(x, x + B, 2 * B, std::min(int(Fft8::L), now - g * Fft8::L), t1.data() + one * size_t(g), N, rooms[size_t(id)]);
+          }
+        });
+        for (int r = 0; r < now; ++r) {
           const int64_t at = (f + r) % F * h - pad;
           const int from = int(std::max<int64_t>(0, -at)), to = int(std::min<int64_t>(L, d[2] - at));
           float* y = o.fl() + (f + r) / F * d[2] + at;
@@ -1271,6 +1357,17 @@ Tiny::Program::Program(const ModelFile& f, const Kernels& kernels) : k(&kernels)
         break;
       }
       case Op::dw: s.dw.reset(new DwConv); s.dw->load(f, kernels, name, size("in", 1, 4096)); if (s.num.count("d")) size("d", 1, 64); break;
+      case Op::attend: {
+        s.block.reset(new Block);
+        Block& b = *s.block;
+        b.c = size("in", 8, 4096);
+        b.heads = size("heads", 1, 64);
+        b.h = b.c / b.heads;
+        b.halves = s.whole("halves", 0) != 0;
+        if (b.h * b.heads != b.c || b.h % 2) wrong("a wrong size");
+        for (int i = 0; i < b.h; i += 2) b.freq.push_back(float(1.0 / std::pow(s.value("base", 10000.0), double(i) / b.h)));
+        break;
+      }
       case Op::block:
       case Op::cnx: {
         s.block.reset(new Block);
@@ -1326,7 +1423,7 @@ Tiny::Program::Program(const ModelFile& f, const Kernels& kernels) : k(&kernels)
 }
 
 Tiny::Tiny(const ModelFile& f, const Kernels& k)
-    : rate_(f.integer("rate", 8000, 96000)), speakers_(f.integer("speakers", 1, 256)), tokens_(f.integer("tokens", 2, 4096)),
+    : rate_(f.integer("rate", 8000, 96000)), speakers_(f.integer("speakers", 1, 256)), tokens_(f.integer("tokens", 2, 4096)), levels_(f.integer("levels", 3, 256, 3)),
       hop_(f.integer("hop", 16, 4096)), longest_(f.integer("longest", 16, 4096)), own_pitch_(f.integer("own_pitch", 0, 1) != 0) {
   try {
     p_.reset(new Program(f, k));
@@ -1361,7 +1458,7 @@ bool Tiny::speak(const Request& r, std::vector<float>& sound, std::vector<int32_
   const int64_t two[2] = {1, r.count}, one = 1;
   Array t = p.whole(2, two), st = p.whole(2, two), who = p.whole(1, &one);
   for (int i = 0; i < r.count; ++i) {
-    if (r.ids[i] < 0 || r.ids[i] >= 3 * tokens_) wrong("a token the voice does not have");
+    if (r.ids[i] < 0 || r.ids[i] >= levels_ * tokens_) wrong("a token the voice does not have");
     t.in()[i] = r.ids[i] % tokens_;
     st.in()[i] = r.ids[i] / tokens_;
   }

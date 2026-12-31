@@ -102,7 +102,7 @@ public final class BilingualSegmenter {
 
     /**
      * The language of the secondary voice when it is written in letters of its own ("hi", "ko", "ja", "ru" for all that
-     * use the Cyrillic ones, "ka", "el", "si", "zh"), else null: it reads its letters in an Arabic text, as the others do the Latin ones.
+     * use the Cyrillic ones, "ka", "el", "si", "zh", "he"), else null: it reads its letters in an Arabic text, as the others do the Latin ones.
      */
     private static volatile String secondaryScript;
 
@@ -126,7 +126,8 @@ public final class BilingualSegmenter {
             return "ru";
         }
         String code = SymbolNames.code(language);
-        return "ne".equals(code) ? "hi" : "ru|uk|be|ky|mk|sr".contains(code) ? "ru" : code;
+        return "|ne|mr|sa|".contains("|" + code + "|") ? "hi" : "|ru|uk|be|ky|mk|sr|kk|bg|mn|tg|tt|".contains("|" + code + "|") ? "ru"
+                : "as".equals(code) ? "bn" : "ti".equals(code) ? "am" : code;
     }
 
     private static boolean isOfSecondaryScript(char c) {
@@ -136,6 +137,21 @@ public final class BilingualSegmenter {
     /** The characters that Chinese and Japanese share. */
     static boolean isHan(char c) {
         return c == '\u3005' || c >= '\u3400' && c <= '\u4DBF' || c >= '\u4E00' && c <= '\u9FFF' || c >= '\uF900' && c <= '\uFAFF';
+    }
+
+    /** Writing systems that are one block of Unicode: the language that stands for each, its first and its last character. */
+    static final String[][] BLOCKS = {{"bn", "\u0980", "\u09FF"}, {"pa", "\u0A00", "\u0A7F"}, {"gu", "\u0A80", "\u0AFF"},
+            {"or", "\u0B00", "\u0B7F"}, {"ta", "\u0B80", "\u0BFF"}, {"te", "\u0C00", "\u0C7F"}, {"kn", "\u0C80", "\u0CFF"},
+            {"ml", "\u0D00", "\u0D7F"}, {"th", "\u0E00", "\u0E7F"}, {"lo", "\u0E80", "\u0EFF"}, {"bo", "\u0F00", "\u0FFF"},
+            {"my", "\u1000", "\u109F"}, {"am", "\u1200", "\u137F"}, {"km", "\u1780", "\u17FF"}, {"hy", "\u0530", "\u058F"}};
+
+    private static boolean isOfBlock(String script, char c) {
+        for (String[] block : BLOCKS) {
+            if (block[0].equals(script)) {
+                return c >= block[1].charAt(0) && c <= block[2].charAt(0) && !Character.isDigit(c);
+            }
+        }
+        return false;
     }
 
     /** Whether {@code c} is a letter of the writing system that {@code script} stands for. */
@@ -155,13 +171,19 @@ public final class BilingualSegmenter {
         if ("el".equals(script)) {
             return c >= '\u0370' && c <= '\u03FF' && c != '\u037E' && c != '\u0387' || c >= '\u1F00' && c <= '\u1FFF';
         }
+        if ("he".equals(script)) {
+            return c >= '\u0591' && c <= '\u05F4' || c >= '\uFB1D' && c <= '\uFB4F';
+        }
         if ("si".equals(script)) {
             return c >= '\u0D80' && c <= '\u0DFF' && c != '\u0DF4';
         }
         if ("zh".equals(script)) {
             return isHan(c) || c >= '\u3105' && c <= '\u312F';
         }
-        return "ja".equals(script) && (c >= '\u3041' && c <= '\u30FF' || c >= '\u31F0' && c <= '\u31FF' || c == '\u3005'
+        if (!"ja".equals(script)) {
+            return isOfBlock(script, c);
+        }
+        return (c >= '\u3041' && c <= '\u30FF' || c >= '\u31F0' && c <= '\u31FF' || c == '\u3005'
                 || c >= '\u3400' && c <= '\u4DBF' || c >= '\u4E00' && c <= '\u9FFF' || c >= '\uFF66' && c <= '\uFF9F');
     }
 
@@ -334,10 +356,6 @@ public final class BilingualSegmenter {
                 if (!AUTO.equalsIgnoreCase(numberVoice)) {
                     String resolved = VoiceCatalog.resolveEngineVoiceName(context, numberVoice);
                     numberVoice = resolved != null ? resolved : AUTO;
-                }
-                if (!AUTO.equalsIgnoreCase(numberVoice) && VoiceCatalog.isArabicVoice(context, numberVoice)
-                        && NumberRoutingHelper.latinContext(text)) {
-                    numberVoice = AUTO;   // an English text keeps its numbers in English
                 }
             } catch (Throwable ignored) {
                 // Keep whatever was read before the failure.

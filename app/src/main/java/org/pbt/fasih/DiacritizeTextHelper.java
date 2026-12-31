@@ -55,11 +55,48 @@ final class DiacritizeTextHelper {
         }
         String result = out.toString();
         if (mode == MODE_ENDINGS) {
-            result = onlyLastLetters(result);
+            result = onlyLastLetters(result, writtenWords(text, result));
         } else if (mode == MODE_SUKOON) {
-            result = sukoonEndings(result);
+            result = sukoonEndings(result, writtenWords(text, result));
         }
         return result;
+    }
+
+    /**
+     * For each Arabic word of {@code result}, the same word as the person gave it: these two types leave
+     * the marks that the person wrote inside the words alone. Null when the two texts do not have the same words.
+     */
+    private static List<String> writtenWords(String text, String result) {
+        if (!MARKS.matcher(text).find()) {
+            return null;
+        }
+        List<String> words = new ArrayList<>();
+        Matcher m = ARABIC_WORD.matcher(text);
+        while (m.find()) {
+            words.add(m.group());
+        }
+        int n = 0;
+        m = ARABIC_WORD.matcher(result);
+        while (m.find()) {
+            if (n >= words.size() || !TinyArabic.skeleton(words.get(n)).equals(TinyArabic.skeleton(m.group()))) {
+                return null;
+            }
+            n++;
+        }
+        return n == words.size() ? words : null;
+    }
+
+    /** The letters of {@code w}, each with its marks after it. */
+    private static List<String> letters(String w) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < w.length(); i++) {
+            if (MARK_CHARS.indexOf(w.charAt(i)) >= 0 && !out.isEmpty()) {
+                out.set(out.size() - 1, out.get(out.size() - 1) + w.charAt(i));
+            } else {
+                out.add(w.substring(i, i + 1));
+            }
+        }
+        return out;
     }
 
     /** fasihVoices._split_for_progress: paragraphs, and sentences inside long ones; joined they give the text back. */
@@ -157,7 +194,8 @@ final class DiacritizeTextHelper {
             String d = null;
             try {
                 d = FasihPrepHelper.diacritizeChunkCore(diacritizer, core);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.DiacritizeTextHelper", "A part was not diacritized", t);
             }
             out.append(run, 0, a).append(d != null && !d.trim().isEmpty() ? d.trim() : core).append(run, b, run.length());
         }
@@ -210,12 +248,20 @@ final class DiacritizeTextHelper {
         return -1;
     }
 
-    /** "Diacritize word endings": every word keeps only the marks of its last letter. */
+    /** "Diacritize word endings": every word keeps only the marks of its last letter, and those the person had written. */
     static String onlyLastLetters(String text) {
+        return onlyLastLetters(text, null);
+    }
+
+    private static String onlyLastLetters(String text, List<String> written) {
+        int k = 0;
         Matcher m = ARABIC_WORD.matcher(text);
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
             String w = m.group();
+            String mine = written == null ? null : written.get(k++);
+            boolean marked = mine != null && MARKS.matcher(mine).find();
+            w = marked ? TinyArabic.own(mine, w) : w;
             int last = lastLetter(w);
             if (last < 0) {
                 m.appendReplacement(sb, Matcher.quoteReplacement(w));
@@ -239,6 +285,16 @@ final class DiacritizeTextHelper {
                 }
                 o.append(c);
             }
+            if (marked) {
+                List<String> a = letters(mine);
+                List<String> b = letters(o.toString());
+                if (a.size() == b.size()) {
+                    o.setLength(0);
+                    for (int i = 0; i < b.size(); i++) {
+                        o.append(b.get(i).length() > 1 ? b.get(i) : b.get(i) + a.get(i).substring(1));
+                    }
+                }
+            }
             m.appendReplacement(sb, Matcher.quoteReplacement(o.toString()));
         }
         m.appendTail(sb);
@@ -248,13 +304,23 @@ final class DiacritizeTextHelper {
     /**
      * "Sukoon on word endings": everything diacritized, and the end of every word read as at a pause, as the app's
      * own pausal ending does it (AddonText.waqfWord: كتابًا to كتابَا, مدرسةٌ to مدرسة, حقٌّ to حقّ); where that
-     * leaves a consonant bare, it gets a visible sukoon.
+     * leaves a consonant bare, it gets a visible sukoon. That is what the
+     * person asked for here, so it goes for the endings they wrote too; their marks inside the words stay.
      */
     static String sukoonEndings(String text) {
+        return sukoonEndings(text, null);
+    }
+
+    private static String sukoonEndings(String text, List<String> written) {
+        int k = 0;
         Matcher m = ARABIC_WORD.matcher(text);
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
             String w = m.group();
+            String mine = written == null ? null : written.get(k++);
+            if (mine != null && MARKS.matcher(mine).find()) {
+                w = TinyArabic.own(mine, w);
+            }
             String p = AddonText.waqfWord(w);
             if (!p.equals(w) && !p.isEmpty()) {
                 char end = p.charAt(p.length() - 1);

@@ -1,5 +1,6 @@
 #include "phonon.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
@@ -69,7 +70,7 @@ void Stack::back_to(int pos) {
   pos_ = have_ = std::min(pos, pos_);
 }
 
-void Stack::run(float* x, int rows, Work& w) {
+void Stack::run(float* x, int rows, Work& w, int need) {
   const size_t C = size_t(c_), H = size_t(h_), G = size_t(heads_), half = H / 2;
   room(rows);
   const size_t at = size_t(first_ + have_), cap = size_t(cap_);
@@ -108,15 +109,29 @@ void Stack::run(float* x, int rows, Work& w) {
         }
       }
     });
-    w.pool->rows(rows, share(w, rows), [&](int a, int e, int id) {
+    // whole groups only: a row is rounded a little differently when it is taken with fewer others
+    const int skip = l != layers_.back() || need >= rows ? 0 : need < 1 ? rows : (rows - need) / 16 * 16;
+    w.pool->rows(rows - skip, share(w, rows - skip), [&](int a, int e, int id) {
+      a += skip; e += skip;
       Scratch& s = (*w.scratch)[size_t(id)];
-      for (int t = a; t < e; ++t) {
-        const int all = have_ + t + 1, n = context_ ? std::min(all, context_) : all;
-        s.a.at_least(size_t(n));
-        float* p = s.a.data();
-        for (size_t g = 0; g < G; ++g) {
-          const size_t j = g * cap + size_t(first_ + all - n);
-          k_->look(buf_.data() + size_t(t) * 3 * C + g * H, l->k.data() + j * H, n, h_, p);
+      // A head's rows are taken a few at a time, for all who ask, while they are in the fast cache. Row t asks those from
+      // since(t) to have_ + t.
+      const auto since = [&](int t) { return context_ ? std::max(0, have_ + t + 1 - context_) : 0; };
+      const int low = since(a), most = have_ + e, few = e - a > 1 ? 32 : std::max(1, most);
+      const size_t line = size_t(most - low);
+      s.a.at_least(line * size_t(e - a));
+      const auto shared = [&](size_t g, const auto& f) {
+        for (int j = low; j < most; j += few)
+          for (int t = a; t < e; ++t) {
+            const int from = std::max(j, since(t)), to = std::min(j + few, have_ + t + 1);
+            if (from < to) f(t, from, to - from, (g * cap + size_t(first_ + from)) * H, s.a.data() + size_t(t - a) * line + (from - since(t)));
+          }
+      };
+      for (size_t g = 0; g < G; ++g) {
+        shared(g, [&](int t, int, int n, size_t j, float* p) { k_->look(buf_.data() + size_t(t) * 3 * C + g * H, l->k.data() + j, n, h_, p); });
+        for (int t = a; t < e; ++t) {
+          const int n = have_ + t + 1 - since(t);
+          float* p = s.a.data() + size_t(t - a) * line;
           float top = p[0];
           for (int i = 1; i < n; ++i) top = std::max(top, p[i]);
           for (int i = 0; i < n; ++i) p[i] = (p[i] - top) * scale;
@@ -125,8 +140,8 @@ void Stack::run(float* x, int rows, Work& w) {
           for (int i = 0; i < n; ++i) sum += p[i];
           const float inv = 1.0f / sum;
           for (int i = 0; i < n; ++i) p[i] *= inv;
-          k_->blend(p, l->v.data() + j * H, n, h_, att_.data() + size_t(t) * C + g * H);
         }
+        shared(g, [&](int t, int from, int n, size_t j, float* p) { k_->blend(p, l->v.data() + j, n, h_, from == since(t), att_.data() + size_t(t) * C + g * H); });
       }
       const int n = e - a, F = l->f1.out();
       float* xa = x + ptrdiff_t(a) * c_;
@@ -437,7 +452,11 @@ std::vector<Phonon::Part> Phonon::parts(const int32_t* ids, int count) const {
   return v;
 }
 
-int Phonon::estimate(const int32_t*, int count) const { return int(std::min<int64_t>(int64_t(count) * 4 + 6, 100000)) * frame_; }
+int Phonon::estimate(const int32_t* ids, int count) const {             // 1.5 to 2.9 steps for a piece, more for one with digits
+  int64_t n = 6;
+  for (int i = 0; i < count; ++i) n += kind_[size_t(ids[i])] & 8 ? 6 : 3;
+  return int(std::min<int64_t>(n, 100000)) * frame_;
+}
 
 void Phonon::embed(int32_t id, float* y) const {
   const Tensor& t = f_.tensor("emb");
@@ -451,6 +470,7 @@ void Phonon::embed(int32_t id, float* y) const {
 void Phonon::guest(const float* frames, int rows) {
   std::vector<float> x(frames, frames + ptrdiff_t(rows) * dim_);
   if (voice_ == speakers_) voice_ = -1;
+  if (coming_ == speakers_) coming_ = -1;
   guest_.swap(x);
   guest_rows_ = rows;
 }
@@ -458,16 +478,26 @@ void Phonon::guest(const float* frames, int rows) {
 void Phonon::prepare(int speaker, Work& w) {
   if (voice_ == speaker) return;
   voice_ = -1;
-  lm_.back_to(0);
+  if (coming_ != speaker) { lm_.back_to(0); coming_ = speaker; }      // one that was interrupted goes on from where it was
   const bool guest = speaker == speakers_;
   const int n = guest ? guest_rows_ : f_.tensor("v" + std::to_string(speaker)).dim[0];
   std::vector<float> x = guest ? guest_ : f_.floats("v" + std::to_string(speaker), n, dim_);
-  for (int a = 0; a < n; a += 32) {
-    lm_.run(x.data() + ptrdiff_t(a) * dim_, std::min(32, n - a), w);
+  for (int a = lm_.seen(); a < n; a += 32) {
+    lm_.run(x.data() + ptrdiff_t(a) * dim_, std::min(32, n - a), w, 0);
     if (w.stopped()) return;
   }
+  coming_ = -1;
   voice_ = speaker;
   voice_rows_ = n;
+}
+
+void Phonon::warm(int speaker, Work& w) {
+  prepare(speaker, w);
+  if (w.stopped() || step_ > 0) return;
+  int32_t ids[4];
+  for (int i = 0; i < 4; ++i) ids[i] = int32_t(1 + i) % tokens_;
+  int steps = 0;
+  speak({ids, 4, speaker, 0.0f, 0}, [&](std::vector<float>&, bool) { return ++steps < 3; }, w);
 }
 
 static void silu(const Kernels& k, const float* x, float* y, int n, float* t) {   // x / (1 + e^-x)
@@ -612,6 +642,103 @@ static void settle(std::vector<float>& x) {
   std::fill(x.begin(), x.begin() + 240, 0.0f);
 }
 
+// English: is the s at the end of these words the only hiss there (minutes, bus), so that a second one is a slip of the
+// model? Not so in tests, faces, basis, his size: those are left alone.
+bool Phonon::one_s(const int32_t* ids, const Part& p) const {
+  if (lang_ != "en") return false;
+  std::string t;
+  for (int i = p.from; i < p.from + p.count; ++i) t += pieces_[size_t(ids[i])];
+  std::string w[2];                                                    // the last word, and the one before it
+  int n = 0;
+  bool any = false;
+  for (size_t i = t.size(); i > 0 && n < 2;) {
+    const uint8_t c = uint8_t(t[--i]);
+    const char l = char(c | 32);
+    if (l >= 'a' && l <= 'z') { w[n].insert(w[n].begin(), l); any = true; }
+    else if (c == '\'') continue;
+    else if (c >= '0' && c <= '9') return false;
+    else if (c == 0x81 && any) { ++n; any = false; }                   // the sign for a space ends so
+    else if (c >= 0x80 && c != 0x81 && c != 0x96 && c != 0xE2) return false;
+  }
+  std::string& a = w[0];
+  if (a.size() < 2 || a.back() != 's') return false;
+  while (!a.empty() && a.back() == 's') a.pop_back();
+  const auto hiss = [](const std::string& x) {
+    for (size_t i = 0; i < x.size(); ++i) {
+      const char c = x[i], next = i + 1 < x.size() ? x[i + 1] : 0;
+      const bool soft = next == 'e' || next == 'i' || next == 'y';
+      if (std::strchr("szxj", c) || ((c == 'c' || c == 'g') && soft) || (c == 'c' && next == 'h') || (c == 't' && next == 'i')) return true;
+    }
+    return false;
+  };
+  if (a.find_first_of("aeiouy") == std::string::npos || hiss(a)) return false;
+  const std::string& b = w[1];
+  return !hiss(b.size() > 3 ? b.substr(b.size() - 3) : b);
+}
+
+// The model sometimes says the s at the end of a text again (minutes-s, minutes-es), or lets a t follow it (bust for
+// bus), after a moment of silence or of a faint murmur. So what comes after such an s waits until a full vowel shows
+// that the text goes on; when the text ends first, it is left out. Everything else passes as it is.
+namespace {
+class Echo {
+ public:
+  explicit Echo(bool on) : on_(on) {}
+  void run(std::vector<float>& x, bool near_end, bool last) {
+    if (!on_) return;
+    const size_t had = held_.size();
+    held_.insert(held_.end(), x.begin(), x.end());
+    for (size_t i = had; i < held_.size(); ++i) {
+      const float v = held_[i], d = v - before_;
+      before_ = v;
+      all_ += double(v) * v;
+      steep_ += double(d) * d;
+      if (++n_ < kBlock) continue;
+      block(i + 1, all_ / n_, steep_ / (all_ + 1e-12), near_end);
+      n_ = 0;
+      all_ = steep_ = 0;
+    }
+    if (last && low_ >= 3 && more_) {                                  // a second one: the sound ends with the first
+      const size_t e = std::min(from_ + size_t(kBlock), held_.size());
+      for (size_t i = from_; i < e; ++i) held_[i] *= float(e - i) / float(e - from_);
+      held_.resize(e);
+      low_ = 0;
+    }
+    const size_t out = last || !low_ ? held_.size() : from_;
+    x.assign(held_.begin(), held_.begin() + ptrdiff_t(out));
+    held_.erase(held_.begin(), held_.begin() + ptrdiff_t(out));
+    from_ -= std::min(from_, out);
+  }
+
+ private:
+  static constexpr int kBlock = 240;                                   // 10 ms
+  void block(size_t end, double e, double steep, bool near_end) {      // steep: under 0.5 a voice, over 1.9 a hiss
+    if (low_) {
+      if (steep < 0.5 && e > loud_ * 0.03) { low_ = hiss_ = 0; top_ = 0; more_ = false; return; }
+      if (low_ >= 3) { more_ |= e > 1e-5 && e > floor_ * 8; floor_ = std::min(floor_, e); return; }
+      if (e < top_ * 0.04 || (steep < 1.2 && e < loud_ * 0.02)) { ++low_; floor_ = std::min(floor_, e); return; }
+      low_ = 0;
+    }
+    if (steep < 0.5) loud_ = std::max(loud_, e);
+    if (steep > 1.9 && e > loud_ * 0.0005 && e > top_ * 0.04) {
+      ++hiss_;
+      top_ = std::max(top_, e);
+    } else if (hiss_ >= 5 && e < top_ * 0.04) {                        // 14 dB below it: it is over
+      if (near_end) { low_ = 1; floor_ = e; from_ = end - size_t(kBlock); }
+    } else {
+      hiss_ = 0;
+      top_ = 0;
+    }
+  }
+  const bool on_;
+  bool more_{false};                                                   // something new was heard after it
+  int n_{0}, hiss_{0}, low_{0};
+  float before_{0};
+  double all_{0}, steep_{0}, loud_{0}, top_{0}, floor_{0};
+  size_t from_{0};
+  std::vector<float> held_;                                            // it waits from from_ on
+};
+}  // namespace
+
 bool Phonon::speak(const Request& r, const std::function<bool(std::vector<float>&, bool)>& out, Work& w) {
   prepare(r.speaker, w);
   if (w.stopped()) return false;
@@ -639,7 +766,7 @@ bool Phonon::speak(const Request& r, const std::function<bool(std::vector<float>
     std::vector<float> x(size_t(part.count + 1) * size_t(dim_));
     for (int i = 0; i < part.count; ++i) embed(r.ids[part.from + i], x.data() + ptrdiff_t(i) * dim_);
     in_.run(bos_.data(), latent_, 1, x.data() + ptrdiff_t(part.count) * dim_, s0);
-    lm_.run(x.data(), part.count + 1, w);
+    lm_.run(x.data(), part.count + 1, w, 1);
     if (w.stopped()) return false;
     std::vector<float> row(x.end() - dim_, x.end()), h(size_t(dim_), 0.0f);
     const auto frame = [&](float* latent) {                           // from where the model stands: its end mark
@@ -650,12 +777,14 @@ bool Phonon::speak(const Request& r, const std::function<bool(std::vector<float>
       flow(h.data(), noise.data(), latent, wm);
       return end;
     };
+    wm.pool = w.pool;                                                 // nobody else has work yet
     float end = frame(now.data()), after = 0;
     // Real speech takes about one step for a piece, two and a half at most; beyond that the model has lost its way.
     int most = 4 * (part.count + 3) + 6;
     for (int i = 0; i < part.count; ++i) most += kind_[size_t(r.ids[part.from + i])] & 8 ? 8 : 0;
     int left = -1, quiet = 0;
     bool heard = false;
+    Echo echo(one_s(r.ids, part));
     for (int t = 0;; ++t) {
       if (end > end_at_ && left < 0) left = part.words <= 4 ? 3 : 1;
       bool last = left == 0 || t + 1 >= most;
@@ -665,7 +794,18 @@ bool Phonon::speak(const Request& r, const std::function<bool(std::vector<float>
         lm_.run(row.data(), 1, wm);
         if (!w.stopped()) after = frame(next.data());
       };
-      const bool together = threads > 1 && !last;
+      // The listener waits for the first frame of the text: everyone works on its sound, and then on the next step.
+      const bool opening = threads > 1 && p == 0 && t == 0;
+      const bool together = threads > 1 && !last && !opening;
+      wm.pool = opening ? w.pool : one_.get();
+      wd.pool = opening ? w.pool : crew_.get();
+      double work = 0;
+      auto began = std::chrono::steady_clock::now();
+      const auto lap = [&] {
+        const auto t1 = std::chrono::steady_clock::now();
+        work += std::chrono::duration<double>(t1 - began).count();
+        began = t1;
+      };
       if (together) {
         crew_->welcome();
         w.pool->rows(threads, 1, [&](int a, int, int) {
@@ -675,6 +815,7 @@ bool Phonon::speak(const Request& r, const std::function<bool(std::vector<float>
           crew_->help(a);
         });
       } else step(0);
+      lap();
       if (w.stopped()) return false;
       // The model often goes on for a second in silence before it says that the text is over, but its end mark, far below
       // zero while there is something left to say, has already risen by then: silence with a risen mark is the end.
@@ -685,11 +826,17 @@ bool Phonon::speak(const Request& r, const std::function<bool(std::vector<float>
       if (top > 0.01f || end < -4.0f) quiet = 0;
       else ++quiet;
       last |= heard && quiet > (p + 1 == all.size() ? 0 : 1);
+      echo.run(sound, t >= part.count, last);
       if (!out(sound, last && p + 1 == all.size())) return false;
       sound.clear();
       if (last) break;
       if (left > 0) --left;
-      if (!together) { step(1); if (w.stopped()) return false; }
+      began = std::chrono::steady_clock::now();                       // the listener's time is not counted
+      if (!together) { step(1); if (w.stopped()) return false; lap(); }
+      // believed at once when it takes longer than thought, slowly when it takes less; the first one also read the weights in,
+      // and is no measure for the others.
+      if (!opening || !steps_) step_ = steps_ < 2 ? work : step_ + (work - step_) * (work > step_ ? 0.3 : 0.1);
+      ++steps_;
       now.swap(next);
       end = after;
     }

@@ -39,6 +39,8 @@ import java.util.regex.Pattern;
 
 public final class RHVoiceService extends TextToSpeechService {
 
+    /** The text is the correction being written in the dictionary: said as it will be once saved. For this app only. */
+    static final String KEY_PARAM_READING = "org.pbt.fasih.param_reading";
     public static final String KEY_PARAM_TEST_VOICE = "org.pbt.fasih.param_test_voice";
     public static final String ACTION_CHECK_DATA = "org.pbt.fasih.ACTION_CHECK_DATA";
     public static final String ACTION_CONFIG_CHANGE = "org.pbt.fasih.ACTION_CONFIG_CHANGE";
@@ -56,6 +58,8 @@ public final class RHVoiceService extends TextToSpeechService {
     private static final int MIN_INSERTED_PAUSE_MS = 23;
     /** The longest pause a person can choose, a little longer at a slow speed. */
     private static final int LONGEST_PAUSE_MS = PronunciationRules.CUSTOM_MS_MAX * 13 / 10;
+    /** The least Android's own player keeps in its buffer (BlockingAudioTrack.MIN_AUDIO_BUFFER_SIZE). */
+    private static final int TRACK_LEAST_BYTES = 8192;
     /** Roughly what the gate/segment flush already adds between chunks. */
     private static final int PAUSE_OVERLAP_MS = 20;
 
@@ -471,6 +475,7 @@ public final class RHVoiceService extends TextToSpeechService {
     /** Begins the sound of a request; once Android accepts it, a stop from before no longer counts. */
     private boolean openOutput(RequestOutput output, int sampleRate) {
         if (!output.open(sampleRate)) {
+            speaking = false;                             // Android has stopped it: its onStop() may not have come yet
             return false;
         }
         speaking = true;
@@ -507,6 +512,9 @@ public final class RHVoiceService extends TextToSpeechService {
          */
         private double segmentGain = -1.0;
         private String segmentGainVoice;
+        /** For the voice Khaled, when the person asked for it; null for any other. */
+        private HissFilter letters;
+        private String lettersVoice;
         /** Run once when the engine delivers the next audio (see {@link #runOnFirstSound}). */
         private Runnable firstSoundAction;
 
@@ -517,6 +525,7 @@ public final class RHVoiceService extends TextToSpeechService {
 
         /** The request after the user dictionary, which may hold words that are never to be spoken; null: as it came. */
         private String asked;
+        private boolean severalPieces;
         private boolean segmentBegun;
         private boolean audibleSegment;
 
@@ -546,15 +555,31 @@ public final class RHVoiceService extends TextToSpeechService {
             sampleRate = audioFilter != null ? audioFilter.getEffectiveSampleRate(sr) : sr;
             postFilter.reset();
             audioGate.reset(sampleRate);
-            if (!output.asked()) {
+            output.rate = sampleRate;
+            // Android makes the way to the loudspeaker as soon as it is told that the sound begins, and tells the app that
+            // asked. Told before the text was prepared and its first piece made, a slow phone kept both waiting for seconds
+            // with nothing to play: there the sound begins with its first samples (writeOutput), unless a stop is in doubt.
+            begunAt = android.os.SystemClock.uptimeMillis();
+            if (!wanted() || output.asked()) {
+                return true;
+            }
+            if (RequestOutput.comesQuickly()) {
                 openOutput(output, sampleRate);
             }
             return true;
         }
 
+        /** False when the request was stopped; a stop that came before its sound began may be another's: Android is asked. */
+        boolean wanted() {
+            if (speaking && !SpeechRequests.isStale()) {
+                return true;
+            }
+            return !output.asked() && sampleRate > 0 && openOutput(output, sampleRate);
+        }
+
         @Override
         public boolean playSpeech(short[] samples) {
-            if (!speaking) {
+            if (!speaking && !wanted()) {
                 return false;
             }
             if (samples == null || samples.length == 0) {
@@ -575,10 +600,30 @@ public final class RHVoiceService extends TextToSpeechService {
                 segmentGain = LoudnessNormalizer.linearGain(RHVoiceService.this, voice, boost) * segmentVolume;
                 segmentGainVoice = voice;
             }
-            double gain = segmentGain;
-            limiter.setGain(gain);
-            audioGate.setInputGain(gain);
+            limiter.setGain(segmentGain);
+            audioGate.setInputGain(segmentGain);
+            if (voice != null && !voice.equals(lettersVoice)) {
+                flushLetters();
+                lettersVoice = voice;
+                letters = KhaledLetters.filterFor(RHVoiceService.this, voice);
+            }
+            if (letters != null) {
+                samples = letters.process(samples);
+                if (samples.length == 0) {
+                    return true;
+                }
+            }
             return writeProcessed(limiter.process(samples), voice);
+        }
+
+        /** The last moment of Khaled's sound, which his filter still holds. */
+        private void flushLetters() {
+            if (letters != null) {
+                short[] rest = letters.flush();
+                if (rest.length > 0) {
+                    writeProcessed(limiter.process(rest), lettersVoice);
+                }
+            }
         }
 
         /** Same voice settings (high-pass, 48 kHz) and silence gate for every path to the output. */
@@ -599,6 +644,7 @@ public final class RHVoiceService extends TextToSpeechService {
 
         @Override
         public void beginSegment(String voice, double volume) {
+            flushLetters();
             segmentVoice = voice;
             segmentVolume = volume > 0.0 ? volume : 0.0;
             segmentBegun = true;
@@ -606,9 +652,15 @@ public final class RHVoiceService extends TextToSpeechService {
             segmentGain = -1.0;
         }
 
+        @Override
+        public boolean isPartOfMore() {
+            return severalPieces || written > 0;
+        }
+
         /** Flushes the gate at a chunk boundary so an inserted pause follows real audio. */
         @Override
         public void finishSegment() {
+            flushLetters();
             writeProcessed(limiter.flush(), segmentVoice);
             short[] tail = audioGate.finishChunk(false);
             if (tail != null && tail.length > 0) {
@@ -627,6 +679,7 @@ public final class RHVoiceService extends TextToSpeechService {
         }
 
         public void finish() {
+            flushLetters();
             writeProcessed(limiter.flush(), segmentVoice);
             if (audioFilter != null) {
                 short[] rest = audioFilter.finish();
@@ -641,16 +694,63 @@ public final class RHVoiceService extends TextToSpeechService {
             if (tail != null && tail.length > 0) {
                 writeOutput(tail);
             }
+            fillTrack();
             PausePunctuationHelper.clearSession(this);
         }
 
+        /** When what has been handed over will have been heard, how much of it came since the sound last ran out, in ms. */
+        private double heardUntil;
+        private long begunAt;
+        private double sinceDry;
+        private boolean ranDry;
+
+        private void countSound(int samples) {
+            double now = android.os.SystemClock.uptimeMillis();
+            if (now > heardUntil) {
+                ranDry |= heardUntil > 0;
+                heardUntil = now;
+                sinceDry = 0;
+            }
+            double ms = samples * 1000.0 / Math.max(1, sampleRate);
+            heardUntil += ms;
+            sinceDry += ms;
+        }
+
+        /**
+         * On a slow phone the sound can run out before the next of it is made. Android then plays again only once its
+         * buffer is full, so the last words after such a gap, when shorter than the buffer, were never heard, and the
+         * next item waited 2.5 s for them (BlockingAudioTrack.blockUntilCompletion). Silence fills the rest.
+         */
+        private void fillTrack() {
+            if (!ranDry || written == 0 || !speaking || ConvertSettings.converting()) {
+                return;
+            }
+            double full = TRACK_LEAST_BYTES * 500.0 / sampleRate;
+            try {
+                full = Math.max(full, android.media.AudioTrack.getMinBufferSize(sampleRate,
+                        android.media.AudioFormat.CHANNEL_OUT_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT) * 500.0 / sampleRate);
+            } catch (Throwable ignored) {
+            }
+            int missing = (int) Math.ceil(Math.min(full, 1000) + 40 - sinceDry);
+            if (missing > 0) {
+                writeOutput(new short[sampleRate * missing / 1000]);
+            }
+        }
+
         private boolean writeOutput(short[] samples) {
-            if (!speaking) {
+            if (!speaking && !wanted()) {
                 return false;
             }
             if (samples == null || samples.length == 0) {
                 return true;
             }
+            if (!output.asked() && !openOutput(output, sampleRate)) {
+                return false;
+            }
+            if (written == 0) {
+                RequestOutput.firstSoundAfter(android.os.SystemClock.uptimeMillis() - begunAt);
+            }
+            countSound(samples.length);
             written += samples.length;
             int needed = samples.length * 2;
             if (reusableBuffer == null || reusableBuffer.capacity() < needed) {
@@ -707,22 +807,36 @@ public final class RHVoiceService extends TextToSpeechService {
 
     @Override
     public void onCreate() {
-        try {
-            AddonText.init(this);
-        } catch (Throwable t) {
-            Log.e(TAG, "Text rules not initialized", t);
-        }
-        userDictionary = new DictionaryManager.UserDict(this);
-        VoiceSettings.init(this);
-        PronunciationRules.reload(this);
-        LocalBroadcastManager.getInstance(this)
-                .registerReceiver(configReceiver, new IntentFilter(ACTION_CONFIG_CHANGE));
+        startPart("text rules", () -> AddonText.init(this));
+        startPart("dictionary", () -> userDictionary = new DictionaryManager.UserDict(this));
+        startPart("voice settings", () -> VoiceSettings.init(this));
+        startPart("pronunciation rules", () -> PronunciationRules.reload(this));
+        startPart("settings receiver", () -> LocalBroadcastManager.getInstance(this)
+                .registerReceiver(configReceiver, new IntentFilter(ACTION_CONFIG_CHANGE)));
         diacritizer = new ArabicDiacritizer(this);
         handler = new Handler(Looper.getMainLooper());
 
         super.onCreate();
 
         triggerModelPreload();
+    }
+
+    /** A warm-up only saves time: the engine is opened whatever becomes of it. */
+    private void warmUpMain(TTSEngine engine) {
+        try {
+            ArabicSymbolHelper.warmUpPrimaryVoice(this, engine);
+        } catch (Throwable t) {
+            Log.w(TAG, "The main voice was not warmed up", t);
+        }
+    }
+
+    /** One part of the start: the service comes up, and speaks, without a part that fails. */
+    private void startPart(String name, Runnable part) {
+        try {
+            part.run();
+        } catch (Throwable t) {
+            Log.e(TAG, "Not started: " + name, t);
+        }
     }
 
     private void initializeEngine() {
@@ -734,14 +848,14 @@ public final class RHVoiceService extends TextToSpeechService {
         Tts tts = new Tts(null);
         try {
             tts.engine = new TTSEngine("", Config.getDir(this).getAbsolutePath(), paths, "", CoreLogger.instance);
-            if (tts.engine.getVoices().isEmpty()) {
+            if (tts.engine.getVoices().isEmpty() && !hasVoicesOfPackages()) {
                 Log.e(TAG, "No voices found");
                 CrashReporter.reportProblem(this, "RHVoiceService.initialize", "No voices found in paths " + paths);
                 tts.engine.shutdown();
                 return;
             }
             // Only the main voice is loaded before the engine is ready; the secondary follows in the background run.
-            ArabicSymbolHelper.warmUpPrimaryVoice(this, tts.engine);
+            warmUpMain(tts.engine);
             ttsManager.reset(tts);
             initRetried = false;
         } catch (Throwable e) {
@@ -775,9 +889,9 @@ public final class RHVoiceService extends TextToSpeechService {
             Tts tts = new Tts(null);
             try {
                 tts.engine = new TTSEngine("", Config.getDir(this).getAbsolutePath(), safe, "", CoreLogger.instance);
-                if (!tts.engine.getVoices().isEmpty()) {
+                if (!tts.engine.getVoices().isEmpty() || !everyVoice && hasVoicesOfPackages()) {
                     paths = safe;
-                    ArabicSymbolHelper.warmUpPrimaryVoice(this, tts.engine);
+                    warmUpMain(tts.engine);
                     ttsManager.reset(tts);
                     return;
                 }
@@ -795,7 +909,15 @@ public final class RHVoiceService extends TextToSpeechService {
 
     private boolean initRetried;
 
-    private static volatile boolean silentReported;
+    /** Voices of packages speak by themselves: with one of them the service works without a voice of the engine's own. */
+    private boolean hasVoicesOfPackages() {
+        for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledAllVoices(this)) {
+            if (NeuralVoices.isOutsideEngine(voice.engineName)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** True when a request with words has given no sample at all, while nothing stopped it. */
     private boolean lostItsSound(String text, Player player) {
@@ -809,14 +931,39 @@ public final class RHVoiceService extends TextToSpeechService {
         return hasWords(text) && (player.asked == null || hasWords(UserDictEngine.resolveAllPlaceholders(player.asked)));
     }
 
-    private static boolean hasWords(String text) {
+    /** Two letters or digits that are to be heard, or the one that is the whole text: letters that no voice here reads are passed over, and that is no lost sound. */
+    private boolean hasWords(String text) {
         int spoken = 0;
-        for (int i = 0; i < text.length(); i++) {
-            if (Character.isLetterOrDigit(text.charAt(i))) {
+        String[] voices = null;
+        for (int i = 0; i < text.length() && spoken < 2; i++) {
+            char c = text.charAt(i);
+            if (!Character.isLetterOrDigit(c)) {
+                continue;
+            }
+            if (Character.isDigit(c) || BilingualSegmenter.isArabicChar(c) || isUsualLatin(c) || AddonText.isAnnounced(c)) {
+                spoken++;
+                continue;
+            }
+            int system = ScriptVoices.systemOf(c);
+            if (system < 0) {
+                continue;
+            }
+            if (voices == null) {
+                voices = ScriptVoices.voices(this);
+                if (voices == null) {
+                    voices = new String[ScriptVoices.KEYS.length];
+                }
+            }
+            if (voices[ScriptVoices.systemOf(c, voices)] != null || BilingualSegmenter.isOfSecondaryVoice(c)) {
                 spoken++;
             }
         }
-        return spoken >= 2;
+        return spoken >= 2 || spoken == 1 && text.trim().length() == 1;
+    }
+
+    /** The letters of words in Latin script; not those of phonetics, nor the small capitals and other shapes. */
+    private static boolean isUsualLatin(char c) {
+        return c < '\u0250' || c >= '\u1E00' && c <= '\u1EFF' || c >= '\uFB00' && c <= '\uFB06';
     }
 
     /** A renewed engine loads its voices again: not for every item in turn that has no sound. */
@@ -825,7 +972,7 @@ public final class RHVoiceService extends TextToSpeechService {
 
     /**
      * A screen reader must never go silent: a request that lost its sound is spoken again, first with a renewed
-     * engine (its voices load afresh), then with the voice that comes with Fasih, as plain words.
+     * engine (its voices load afresh), then with another voice that is installed (Zayd may have been deleted), as plain words.
      */
     private void recoverSilence(SynthesisRequest request, Tts tts, Player player, SynthesisParameters params, String voice) {
         String text = request.getText();
@@ -836,7 +983,9 @@ public final class RHVoiceService extends TextToSpeechService {
             if (player.asked != null) {
                 text = UserDictEngine.resolveAllPlaceholders(player.asked);
             }
-            String plain = BilingualHelper.refusedFallback(isSsml(text) ? SSML_TAG.matcher(text).replaceAll(" ") : text).trim();
+            // an app that cuts a long marked-up text into pieces can leave half a tag at the end
+            String plain = BilingualHelper.refusedFallback(isSsml(text)
+                    ? BilingualHelper.withoutTags(RegexCache.of("<[^>]*$").matcher(text).replaceAll(" ")) : text).trim();
             if (plain.isEmpty()) {
                 return;
             }
@@ -866,56 +1015,84 @@ public final class RHVoiceService extends TextToSpeechService {
                 old.shutdown();
                 renewedAt = now;
             }
+            // The words are plain by now: said as the marked-up text they came from, the engine refused them once more.
+            SynthesisParameters plainly = new SynthesisParameters();
+            plainly.setRate(params.getRate());
+            plainly.setPitch(params.getPitch());
+            plainly.setVolume(params.getVolume());
+            plainly.setVoiceProfile(params.getVoiceProfile());
             if (own != null && !own.isEmpty()) {
-                BilingualHelper.speakDirectChunk(tts.engine, player, words, own, params);
+                BilingualHelper.speakDirectChunk(tts.engine, player, words, own, plainly);
             }
             if (lostItsSound(text, player)) {
-                BilingualHelper.speakDirectChunk(tts.engine, player, words, arabic ? "Zayd" : "Bdl", params);
+                BilingualHelper.speakDirectChunk(tts.engine, player, words, NeuralVoices.standIn(this, arabic, own), plainly);
             }
         } catch (Throwable t) {
             Log.e(TAG, "Could not speak the lost request again", t);
         }
+        try {
+            // The rules of the text can fail a second time as they did the first: then the words go to the engine as they came.
+            if (player.written == 0 && speaking && !SpeechRequests.isStale() && !player.silentByVolume() && stillLost(text, player)) {
+                try {
+                    speakRaw(tts, player, withoutMarkup(text).trim(), voice, params);
+                } catch (Throwable t) {
+                    Log.e(TAG, "Not spoken through the filters either", t);
+                }
+                if (player.written == 0 && !ConvertSettings.converting() && !SpeechRequests.isStale()) {
+                    saidBare = BareSpeech.speak(tts.engine, request, player.callback, player.callback.hasStarted() ? player.output.rate : 0);
+                }
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "The words could not be spoken as they came", t);
+        }
+    }
+
+    /** {@link #lostItsSound}, and yes when even that cannot be told. */
+    private boolean stillLost(String text, Player player) {
+        try {
+            return lostItsSound(text, player);
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     /**
-     * A request with words that ended without a single sample, while nothing stopped it: speech that was lost (a
-     * screen reader that says nothing on some items). Reported once while the app runs, with what is known of it;
-     * never the text itself.
+     * The words as they came, straight to the engine, with {@code voice} or, when that is none of the engine's own or belongs
+     * to other letters, with an ordinary one. It uses as little as it can: it is there for when the rest fails.
      */
-    private void reportIfSilent(SynthesisRequest request, Player player, String path) {
-        try {
-            if (silentReported || !lostItsSound(request.getText(), player)) {
-                return;
-            }
-            String text = request.getText();
-            int letters = 0, arabic = 0, digits = 0;
-            if (text != null) {
-                for (int i = 0; i < text.length(); i++) {
-                    char c = text.charAt(i);
-                    if (Character.isDigit(c)) {
-                        digits++;
-                    } else if (Character.isLetter(c)) {
-                        letters++;
-                        if (c >= '\u0600' && c <= '\u06FF') {
-                            arabic++;
-                        }
-                    }
-                }
-            }
-            silentReported = true;
-            String cadence = CadenceVoices.takeLastFailure();
-            String neural = NeuralVoices.takeLastFailure();
-            CrashReporter.reportProblem(this, "RHVoiceService.noSound", "a request ended without sound: "
-                    + (text == null ? 0 : text.length()) + " characters (" + arabic + " Arabic letters, "
-                    + (letters - arabic) + " other letters, " + digits + " digits), path " + path
-                    + ", request voice \"" + request.getVoiceName() + "\", language " + request.getLanguage()
-                    + ", primary " + VoiceSelectorHelper.getDefaultPrimaryVoice(this)
-                    + ", secondary " + VoiceSelectorHelper.resolveSecondaryVoice(this)
-                    + (lastFailure != null ? "\nlast failure: " + lastFailure : "")
-                    + (cadence != null ? "\nCadence: " + cadence : "")
-                    + (neural != null ? "\nNeural: " + neural : ""));
-        } catch (Throwable ignored) {
+    private void speakRaw(Tts tts, Player player, String text, String voice, SynthesisParameters like) throws RHVoiceException {
+        boolean arabic = false;
+        boolean words = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            arabic |= c >= '\u0621' && c <= '\u064A';
+            words |= Character.isLetterOrDigit(c);
         }
+        if (!words) {
+            return;
+        }
+        String own = null;
+        try {
+            if (voice != null && !NeuralVoices.isOutsideEngine(voice) && VoiceCatalog.isArabicVoice(this, voice) == arabic) {
+                own = voice;
+            } else {
+                own = NeuralVoices.standIn(this, arabic, voice);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "No stand-in for " + voice, t);
+        }
+        if (own == null || own.isEmpty()) {
+            own = arabic ? "Zayd" : "Bdl";
+        }
+        SynthesisParameters params = new SynthesisParameters();
+        if (like != null) {
+            params.setRate(like.getRate());
+            params.setPitch(like.getPitch());
+            params.setVolume(like.getVolume());
+        }
+        params.setVoiceProfile(own);
+        AudioFilter.activeVoice = own;
+        tts.engine.speak(text, params, player);
     }
 
     /**
@@ -1040,6 +1217,8 @@ public final class RHVoiceService extends TextToSpeechService {
                             again = true;
                         }
                     }
+                    again |= NeuralVoices.freeUnused(wanted, VOICE_KEPT_MS);
+                    again |= CadenceVoices.freeUnused(wanted, VOICE_KEPT_MS);
                 } catch (Throwable t) {
                     Log.w(TAG, "Voices no longer in use could not be freed", t);
                 } finally {
@@ -1230,6 +1409,7 @@ public final class RHVoiceService extends TextToSpeechService {
 
     @Override
     public List<Voice> onGetVoices() {
+        VoiceSelectorHelper.noteContact();
         return VoiceCatalog.buildAndroidTtsVoices(this);
     }
 
@@ -1247,13 +1427,14 @@ public final class RHVoiceService extends TextToSpeechService {
         // setVoice() from another app loads its own choice; setLanguage() loads the default.
         // Neither changes the user's default voice.
         VoiceSelectorHelper.recordLoadedVoice(this, voiceName);
-        kickVoiceWarmup(VoiceSelectorHelper.resolveVoice(this, voiceName));
+        kickVoiceWarmup(VoiceSelectorHelper.loadedVoice(this, voiceName));
         return TextToSpeech.SUCCESS;
     }
 
     @Override
     protected int onIsLanguageAvailable(String language, String country, String variant) {
         // Fasih reads every language: Arabic natively, the rest through the secondary voice.
+        VoiceSelectorHelper.noteContact();
         return TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE;
     }
 
@@ -1532,27 +1713,76 @@ public final class RHVoiceService extends TextToSpeechService {
 
     @Override
     protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
-        SpeechRequests.bind(SpeechRequests.current());
+        boolean answered = false;
+        saidBare = false;
         try {
+            SpeechRequests.bind(SpeechRequests.current());
             // Fasih's own "convert with independent settings" brings its settings with the request.
             ConvertSettings.begin(request != null && (Build.VERSION.SDK_INT < 24
                     || request.getCallerUid() == android.os.Process.myUid()) ? request.getParams() : null);
             synthesize(request, callback);
+            answered = true;
+        } catch (Throwable t) {
+            // Outside what synthesize() catches itself: thrown on, it would end the service, and with it all speech.
+            Log.e(TAG, "The request failed", t);
+            SafeStep.report("RHVoiceService.onSynthesizeText", t);
         } finally {
-            ConvertSettings.end();
-            SpeechRequests.unbind();
+            startPart("the end of the settings", ConvertSettings::end);
+            startPart("the end of the request", SpeechRequests::unbind);
+        }
+        if (!answered) {
+            answerBare(request, callback);
+        }
+    }
+
+    /** Set when {@link BareSpeech} has spoken the request: nothing says it once more. */
+    private boolean saidBare;
+
+    /** The answer to a request that failed outside every net: its bare words, or the news that it failed. */
+    private void answerBare(SynthesisRequest request, SynthesisCallback callback) {
+        speaking = false;
+        if (saidBare) {
+            callback.done();
+            return;
+        }
+        Tts tts = null;
+        try {
+            tts = ttsManager.acquireForSynthesis();
+            if (tts != null && !callback.hasStarted()) {
+                saidBare = BareSpeech.speak(tts.engine, request, callback, 0);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Not spoken bare", t);
+        } finally {
+            if (tts != null) {
+                ttsManager.release(tts);
+            }
+        }
+        if (saidBare) {
+            callback.done();
+        } else {
+            callback.error();
+        }
+    }
+
+    private static boolean isDictionaryReading(SynthesisRequest request) {
+        try {
+            return request.getCallerUid() == android.os.Process.myUid() && request.getParams() != null
+                    && request.getParams().getBoolean(KEY_PARAM_READING, false);
+        } catch (Throwable t) {
+            return false;
         }
     }
 
     private void synthesize(SynthesisRequest request, SynthesisCallback callback) {
         lastRequestActivity = android.os.SystemClock.uptimeMillis();
-        LongTextSafetyHelper.pieceLimit = PieceLimit.get(this);
+        startPart("the length of a piece", () -> LongTextSafetyHelper.pieceLimit = PieceLimit.get(this));
         try {
             requestScript = request != null ? scriptOfLanguage(request.getLanguage()) : 0;
         } catch (Throwable t) {
             requestScript = 0;
         }
-        ArabicSymbolHelper.boostAudioThread();
+        startPart("the priority of the sound", ArabicSymbolHelper::boostAudioThread);
         cancelIdleRelease();
         final RequestOutput output = new RequestOutput(callback);
         if (!isInitComplete || !ttsManager.isEngineReady()) {
@@ -1580,10 +1810,13 @@ public final class RHVoiceService extends TextToSpeechService {
             lastFailure = null;
             if (!stillWanted(output)) {
                 pieceLost |= converting;
+                pieceStopped |= converting;
                 output.done();                            // stopped while it waited for the engine
                 return;
             }
             String rawText = request.getText();
+            final boolean reading = isDictionaryReading(request) && rawText != null && !rawText.trim().isEmpty();
+            PhoneClock.begin(this, reading ? null : rawText, converting);
             String asked = null;
             LamKeys.onRequest(rawText, android.os.SystemClock.uptimeMillis());
             // The app asking (Android 7+): its own voice choices count, and an enabled screen reader follows Fasih.
@@ -1592,10 +1825,15 @@ public final class RHVoiceService extends TextToSpeechService {
             // A non-Arabic voice chosen by the calling app reads the whole text on its own.
             String directVoice = VoiceSelectorHelper.requestedSecondaryVoice(this, request.getVoiceName(), rawText, callerUid);
             VoiceSelectorHelper.setRequestReadsAll(directVoice != null);
-            if (directVoice == null && LoneNumber.isOfPhone(this, rawText, callerUid)) {
+            if (directVoice == null && !reading && LoneNumber.isOfPhone(this, rawText, callerUid)) {
                 requestScript = BilingualSegmenter.SCRIPT_SECONDARY;
             }
-            if (rawText != null) {
+            if (reading) {
+                rawText = String.valueOf(UserDictEngine.allocateSlot(rawText.trim()));
+                AddonText.setWriterText(rawText);
+                asked = rawText;
+            } else if (rawText != null) {
+                rawText = TamazightLetters.prepare(this, rawText);
                 // Decorated letters (𝐇𝐞𝐥𝐥𝐨, Ⓐ, ᴀʙᴄ...) become plain before anything else reads them.
                 // With "read decorated text" off, decorated text is left out as if it were not there.
                 rawText = PronunciationRules.on(PronunciationRules.DECORATED)
@@ -1614,9 +1852,12 @@ public final class RHVoiceService extends TextToSpeechService {
                     requestVoice.equalsIgnoreCase(VoiceSelectorHelper.getDefaultPrimaryVoice(this)) ? null : requestVoice);
             params.setVoiceProfile(requestVoice);
             recycleEngineIfCrowded(tts, true, requestVoice, directVoice);
-            // A voice the app named reads the whole text on its own, whatever the text holds.
+            // A voice the app named reads the whole text on its own, whatever the text holds; but Tariq and Layla
+            // (Cadence) say nothing for Latin letters: a text with no Arabic in it goes to the secondary voice.
             VoiceSelectorHelper.setRequestReadsAll(directVoice != null
-                    || VoiceSelectorHelper.isExplicitArabicRequest(this, request.getVoiceName(), callerUid));
+                    || VoiceSelectorHelper.isExplicitArabicRequest(this, request.getVoiceName(), callerUid)
+                    && !(CadenceVoices.isArabicCadence(requestVoice) && BilingualSegmenter.hasLatin(rawText)
+                            && !BilingualSegmenter.hasArabic(rawText)));
 
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
             double appRate = readPercentPref(prefs, "language.ara.rate") / 100.0;
@@ -1670,20 +1911,20 @@ public final class RHVoiceService extends TextToSpeechService {
                 player.setSampleRate(ENGINE_SAMPLE_RATE);
                 if (output.refused()) {
                     pieceLost |= converting;
+                    pieceStopped |= converting;
                     output.done();                            // stopped before it began
                     return;
                 }
                 BilingualHelper.speakPrepared(this, tts.engine, player,
                         BilingualHelper.prepareDirect(this, rawText, directVoice, params), params);
                 recoverSilence(request, tts, player, params, directVoice);
-                reportIfSilent(request, player, "direct voice " + directVoice);
                 pieceLost |= converting && soundMissing(request, player);
                 player.finish();
                 output.done();
                 return;
             }
             if (NeuralVoices.hasOwnRules(requestVoice)) {
-                // Persian or Urdu as the main voice: its text is read by its own rules, not by those of Arabic
+                // Persian, Urdu or Kurdish as the main voice: its text is read by its own rules, not by those of Arabic
                 VoiceSelectorHelper.setRequestReadsAll(true);
                 if (!isSsml && rawText != null) {
                     rawText = PhoneNumberHelper.restore(PhoneNumberHelper.apply(this, rawText));
@@ -1693,6 +1934,7 @@ public final class RHVoiceService extends TextToSpeechService {
                 player.setSampleRate(ENGINE_SAMPLE_RATE);
                 if (output.refused()) {
                     pieceLost |= converting;
+                    pieceStopped |= converting;
                     output.done();                            // stopped before it began
                     return;
                 }
@@ -1706,7 +1948,6 @@ public final class RHVoiceService extends TextToSpeechService {
                     player.finishSegment();
                 }
                 recoverSilence(request, tts, player, params, requestVoice);
-                reportIfSilent(request, player, "own rules " + requestVoice);
                 pieceLost |= converting && soundMissing(request, player);
                 player.finish();
                 output.done();
@@ -1727,6 +1968,7 @@ public final class RHVoiceService extends TextToSpeechService {
             player.setSampleRate(ENGINE_SAMPLE_RATE);
             if (output.refused()) {
                 pieceLost |= converting;
+                pieceStopped |= converting;
                 output.done();                            // stopped before it began
                 return;
             }
@@ -1770,27 +2012,135 @@ public final class RHVoiceService extends TextToSpeechService {
             }
 
             recoverSilence(request, tts, player, params, requestVoice);
-            reportIfSilent(request, player, isSsml ? "ssml" : "text");
             pieceLost |= converting && soundMissing(request, player);
             player.finish();
             output.done();
         } catch (Throwable e) {
             Log.e(TAG, "Synthesis error", e);
             lastFailure = Log.getStackTraceString(e);
-            CrashReporter.captureError(this, "RHVoiceService.onSynthesizeText", e);
-            output.fail(ENGINE_SAMPLE_RATE);
+            try {
+                CrashReporter.captureError(this, "RHVoiceService.onSynthesizeText", e);
+            } catch (Throwable ignored) {
+                // telling of it must not cost the speech
+            }
+            if (converting || !speakAnyway(request, tts, player, callback, output)) {
+                saidBare = !converting && (saidBare || !SpeechRequests.isStale()
+                        && BareSpeech.speak(tts.engine, request, callback, callback.hasStarted() ? output.rate : 0));
+                if (saidBare) {
+                    callback.done();
+                } else {
+                    output.fail(ENGINE_SAMPLE_RATE);
+                }
+            }
         } finally {
-            VoiceSelectorHelper.setRequestPrimaryVoice(null);
+            startPart("the end of the voice", () -> VoiceSelectorHelper.setRequestPrimaryVoice(null));
             speaking = false;
             lastRequestActivity = android.os.SystemClock.uptimeMillis();
-            final boolean severalVoices = tts.engine != null && tts.engine.usedVoices().size() > 1;
-            ttsManager.release(tts);
-            if (severalVoices) {
+            boolean severalVoices = false;
+            try {
+                severalVoices = tts.engine != null && tts.engine.usedVoices().size() > 1;
+            } finally {
+                ttsManager.release(tts);                 // whatever happened, the next request needs it
+            }
+            if (severalVoices || NeuralVoices.anyLoaded() || CadenceVoices.anyLoaded()) {
                 scheduleVoiceCheck();
             }
             PausePunctuationHelper.clearSession(player);  // finish() does it, but an error comes before
             scheduleIdleRelease(IDLE_RELEASE_DELAY_MS);
         }
+    }
+
+    /**
+     * Something in the preparation of a request failed: its words are spoken all the same, with as few of the rules as it
+     * takes. First the way of a single chunk, which has its own nets; then the words as they came, straight to the engine
+     * with a voice of its own. False when there was nothing to say or nothing could be heard.
+     */
+    private boolean speakAnyway(SynthesisRequest request, Tts tts, Player begun, SynthesisCallback callback, RequestOutput output) {
+        try {
+            String text = request == null ? null : request.getText();
+            if (text == null || tts == null || tts.engine == null || output.refused() || SpeechRequests.isStale()) {
+                return false;
+            }
+            if (begun != null && begun.written > 0) {       // part of it was heard: it is not begun again
+                startPart("the end of the sound", begun::finish);
+                output.done();
+                return true;
+            }
+            if (saidBare) {
+                return false;
+            }
+            text = withoutMarkup(text).trim();
+            boolean arabic = false;
+            for (int i = 0; i < text.length(); i++) {
+                arabic |= text.charAt(i) >= '\u0621' && text.charAt(i) <= '\u064A';
+            }
+            String voice = null;
+            try {
+                voice = arabic ? VoiceSelectorHelper.getDefaultPrimaryVoice(this) : VoiceSelectorHelper.resolveSecondaryVoice(this);
+            } catch (Throwable t) {
+                Log.w(TAG, "The chosen voice could not be found", t);
+            }
+            if (voice == null || voice.isEmpty()) {
+                voice = arabic ? "Zayd" : "Bdl";
+            }
+            SynthesisParameters params = new SynthesisParameters();
+            try {
+                SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
+                params.setRate(VoiceCustomizationHelper.calculatePrimaryRate(this, readPercentPref(prefs, "language.ara.rate") / 100.0,
+                        extractRequestRate(request, request.getSpeechRate())));
+                params.setPitch(VoiceCustomizationHelper.calculatePrimaryPitch(this, readPercentPref(prefs, "language.ara.pitch") / 100.0,
+                        extractRequestPitch(request, request.getPitch())));
+                params.setVolume(readPercentPref(prefs, "language.ara.volume") / 100.0 * extractRequestVolume(request));
+            } catch (Throwable t) {
+                Log.w(TAG, "The usual speed is used", t);
+            }
+            speaking = true;
+            Player player = begun;
+            if (player == null) {
+                player = new Player(callback, output, voice);
+                player.setSampleRate(ENGINE_SAMPLE_RATE);
+            }
+            try {
+                String prepared = arabic ? prefetchChunk(text, BilingualSegmenter.SCRIPT_ARABIC) : text;
+                BilingualHelper.speakDirectChunk(tts.engine, player, prepared != null && !prepared.trim().isEmpty() ? prepared : text,
+                        voice, params);
+            } catch (Throwable t) {
+                Log.e(TAG, "The simple way failed too", t);
+            }
+            if (player.written == 0 && !SpeechRequests.isStale()) {
+                speakRaw(tts, player, text, voice, params);
+            }
+            if (player.written == 0) {
+                return false;
+            }
+            player.finish();
+            output.done();
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "The request could not be spoken in any way", t);
+            return false;
+        }
+    }
+
+    /** What a marked-up text says, without its tags; written with nothing that could fail. */
+    static String withoutMarkup(String text) {
+        if (!isSsml(text)) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        boolean tag = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '<') {
+                tag = true;
+                out.append(' ');
+            } else if (c == '>') {
+                tag = false;
+            } else if (!tag) {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     /** Set when a piece of Convert text to audio ended as if it had been spoken, while sound of it is missing. */
@@ -1803,9 +2153,20 @@ public final class RHVoiceService extends TextToSpeechService {
         return lost;
     }
 
+    /** The same, when it was a stop that took the sound, and not the piece itself. */
+    private static volatile boolean pieceStopped;
+
+    static boolean takePieceStopped() {
+        boolean stopped = pieceStopped;
+        pieceStopped = false;
+        return stopped;
+    }
+
     /** A stop meant for the item before can reach the next one just as it begins, which then ends early or unheard. */
     private boolean soundMissing(SynthesisRequest request, Player player) {
-        return !speaking || SpeechRequests.isStale() || lostItsSound(request.getText(), player);
+        boolean stopped = !speaking || SpeechRequests.isStale();
+        pieceStopped = stopped;
+        return stopped || lostItsSound(request.getText(), player);
     }
 
     /** The voice that begins a request: the secondary one when the text is all its own, else the request's. */
@@ -1829,14 +2190,16 @@ public final class RHVoiceService extends TextToSpeechService {
             return;
         }
         final int[] contextScripts = contextScripts(chunks, text);
-        final int generation = SpeechRequests.current();
         BilingualHelper.PreparedChunk first = prepareChunk(chunks.get(0), contextScripts[0], params);
+        if (SpeechRequests.isStale() && player.wanted()) {
+            first = prepareChunk(chunks.get(0), contextScripts[0], params);     // the stop was meant for the item before
+        }
 
         // The chunk after the one being spoken is prepared on the prefetch thread. Its preparation
         // starts when the current chunk's first sound has been delivered, so it never delays it.
-        final Prefetch prefetch = new Prefetch(chunks, contextScripts, params, generation);
+        final Prefetch prefetch = new Prefetch(chunks, contextScripts, params);
         for (int i = 0; i < chunks.size(); i++) {
-            if (!speaking) {
+            if (!player.wanted()) {
                 prefetch.cancel();
                 break;
             }
@@ -1846,6 +2209,7 @@ public final class RHVoiceService extends TextToSpeechService {
                 player.runOnFirstSound(() -> prefetch.start(following));
             }
             if (chunk != null) {
+                player.severalPieces = chunks.size() > 1 || chunk.segments.size() > 1;
                 try {
                     BilingualHelper.speakPrepared(this, tts.engine, player, chunk, params);
                 } catch (Throwable t) {
@@ -1872,15 +2236,13 @@ public final class RHVoiceService extends TextToSpeechService {
         private final List<String> chunks;
         private final int[] contextScripts;
         private final SynthesisParameters params;
-        private final int generation;
         private int index = -1;
         private Future<BilingualHelper.PreparedChunk> future;
 
-        Prefetch(List<String> chunks, int[] contextScripts, SynthesisParameters params, int generation) {
+        Prefetch(List<String> chunks, int[] contextScripts, SynthesisParameters params) {
             this.chunks = chunks;
             this.contextScripts = contextScripts;
             this.params = params;
-            this.generation = generation;
         }
 
         /** Starts preparing chunk {@code i}, unless it has already been started. */
@@ -1891,6 +2253,7 @@ public final class RHVoiceService extends TextToSpeechService {
             final String text = chunks.get(i);
             final int script = contextScripts[i];
             index = i;
+            final int generation = SpeechRequests.own();
             final ConvertSettings own = ConvertSettings.active();
             final boolean converting = ConvertSettings.converting();
             try {
@@ -1905,7 +2268,9 @@ public final class RHVoiceService extends TextToSpeechService {
                         if (SpeechRequests.isStale()) {
                             return null;                    // stopped before it started
                         }
-                        return prepareChunk(text, script, params);
+                        BilingualHelper.PreparedChunk chunk = prepareChunk(text, script, params);
+                        BilingualHelper.soundAhead(chunk);
+                        return chunk;
                     } finally {
                         if (before != Integer.MIN_VALUE) {
                             ArabicSymbolHelper.restoreThreadPriority(before);
@@ -1961,8 +2326,8 @@ public final class RHVoiceService extends TextToSpeechService {
         try {
             return BilingualHelper.prepare(this, text, params);
         } catch (Throwable t) {
-            Log.e(TAG, "Chunk preparation error, skipping broken chunk safely", t);
-            return null;
+            Log.e(TAG, "Chunk preparation error, read without its symbols", t);
+            return SpeechRequests.isStale() ? null : BilingualHelper.plainChunk(this, text, params);
         } finally {
             BilingualSegmenter.clearContextScript();
         }

@@ -18,6 +18,7 @@ for ABI in arm64-v8a armeabi-v7a; do
   for f in src/*.cpp; do
     n=$(basename $f .cpp)
     X=$BASE; [ $n = kernels_neon ] && X=$NEON; [ $n = kernels_dotprod ] && X=$DOT; [ $n = kernels_fp16 ] && X=$FP16
+    case $n in frontend|sound_rules|model_file) X="$X -Os";; esac              # they read text and files: small rather than fast
     $CXX $COMMON $X -c $f -o "$D/obj/$n.o"
   done
   CC=${CXX%++}

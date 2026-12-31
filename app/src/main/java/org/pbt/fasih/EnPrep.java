@@ -401,14 +401,14 @@ final class EnPrep {
         }
         whole = whole.replace(",", "");
         long w = whole.isEmpty() ? 0 : Long.parseLong(whole);
-        if (frac != null && frac.replaceAll("0+$", "").length() > 2) {
+        if (frac != null && RegexCache.of("0+$").matcher(frac).replaceAll("").length() > 2) {
             return w + "." + frac + " " + many;             // A rate ($1.2345): every digit counts
         }
         int f = frac != null && !frac.isEmpty() ? Integer.parseInt((frac + "00").substring(0, 2)) : 0;
         if (sub1.isEmpty()) {
             String num = String.valueOf(w);
             if (frac != null && !frac.isEmpty() && Long.parseLong(frac) != 0) {
-                String digits = frac.replaceAll("0+$", "");
+                String digits = RegexCache.of("0+$").matcher(frac).replaceAll("");
                 StringBuilder sp = new StringBuilder();
                 for (int i = 0; i < digits.length(); i++) {
                     sp.append(' ').append(digits.charAt(i));
@@ -691,7 +691,7 @@ final class EnPrep {
             String scale = SCALE.get(m.group(2).toLowerCase(Locale.ROOT));
             return m.group(1) + " " + (scale != null ? scale : m.group(2)) + " " + moneyMany(m.group(3));
         });
-        t = sub(A_COUNTRY, t, m -> money("$", m.group(2), m.group(3)).replaceFirst("dollar", COUNTRY.get(m.group(1)) + " dollar"));
+        t = sub(A_COUNTRY, t, m -> RegexCache.of("dollar").matcher(money("$", m.group(2), m.group(3))).replaceFirst(COUNTRY.get(m.group(1)) + " dollar"));
         t = sub(A_NO_ZERO, t, m -> m.group(1) + "0." + m.group(2));
         // 1.5M views, 20K followers (not a 4K screen)
         return sub(A_COUNT, t, m -> (m.group(1).equals("4") || m.group(1).equals("8")) && m.group(2).equals("K") ? m.group()
@@ -904,7 +904,9 @@ final class EnPrep {
             if (homographs) {
                 // A letter A is not the article: N V D A, vitamin A ("ay" is its name in the American dictionary)
                 t = LETTER_A.matcher(t).replaceAll("ay");
-                t = Homographs.disambiguate(t);
+                t = Homographs.disambiguate(t, false);
+            } else {
+                t = Homographs.disambiguate(t, true);
             }
             t = SNAKE.matcher(t).replaceAll(" ");
             t = sub(CAMEL, t, m -> m.group(1).length() > 2 ? m.group(1) + CAP.matcher(m.group(2)).replaceAll(" $1") : m.group());
@@ -983,7 +985,8 @@ final class EnPrep {
                 boolean after = m.end() < s.length() && Character.isLetter(s.charAt(m.end()));
                 return (before ? " " : "") + out + (after ? " " : "");
             });
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException e) {
+            android.util.Log.w("Fasih.EnPrep", "A rule of numbers failed", e);
         }
         return t;
     }
@@ -1327,7 +1330,8 @@ final class EnPrep {
                         }
                     }
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.EnPrep", "The English table was not loaded", t);
             }
             keys = loaded;
             return loaded;
@@ -1488,7 +1492,28 @@ final class EnPrep {
         private static final Pattern TOK = p("[A-Za-z]+(?:'[A-Za-z]+)?|\\s+|[^\\sA-Za-z]");
         private static final String BOUNDARY = ".!?;:,()[]\"";
 
-        static String disambiguate(String text) {
+        /** The verb, for the voices that read a spelling and no key of the American dictionary. */
+        private static final Map<String, String> BRITISH = new HashMap<>();
+        private static final Pattern RECORD = p("(?i)\\brecords?\\b");
+        /** What follows "Record" on a button. */
+        private static final Set<String> RECORDED = set("voice video audio sound screen message call calls note memo voicemail clip new again now your my it this in on with and");
+
+        static {
+            BRITISH.put("recordverb", "recored");
+            BRITISH.put("recordsverb", "recoreds");
+        }
+
+        /** "Record", "Record voice message": what a button does, not a thing that was recorded. */
+        private static boolean isRecordButton(String word, String low, String before, String after) {
+            return low.equals("record") && before == null
+                    && (after == null ? Character.isUpperCase(word.charAt(0)) : in(after, RECORDED) || in(after, OBJ));
+        }
+
+        /** {@code british}: only "record", written as the verb sounds; otherwise the keys of the American dictionary. */
+        static String disambiguate(String text, boolean british) {
+            if (british && !RECORD.matcher(text).find()) {
+                return text;
+            }
             Model model = model();
             List<String> toks = new ArrayList<>();
             List<Integer> offsets = new ArrayList<>();
@@ -1529,7 +1554,8 @@ final class EnPrep {
             List<String> out = new ArrayList<>(toks);
             for (int i = 0; i < words.size(); i++) {
                 String w = words.get(i);
-                if (w == null || !TARGETS.contains(w) && !model.words.containsKey(w)) {
+                if (w == null || !TARGETS.contains(w) && !model.words.containsKey(w)
+                        || british && !w.equals("record") && !w.equals("records")) {
                     continue;
                 }
                 String t = toks.get(where.get(i));
@@ -1545,7 +1571,15 @@ final class EnPrep {
                 String sure = sure(w, i > 1 ? words.get(i - 2) : null, i > 0 ? words.get(i - 1) : null,
                         i + 1 < words.size() ? words.get(i + 1) : null);
                 key = sure != null ? sure : key;
-                if (key != null && known.contains(key)) {
+                if (isRecordButton(t, w, i > 0 ? words.get(i - 1) : null, i + 1 < words.size() ? words.get(i + 1) : null)) {
+                    key = "recordverb";
+                }
+                if (british) {
+                    String said = key != null ? BRITISH.get(key) : null;
+                    if (said != null) {
+                        out.set(where.get(i), said);
+                    }
+                } else if (key != null && known.contains(key)) {
                     out.set(where.get(i), key);
                 }
             }

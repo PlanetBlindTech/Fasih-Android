@@ -5,4 +5,5 @@
     <item name="action_default_dict_restore" type="id" />
     <item name="action_cadence_package_1" type="id" />
     <item name="action_cadence_package_2" type="id" />
+    <item name="action_cadence_package_3" type="id" />
 </resources>

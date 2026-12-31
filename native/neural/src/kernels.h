@@ -31,9 +31,10 @@ struct Kernels {
   void (*exp)(float* x, int n);
   void (*polar)(const float* mag, const float* phase, float* re, float* im, int n);
   void (*elu)(float* x, int n);                                                      // x < 0 ? e^x - 1 : x
-  // attention over n remembered rows of H numbers (H a multiple of 8): p[j] = sum_i q[i] K[j][i]; y[i] = sum_j p[j] V[j][i]
+  // attention over n remembered rows of H numbers (H a multiple of 8): p[j] = sum_i q[i] K[j][i]; y[i] = sum_j p[j] V[j][i],
+  // added to what y holds when these are not the `first` rows
   void (*look)(const float* q, const float* K, int n, int H, float* p);
-  void (*blend)(const float* p, const float* V, int n, int H, float* y);
+  void (*blend)(const float* p, const float* V, int n, int H, bool first, float* y);
   // gemm over weights that stay in the file: panels of 8 outputs on every processor, 32-bit floats or 16-bit ones (`half`)
   int pmr;
   void (*pgemm)(int m, int k, const float* a, ptrdiff_t lda, const void* B, bool half, const float* bias, bool first, float* y,

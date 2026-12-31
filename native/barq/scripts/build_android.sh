@@ -18,6 +18,10 @@ fi
 
 for ABI in arm64-v8a armeabi-v7a x86_64; do
   OUT="build_android/$ABI"
+  ABI_ARGS=()
+  if [ "$ABI" = "armeabi-v7a" ]; then
+    ABI_ARGS=(-DANDROID_ARM_MODE=arm -DANDROID_ARM_NEON=TRUE)
+  fi
   cmake -B "$OUT" "${CMAKE_GEN_ARGS[@]}" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
     -DANDROID_ABI="$ABI" \
@@ -25,7 +29,8 @@ for ABI in arm64-v8a armeabi-v7a x86_64; do
     -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release \
     -DBARQ_BUILD_CLI=OFF \
-    -DBARQ_BUILD_JNI=ON
+    -DBARQ_BUILD_JNI=ON \
+    "${ABI_ARGS[@]}"
   cmake --build "$OUT" -j"$(nproc)"
   mkdir -p "android/jniLibs/$ABI"
   cp -f "$OUT/libbarq.so" "android/jniLibs/$ABI/libbarq.so"

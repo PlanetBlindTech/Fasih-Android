@@ -140,7 +140,8 @@ public class DataImportActivity extends AppCompatActivity {
 
     /**
      * The file's content decides: a zip whose first entry is fasih-backup.json is a backup and any other zip a
-     * voice pack or NVDA add-on; JSON that names itself a rules file is one, and a JSON list is a dictionary.
+     * voice pack or NVDA add-on; JSON that names itself a rules file is one, and a JSON list or a speech
+     * dictionary of NVDA is a dictionary.
      */
     private int kindOf(Uri uri) {
         int kind = sniff(uri);
@@ -194,6 +195,15 @@ public class DataImportActivity extends AppCompatActivity {
         }
     }
 
+    /** One of NVDA's own speech dictionaries (.dic), a text file. */
+    private boolean isNvdaDictionary(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            return is != null && NvdaDictionary.isOne(DictionaryManager.readUtf8(is, DictionaryManager.MAX_IMPORT_BYTES));
+        } catch (Exception | OutOfMemoryError e) {
+            return false;
+        }
+    }
+
     private int sniff(Uri uri) {
         byte[] head = new byte[64];
         int n = 0;
@@ -230,7 +240,7 @@ public class DataImportActivity extends AppCompatActivity {
         if (i < n && head[i] == '{') {
             return KIND_RULES;
         }
-        return KIND_UNKNOWN;
+        return isNvdaDictionary(uri) ? KIND_DICTIONARY : KIND_UNKNOWN;
     }
 
     @Override

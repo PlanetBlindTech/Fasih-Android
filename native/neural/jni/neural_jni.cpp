@@ -49,6 +49,10 @@ FN(void, destroy)(JNIEnv*, jclass, jlong h) { fn_destroy(of(h)); }
 FN(void, cancel)(JNIEnv*, jclass, jlong h) { fn_cancel(of(h)); }
 // Phonon voices: takes the speaker in ahead of time; not to be called on the screen's own thread
 FN(jint, ready)(JNIEnv*, jclass, jlong h, jint speaker) { return fn_ready(of(h), speaker); }
+// one letter held longer (null: none), see fn_hold_letter
+FN(jint, holdLetter)(JNIEnv* env, jclass, jlong h, jstring letter, jfloat times, jfloat frames) {
+  try { return letter ? fn_hold_letter(of(h), Text(env, letter).s.c_str(), times, frames) : fn_hold_letter(of(h), nullptr, 1, 0); } catch (...) { return FN_E_MEMORY; }
+}
 // Phonon voices: a voice from outside the file; its speaker number, or an fn_status
 FN(jint, guest)(JNIEnv* env, jclass, jlong h, jfloatArray frames, jfloat gain_db) {
   try {
@@ -73,6 +77,24 @@ FN(jbyteArray, sounds)(JNIEnv* env, jclass, jlong h, jstring language, jstring t
     if (n < 0) return nullptr;
     jbyteArray a = env->NewByteArray(n);
     if (a) env->SetByteArrayRegion(a, 0, n, reinterpret_cast<const jbyte*>(out.data()));
+    return a;
+  } catch (...) {
+    return nullptr;
+  }
+}
+// Tiny Voca voices with a reader of letters: the scores of each letter, one after the other; null when there are none
+FN(jfloatArray, letters)(JNIEnv* env, jclass, jlong h, jintArray ids) {
+  try {
+    const jsize n = ids ? env->GetArrayLength(ids) : 0;
+    if (n < 1) return nullptr;
+    std::vector<jint> in(static_cast<size_t>(n));
+    env->GetIntArrayRegion(ids, 0, n, in.data());
+    const int each = fn_letters(of(h), reinterpret_cast<const int32_t*>(in.data()), n, nullptr, 0);
+    if (each < 1) return nullptr;
+    std::vector<float> out(size_t(each) * size_t(n));
+    if (fn_letters(of(h), reinterpret_cast<const int32_t*>(in.data()), n, out.data(), int(out.size())) != each) return nullptr;
+    jfloatArray a = env->NewFloatArray(jsize(out.size()));
+    if (a) env->SetFloatArrayRegion(a, 0, jsize(out.size()), out.data());
     return a;
   } catch (...) {
     return nullptr;

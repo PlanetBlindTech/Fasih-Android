@@ -19,6 +19,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -49,6 +50,17 @@ public final class CheckTTSData extends Activity {
         String language = FasihCache.safeIso3Language(locale);
         addIfValid(available, language, "");
         addIfValid(available, language, iso3CountryOrEmpty(locale));
+        // Apps that ask this way, and the phone's own speech settings, know only the languages named here: without those of
+        // the installed voices, Fasih was an engine of Arabic alone to them.
+        try {
+            for (Voice voice : VoiceCatalog.buildAndroidTtsVoices(this)) {
+                Locale own = voice.getLocale();
+                addIfValid(available, FasihCache.safeIso3Language(own), "");
+                addIfValid(available, FasihCache.safeIso3Language(own), iso3CountryOrEmpty(own));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "The languages of the voices could not be listed", t);
+        }
         ArrayList<String> installedLanguages = new ArrayList<>(available);
 
         Intent resultIntent = new Intent();

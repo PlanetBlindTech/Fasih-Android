@@ -401,7 +401,12 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
     private void bindTinyRow(View row, final VoicePackage pack) {
         String separator = getString(R.string.voice_label_separator);
         boolean only = TinyVocaActivity.packagesOf(this.langId).size() == 1;
-        String text = (only && pack.isDownloading() ? getString(R.string.cadence_row_downloading, pack.progress()) + separator : "")
+        boolean update = false;
+        for (VoicePackage p : TinyVocaActivity.packagesOf(this.langId)) {
+            update |= p.hasUpdate(this);
+        }
+        String text = (only && pack.isDownloading() ? getString(R.string.cadence_row_downloading, pack.progress()) + separator
+                : update ? getString(R.string.package_state_update) + separator : "")
                 + getString(R.string.cadence_tap_details);
         TextView title = row.findViewById(R.id.vm_item_title);
         title.setText(R.string.tiny_engine);
@@ -428,11 +433,7 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         }
         String name = pack.fullName(this);
         String separator = getString(R.string.voice_label_separator);
-        String state = pack.isDownloading()
-                ? getString(R.string.cadence_row_downloading, pack.progress())
-                : getString(pack.isInstalled(this)
-                        ? R.string.cadence_state_downloaded : R.string.cadence_state_not_downloaded);
-        String details = state + separator + getString(R.string.cadence_tap_details);
+        String details = pack.state(this) + separator + getString(R.string.cadence_tap_details);
         TextView titleTv = (TextView) row.findViewById(R.id.vm_item_title);
         TextView subTv = (TextView) row.findViewById(R.id.vm_item_subtitle);
         if (titleTv != null) {
@@ -603,14 +604,12 @@ public class VoicesListActivity extends AppCompatActivity implements VoiceManage
         if (voice == null || this.languageSpec == null) {
             return;
         }
-        if (this.languageSpec != null && this.languageSpec.isArabic && !NeuralVoices.isNeural(voice)) {
-            if (CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(this)) <= 1) {
-                new AlertDialog.Builder(this)
-                        .setMessage(R.string.voice_delete_last_arabic_error)
-                        .setPositiveButton(R.string.ok, null)
-                        .show();
-                return;
-            }
+        if (VoiceManagerHelper.isLastArabic(this, voice)) {
+            new AlertDialog.Builder(this)
+                    .setMessage(R.string.voice_delete_last_arabic_error)
+                    .setPositiveButton(R.string.ok, null)
+                    .show();
+            return;
         }
         AddedVoices.Voice added = VoiceListHelper.addedOf(voice);
         String question = getString(R.string.voice_delete_dialog_msg, displayName);

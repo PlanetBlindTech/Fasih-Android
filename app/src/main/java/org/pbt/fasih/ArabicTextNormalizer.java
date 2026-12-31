@@ -241,12 +241,38 @@ public final class ArabicTextNormalizer {
             return fromEmojiDic;
         }
 
-        // 6. Base letter lookup when stripped of diacritics
-        String bareTrimmed = t.replaceAll("[\\u064B-\\u0652\\u0670]", "");
+        // 6. A letter with its marks, as a screen reader gives it letter by letter: the letter, then what it carries
+        String marked = markedLetterName(t);
+        if (marked != null) {
+            return marked;
+        }
+        String bareTrimmed = RegexCache.of("[\\u064B-\\u0652\\u0670]").matcher(t).replaceAll("");
         if (!bareTrimmed.isEmpty() && CHAR_NAMES.containsKey(bareTrimmed)) {
             return CHAR_NAMES.get(bareTrimmed);
         }
         return null;
+    }
+
+    /** «بَ» → "بَاء فَتْحَةٌ", «رَّ» → "رَاء شَدَّةٌ مَفْتُوحَةٌ"; null for anything but one letter and marks after it. */
+    private static String markedLetterName(String text) {
+        String t = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC)       // a hamza or madda of its own joins its alif
+                .replace('\u06E1', '\u0652')                          // the sukoon and the tanween of the printed Quran
+                .replace('\u08F0', '\u064B').replace('\u08F1', '\u064C').replace('\u08F2', '\u064D');
+        if (t.length() < 2 || t.length() > 6) {
+            return null;
+        }
+        for (int i = 1; i < t.length(); i++) {
+            if (t.charAt(i) == '\u0640' || !KeyboardDiacriticHelper.isArabicDiacriticOrMark(t.charAt(i))) {
+                return null;
+            }
+        }
+        String letter = t.substring(0, 1);
+        String name = KEY_NAMES.containsKey(letter) ? KEY_NAMES.get(letter) : CHAR_NAMES.get(letter);
+        if (name == null || KeyboardDiacriticHelper.isArabicDiacriticOrMark(t.charAt(0))) {
+            return null;
+        }
+        String marks = KeyboardDiacriticHelper.resolveDiacriticOrPlaceholder(t.substring(1), CHAR_NAMES, SYMBOLS, DIACRITIC_NAMES);
+        return marks == null ? name : name + " " + marks;
     }
 
     private static final Map<Character, String> PF_MAP = new HashMap<>();
@@ -351,7 +377,7 @@ public final class ArabicTextNormalizer {
         // because Waw + Alif + Tanween (\u0648\u0627\u064B) is mispronounced as a long
         // dual syllable "-waan" (e.g. عضوان), whereas Waw + Tanween (\u0648\u064B\u0627)
         // correctly produces the short accusative singular "-wan" (عضوًا).
-        String result = text.replaceAll("(?<!\u0648|\u0648\u0651)\u064B\u0627", "\u0627\u064B");
+        String result = RegexCache.of("(?<!\u0648|\u0648\u0651)\u064B\u0627").matcher(text).replaceAll("\u0627\u064B");
         result = result.replace("\u064B\u0649", "\u0649\u064B");
         return result;
     }
@@ -380,7 +406,8 @@ public final class ArabicTextNormalizer {
             // numbers, dates, times, money, units, codes and abbreviations as Fasih 2.1 reads them
             // (after the app's own clean-up of running text)
             text = AddonNumbers.normalize(ArabicSymbolHelper.preprocessContinuous(AddonNumbers.preMath(RepeatedCount.drop(text))));
-        } catch (Exception ignored) {
+        } catch (Exception t) {
+            android.util.Log.w("Fasih.ArabicTextNormalizer", "The rules of numbers failed: read as written", t);
             // keep the tatweel-free text
         }
         return useBilingual ? text : LatinTransliterator.transliterate(text);
@@ -623,8 +650,8 @@ public final class ArabicTextNormalizer {
         if (original == null || diacritized == null || original.isEmpty() || diacritized.isEmpty()) {
             return diacritized;
         }
-        String[] oWords = original.split("\\s+");
-        String[] dWords = diacritized.split("\\s+");
+        String[] oWords = RegexCache.of("\\s+").split(original);
+        String[] dWords = RegexCache.of("\\s+").split(diacritized);
 
         if (oWords.length == 0 || dWords.length == 0) {
             return diacritized;
@@ -1232,7 +1259,7 @@ public final class ArabicTextNormalizer {
 
             // 3. All-caps acronym spelling:
             // ONLY if uppercase, NO space, length is at most 4 characters (e.g. CPU, PDF, APK, TTS, FBI, CIA, NBC, KFC)
-            if (word.length() >= 2 && word.length() <= 4 && word.matches("[A-Z]+")) {
+            if (word.length() >= 2 && word.length() <= 4 && RegexCache.of("[A-Z]+").matcher(word).matches()) {
                 StringBuilder acronymSb = new StringBuilder();
                 for (int i = 0; i < word.length(); i++) {
                     char ch = word.charAt(i);
@@ -1275,15 +1302,15 @@ public final class ArabicTextNormalizer {
 
             // Context-sensitive rules:
             // 'c' before 'e', 'i', 'y' -> 'س' ; else 'ك'
-            res = res.replaceAll("c(?=[eiy])", "س");
+            res = RegexCache.of("c(?=[eiy])").matcher(res).replaceAll("س");
             res = res.replace("c", "ك");
 
             // 'g' before 'e', 'i', 'y' -> 'ج' ; else 'ج'
-            res = res.replaceAll("g(?=[eiy])", "ج");
+            res = RegexCache.of("g(?=[eiy])").matcher(res).replaceAll("ج");
             res = res.replace("g", "ج");
 
             // 'x' at start -> 'ز' ; else 'كْس'
-            res = res.replaceAll("^x", "ز");
+            res = RegexCache.of("^x").matcher(res).replaceAll("ز");
             res = res.replace("x", "كْس");
 
             StringBuilder finalRes = new StringBuilder();
@@ -1299,11 +1326,11 @@ public final class ArabicTextNormalizer {
 
             // Fix word beginnings if starting with a bare vowel
             if (out.startsWith("َا") || out.startsWith("ا")) {
-                out = "أَ" + out.replaceFirst("^َا+", "").replaceFirst("^ا+", "");
+                out = "أَ" + RegexCache.of("^َا+").matcher(out).replaceFirst("").replaceFirst("^ا+", "");
             } else if (out.startsWith("ِي") || out.startsWith("ي")) {
-                out = "إِ" + out.replaceFirst("^ِي+", "").replaceFirst("^ي+", "");
+                out = "إِ" + RegexCache.of("^ِي+").matcher(out).replaceFirst("").replaceFirst("^ي+", "");
             } else if (out.startsWith("ُو") || out.startsWith("و")) {
-                out = "أُ" + out.replaceFirst("^ُو+", "").replaceFirst("^و+", "");
+                out = "أُ" + RegexCache.of("^ُو+").matcher(out).replaceFirst("").replaceFirst("^و+", "");
             }
             return out;
         }
@@ -1541,7 +1568,7 @@ public final class ArabicTextNormalizer {
                 return n == 11 ? "الحَادِيَ عَشَرَ" : "الثَّانِيَ عَشَرَ";
             }
             if (n >= 13 && n <= 19) {
-                String u = tbl[n - 10].replaceFirst("ال", "");
+                String u = RegexCache.of("ال").matcher(tbl[n - 10]).replaceFirst("");
                 return feminine ? ("ال" + u + " عَشْرَةَ") : ("ال" + u + " عَشَرَ");
             }
             if (n == 20) return "العِشْرُونَ";

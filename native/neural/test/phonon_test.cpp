@@ -42,7 +42,7 @@ static void kernels(const Kernels& k) {
     std::vector<float> q(static_cast<size_t>(H)), K(size_t(H * n)), p(static_cast<size_t>(n)), y(q); for (auto* v : {&q, &K}) for (float& f : *v) f = rnd(1);
     k.look(q.data(), K.data(), n, H, p.data());
     for (int j = 0; j < n; ++j) { double e = 0; for (int i = 0; i < H; ++i) e += double(q[size_t(i)]) * K[size_t(j * H + i)]; CHECK(std::fabs(e - p[size_t(j)]) < 1e-5, "%s look", k.name); p[size_t(j)] = std::fabs(p[size_t(j)]); }
-    k.blend(p.data(), K.data(), n, H, y.data());
+    k.blend(p.data(), K.data(), n, H, true, y.data());
     for (int i = 0; i < H; ++i) { double e = 0; for (int j = 0; j < n; ++j) e += double(p[size_t(j)]) * K[size_t(j * H + i)]; CHECK(std::fabs(e - y[size_t(i)]) < 2e-4, "%s blend %g %g", k.name, e, y[size_t(i)]); }
   }
   for (int form = 0; form < 2; ++form) {
@@ -86,6 +86,10 @@ int main(int c, char** v) {
   std::vector<std::vector<float>> one;
   for (int th : {1, 2, 3}) {
     o.threads = th; fn_engine* e = fn_create(v[1], nullptr, &o, err, sizeof err); CHECK(e, "create: %s", err); if (!e) return 1;
+    for (int i = 0; i < 6; ++i) {                                      // interrupted while the voice is read: it goes on, or another one starts anew
+      std::thread run([&] { fn_ready(e, i == 2 && fn_speakers(e) > 1 ? 1 : 0); });
+      std::this_thread::sleep_for(std::chrono::milliseconds(12)); fn_cancel(e); run.join();
+    }
     CHECK(fn_ready(e, 0) == FN_OK, "ready"); CHECK(fn_ready(e, 9999) == FN_E_ARG, "ready 9999");
     for (size_t i = 0; i < 3; ++i) {
       const auto d = ids(e, text[i]); Take t; CHECK(fn_speak(e, d.data(), int(d.size()), nullptr, take, &t) == FN_OK && !t.x.empty(), "speak");

@@ -61,7 +61,15 @@ final class TinyWords {
 
     /** "الأصوات الروائية", "الأصوات الإنجليزية متعددة الأساليب", "الأصوات الإسبانية". */
     static String name(Context context, TinyCatalog.Group g) {
+        String own = g.words == null ? "" : g.words.name(context);
+        if (!own.isEmpty()) {
+            return own;
+        }
         String language = languageName(context, g.language);
+        if (g.packs.get(0).more != null && !TinyCatalog.BUILT_IN.containsKey(g.packs.get(0).key)) {
+            // added online without a name of its own: its author tells it from the app's own package of that language
+            return context.getString(R.string.tiny_voices_of, language) + " (" + g.packs.get(0).author + ")";
+        }
         switch (g.kind) {
             case "formal": return context.getString(R.string.tiny_voices_of, context.getString(R.string.tiny_msa));
             case "saudi": return context.getString(R.string.tiny_voices_of, context.getString(R.string.tiny_saudi));
@@ -86,7 +94,8 @@ final class TinyWords {
         }
         StringBuilder b = new StringBuilder(context.getString(R.string.tiny_about,
                 TextUtils.join(context.getString(R.string.voice_label_separator), authors)));
-        add(b, voices(context, g));
+        String own = g.words == null ? "" : g.words.description(context);
+        add(b, own.isEmpty() ? voices(context, g) : own);
         if (g.language.equals("Persian") || g.language.equals("Urdu")) {
             add(b, context.getString(R.string.tiny_has_main));
         }

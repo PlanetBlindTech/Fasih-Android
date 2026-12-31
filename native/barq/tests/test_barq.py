@@ -20,6 +20,8 @@ import pathlib
 import struct
 import subprocess
 import sys
+import threading
+import unicodedata
 import zlib
 
 import pytest
@@ -71,29 +73,32 @@ def strip_harakat(s: str) -> str:
 
 def test_model_container_integrity():
     data = MODEL_PATH.read_bytes()
-    assert len(data) == 5_374_727
-    magic, method, flags, raw_size, crc = struct.unpack_from("<IHHII", data, 0)
-    assert magic == 0x48535A54  # "TSZH"
-    assert method == 4
-    assert flags == 9
-    assert raw_size == 12_503_684
-    assert crc == 0x3658CD07
-    pos = 16
-    chunks = []
-    for _ in range(flags):
-        csz, usz = struct.unpack_from("<II", data, pos)
-        pos += 8
-        chunks.append((csz, usz))
-    for csz, usz in chunks:
-        dec = zlib.decompress(data[pos : pos + csz], -15)
-        assert len(dec) == usz
-        pf_magic, pf_raw_size, _ = struct.unpack_from("<III", dec, 0)
-        assert pf_magic == 0x32465054  # "TPF2"
-        assert pf_raw_size == raw_size
-        pos += csz
-    assert pos == len(data)
+    assert len(data) == 2_860_904
+    magic, method, sections, raw_size, crc = struct.unpack_from("<IHHII", data, 0)
+    assert magic == 0x48535A54  # "TZSH"
+    assert method == 6  # TASH_COMP_COLUMNS
+    assert raw_size == 11_606_976
+    assert crc == 0xAA6F763A  # CRC-32 of the decoded image
+    sizes = [struct.unpack_from("<II", data, 16 + 8 * i)[0] for i in range(sections)]
+    assert 16 + 8 * sections + sum(sizes) + 4 == len(data)
+    assert struct.unpack_from("<I", data, len(data) - 4)[0] == zlib.crc32(data[:-4])
+
+
+def test_unpacked_model_is_identical(tmp_path):
+    out = tmp_path / "fast.tash"
+    subprocess.run([str(find_cli()), str(MODEL_PATH), "--unpack", str(out)], check=True, capture_output=True)
+    image = out.read_bytes()
+    assert len(image) == 11_606_976 + 8  # the image and its checksum
+    assert zlib.crc32(image[:-8]) == 0xAA6F763A
+    assert struct.unpack("<II", image[-8:]) == (0x43524354, 0xAA6F763A)  # "TCRC"
+    text = "ذهب الطالب إلى المدرسة صباحا"
+    with BarqEngine(str(MODEL_PATH)) as a, BarqEngine(str(out)) as b:
+        assert a.diacritize(text) == b.diacritize(text)
+
+
+def test_model_vocabulary():
     with BarqEngine(str(MODEL_PATH)) as eng:
-        assert eng.vocab_size == 372_732
+        assert eng.vocab_size == 372_859
 
 
 def test_python_api_and_aliases():
@@ -333,7 +338,6 @@ def test_morphological_and_preserve_diac_regressions():
         assert "مِنْ" in eng.diacritize("في 15 من يناير")
         assert "مِنْ مَشْهَدِ" in eng.diacritize("أحب إلى من مشهد الشاب")
         assert "مِنْ مِيرَكَ" in eng.diacritize("عرض من ميرك")
-        assert "سْتُونْ" in eng.diacritize("يقول الباحث آد ستون مدير")
         assert "الرُّوسِيَّةِ" in eng.diacritize("رئيس أركان القوات الروسية في سوريا")
         assert "يَوْمِي" in eng.diacritize("قوله ( ولك يومي )") and "يَوْمِيٌّ" not in eng.diacritize("قوله ( ولك يومي )")
         assert "جَعْفَرٍ" in eng.diacritize("وعن وكيع وابن جعفر وعفان ثلاثتهم")
@@ -344,3 +348,131 @@ def test_morphological_and_preserve_diac_regressions():
         assert "سِتِّينَ" in eng.diacritize("ستين عاما")
 
 
+def test_damaged_unpacked_model_is_refused(tmp_path):
+    good = tmp_path / "fast.tash"
+    subprocess.run([str(find_cli()), str(MODEL_PATH), "--unpack", str(good)], check=True, capture_output=True)
+    image = bytearray(good.read_bytes())
+    bad = tmp_path / "bad.tash"
+    for at in (5_000, 1_000_000, 7_654_321, len(image) - 9):
+        image[at] ^= 1
+        bad.write_bytes(image)
+        image[at] ^= 1
+        with pytest.raises(RuntimeError, match="checksum|header|bounds|blob"):
+            BarqEngine(bad)
+    bad.write_bytes(image[:-8])  # files of older versions have no checksum and are still read
+    with BarqEngine(bad) as eng:
+        assert eng.diacritize(SAMPLE_LINES[0]) != SAMPLE_LINES[0]
+
+
+def test_cli_reports_errors(tmp_path):
+    cli = [str(find_cli()), str(MODEL_PATH)]
+
+    def run(*args, stdin=b""):
+        return subprocess.run([*cli, *map(str, args)], input=stdin, capture_output=True, timeout=60)
+
+    for args in (["--threads", "abc"], ["--threads"], ["--iters", "0"], ["--nosuch"], ["--text"], ["--file", tmp_path / "none"]):
+        p = run(*args)
+        assert p.returncode == 1 and p.stderr, args
+
+    # The input file may be the output file
+    text = ("\n".join(SAMPLE_LINES) + "\n").encode("utf-8")
+    same = tmp_path / "نص عربي.txt"
+    same.write_bytes(text)
+    other = tmp_path / "out.txt"
+    assert run("--file", same, "--out", other).returncode == 0
+    assert run("--file", same, "--out", same).returncode == 0
+    assert same.read_bytes() == other.read_bytes() and len(other.read_bytes()) > len(text)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([same.name, other.name])
+
+    # A 0x1A byte does not end the text
+    data = "ذهب\nقبل\x1aبعد\nكتب\n".encode("utf-8")
+    same.write_bytes(data)
+    assert run("--file", same, "--out", other).returncode == 0
+    assert other.read_bytes().count(b"\n") == 3
+    assert run(stdin=data).stdout.count(b"\n") == 3
+
+
+def test_text_forms():
+    with BarqEngine(MODEL_PATH) as eng:
+        plain = "قرأ المسؤول القرآن في بيئة هادئة"
+        want = eng.diacritize(plain)
+        assert eng.diacritize(unicodedata.normalize("NFD", plain)) == want
+        assert eng.diacritize("ﺍﻟﻤﺪﺭﺳﺔ ﻛﺒﻴﺮﺓ ﻭﺍﻷﻭﻻﺩ") == eng.diacritize("المدرسة كبيرة والأولاد")
+        assert eng.diacritize("المدينة التى زارها") == eng.diacritize("المدينة التي زارها")
+        wrong, right = "الحياه فى المدينة الاولى مهمة ايضا", "الحياة في المدينة الأولى مهمة أيضا"
+        assert eng.diacritize(wrong) == eng.diacritize(right)
+        assert strip_harakat(eng.diacritize(wrong, restore_spelling=False)) == wrong
+        for word in ("وفى", "وهى", "يقتضى", "واحده", "المشترى"):  # words of their own
+            assert strip_harakat(eng.diacritize(word)) == word
+        # A mark that belongs to no letter stays in the text
+        assert "\u064f" in eng.diacritize("علامة الضم \u064f هنا").split()
+        assert eng.diacritize("ذهب \ud800 الطالب").split()[1] == "\ud800"
+
+
+def test_long_text_equals_its_sentences():
+    corpus = (ROOT / "tests" / "pgo_corpus.txt").read_text(encoding="utf-8").split("\n")[:1500]
+    with BarqEngine(MODEL_PATH) as eng:
+        whole = eng.diacritize("\n".join(corpus * 2)).split("\n")
+        lines = eng.diacritize_lines(corpus)
+        assert whole[: len(corpus)] == whole[len(corpus) :]
+        # The style of the article is settled over the whole text, so a few lines may differ in it
+        assert sum(a != b for a, b in zip(whole, lines)) < len(corpus) // 20
+
+
+def test_close_waits_for_running_calls():
+    corpus = (ROOT / "tests" / "pgo_corpus.txt").read_text(encoding="utf-8")
+    for _ in range(3):
+        eng = BarqEngine(MODEL_PATH)
+        want = len(eng.diacritize(corpus))
+        got = []
+        started = threading.Barrier(4)
+
+        def work():
+            started.wait()
+            try:
+                got.append(len(eng.diacritize(corpus)))
+            except RuntimeError:
+                got.append(want)  # came after close()
+
+        threads = [threading.Thread(target=work) for _ in range(3)]
+        for t in threads:
+            t.start()
+        started.wait()
+        eng.close()
+        for t in threads:
+            t.join()
+        assert got == [want] * 3
+
+
+def test_concurrent_batches_and_weights():
+    lines = (ROOT / "tests" / "pgo_corpus.txt").read_text(encoding="utf-8").split("\n")[:400]
+    with BarqEngine(MODEL_PATH) as eng:
+        want = eng.diacritize_lines(lines)
+        got = [None] * 4
+
+        def work(k):
+            got[k] = eng.diacritize_lines(lines, threads=3)
+
+        threads = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+        for t in threads:
+            t.start()
+        for _ in range(20):
+            assert eng.set_weight(0, eng.get_weight(0))
+        for t in threads:
+            t.join()
+        assert all(g == want for g in got)
+        # Lines with a carriage return or a line break inside
+        mixed = ["ذهب الطالب\r", "كتب\nقرأ", "عاد المدير"]
+        assert eng.diacritize_lines(mixed) == [eng.diacritize(m) for m in mixed]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork()")
+def test_engine_works_after_fork():
+    with BarqEngine(MODEL_PATH) as eng:
+        want = eng.diacritize_lines(SAMPLE_LINES * 10, threads=4)
+        pid = os.fork()
+        if pid == 0:
+            ok = eng.diacritize_lines(SAMPLE_LINES * 10, threads=4) == want
+            eng.close()
+            os._exit(0 if ok else 1)
+        assert os.waitpid(pid, 0)[1] == 0

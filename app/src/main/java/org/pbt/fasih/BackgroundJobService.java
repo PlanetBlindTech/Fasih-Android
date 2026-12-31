@@ -269,7 +269,8 @@ public class BackgroundJobService extends Service {
             boolean ok = false;
             try {
                 ok = j.work.run(j) && !j.isCancelled();
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.BackgroundJobService", "The job failed", t);
             }
             j.ok = ok;
             j.finished = true;

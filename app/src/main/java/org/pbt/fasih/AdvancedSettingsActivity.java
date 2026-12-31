@@ -101,6 +101,9 @@ public class AdvancedSettingsActivity extends AppCompatActivity {
             });
         }
 
+        KhaledLetters.bind(this, voiceId != null ? voiceId : secondary ? VoiceSelectorHelper.resolveSecondaryVoice(this)
+                : VoiceSelectorHelper.getDefaultPrimaryVoice(this));
+
         View repairCard = findViewById(R.id.card_consonant_repair);
         if (repairCard != null) {
             repairCard.setVisibility(showRepair ? View.VISIBLE : View.GONE);

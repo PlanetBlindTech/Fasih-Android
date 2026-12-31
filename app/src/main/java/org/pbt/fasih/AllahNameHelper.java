@@ -144,10 +144,15 @@ public final class AllahNameHelper {
         int nl = name.length();
         String end = mim.isEmpty() ? marks.get(n0 + nl - 1) : "";
         end = end.replace(String.valueOf(SHADDA), "").replace("ْ", ""); // no shadda or sukun on the ha
+        if (n0 > 0 && pre.charAt(n0 - 1) == 'ب' && (end.equals(String.valueOf(DAMMA)) || end.equals(String.valueOf(FATHA)))) {
+            end = String.valueOf(KASRA);        // after ب it is always genitive: «أبالله عليك» was given a damma
+        }
         if (nl == 4) {
             // after a prefix the alif is a wasla; an alif written as a wasla stays one
             char first = !pre.isEmpty() || original.charAt(n0) == WASLA ? WASLA : name.charAt(0);
             out.append(first).append(name.charAt(1));
+        } else if (ya && nl == 3) {
+            out.append(name.charAt(0));          // «يالله»: the first lam, with no vowel (يَاللَّه)
         }
         String dag = marks.get(n0 + nl - 2).indexOf(DAGGER) >= 0 ? String.valueOf(DAGGER) : "";
         out.append(name.charAt(nl - 2)).append(SHADDA).append(FATHA).append(dag);

@@ -40,6 +40,7 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
     private TextView progressText;
     private ProgressBar progressBar;
     private MaterialButton actionButton;
+    private MaterialButton updateButton;
     private MaterialButton backgroundButton;
     private MaterialButton cancelButton;
     private final Map<String, MaterialButton> sampleButtons = new HashMap<>();
@@ -69,14 +70,12 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
             toolbar.setNavigationOnClickListener(v -> finish());
             PlayButtonHelper.forceToolbarWhiteTitle(toolbar);
         }
-        setTitle(pack.name(this));
-        ((TextView) findViewById(R.id.vp_description)).setText(pack.description(this));
-        ((TextView) findViewById(R.id.vp_size)).setText(getString(R.string.cadence_size,
-                Formatter.formatShortFileSize(this, pack.totalSize(this))));
+        showWords();
         statusView = findViewById(R.id.vp_status);
         progressText = findViewById(R.id.vp_progress_text);
         progressBar = findViewById(R.id.vp_progress);
         actionButton = findViewById(R.id.vp_action);
+        updateButton = findViewById(R.id.vp_update);
         backgroundButton = findViewById(R.id.vp_background);
         cancelButton = findViewById(R.id.vp_cancel);
         exportButton = findViewById(R.id.vp_export);
@@ -89,6 +88,7 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         showVoices();
 
         actionButton.setOnClickListener(v -> onAction());
+        updateButton.setOnClickListener(v -> startDownload());
         backgroundButton.setOnClickListener(v -> onBackground());
         cancelButton.setOnClickListener(v -> PackageDownloadService.cancel(this, pack));
     }
@@ -141,6 +141,48 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
             showVoices();                       // one was added, renamed or deleted meanwhile
         }
         refresh();
+        CatalogAutoRefreshHelper.refreshOnResume(this, () -> {
+            if (!isFinishing() && !isDestroyed()) {
+                showNews();
+            }
+        });
+    }
+
+    /** What the page says of the package, as {@link #showNews} last wrote it. */
+    private String said = "";
+
+    /** The page again when the catalogue that has just come says something else of the package; else nothing moves. */
+    private void showNews() {
+        VoicePackage now = VoicePackage.of(pack.id());
+        if (now == null || pack.isDownloading() || playingId != null) {
+            return;
+        }
+        pack = now;
+        if (!text().equals(said)) {
+            showWords();
+            showVoices();
+        }
+        refresh();
+    }
+
+    private String text() {
+        StringBuilder b = new StringBuilder(pack.name(this)).append('\n').append(pack.description(this)).append(pack.totalSize(this));
+        for (VoicePackage.Member m : pack.members(this)) {
+            b.append('\n').append(m.id).append(m.name).append(m.label).append(m.place).append(m.female);
+        }
+        return b.toString();
+    }
+
+    private void showWords() {
+        said = text();
+        MaterialToolbar toolbar = findViewById(R.id.vp_toolbar);
+        if (toolbar != null) {
+            toolbar.setTitle(pack.name(this));
+        }
+        setTitle(pack.name(this));
+        ((TextView) findViewById(R.id.vp_description)).setText(pack.description(this));
+        ((TextView) findViewById(R.id.vp_size)).setText(getString(R.string.cadence_size,
+                Formatter.formatShortFileSize(this, pack.totalSize(this))));
     }
 
     @Override
@@ -221,12 +263,12 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         boolean downloading = pack.isDownloading();
         // A button that goes away takes a screen reader's place with it: the one that replaces it gets it.
         View next = null;
-        if (actionButton.isAccessibilityFocused() && downloading) {
+        if ((actionButton.isAccessibilityFocused() || updateButton.isAccessibilityFocused()) && downloading) {
             next = backgroundButton;
         } else if ((cancelButton.isAccessibilityFocused() || backgroundButton.isAccessibilityFocused()) && !downloading) {
             next = actionButton;
         }
-        statusView.setText(getString(R.string.cadence_status, getString(installed
+        statusView.setText(getString(R.string.cadence_status, getString(pack.hasUpdate(this) ? R.string.package_state_update : installed
                 ? R.string.cadence_state_downloaded : R.string.cadence_state_not_downloaded)));
         for (Map.Entry<String, MaterialButton> e : useButtons.entrySet()) {
             boolean current = VoiceListHelper.isCurrentDefaultEngineVoice(this, pack.isArabic() || NeuralVoices.hasOwnRules(e.getKey()), e.getKey());
@@ -234,7 +276,7 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
                 next = sampleButtons.get(e.getKey());
             }
             NeuralVoices.Spec s = NeuralVoices.find(e.getKey());
-            e.getValue().setVisibility(installed && !current && (s == null || s.added == null || NeuralVoices.isReady(this, s)) ? View.VISIBLE : View.GONE);
+            e.getValue().setVisibility(installed && !current && (s == null || NeuralVoices.isReady(this, s)) ? View.VISIBLE : View.GONE);
         }
         exportButton.setVisibility(installed && !downloading ? View.VISIBLE : View.GONE);
         progressText.setVisibility(downloading ? View.VISIBLE : View.GONE);
@@ -242,6 +284,7 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         backgroundButton.setVisibility(downloading && !PackageDownloadService.isInBackground(pack) ? View.VISIBLE : View.GONE);
         cancelButton.setVisibility(downloading ? View.VISIBLE : View.GONE);
         actionButton.setVisibility(downloading ? View.GONE : View.VISIBLE);
+        updateButton.setVisibility(!downloading && pack.hasUpdate(this) ? View.VISIBLE : View.GONE);
         actionButton.setText(installed ? R.string.cadence_delete : R.string.cadence_download);
         if (downloading) {
             showProgress(pack.progress());
@@ -260,6 +303,13 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
 
     private void onAction() {
         if (pack.isInstalled(this)) {
+            if (VoiceManagerHelper.isLastArabic(this, pack)) {
+                new AlertDialog.Builder(this)
+                        .setMessage(R.string.voice_delete_last_arabic_error)
+                        .setPositiveButton(R.string.ok, null)
+                        .show();
+                return;
+            }
             new AlertDialog.Builder(this)
                     .setTitle(R.string.cadence_delete)
                     .setMessage(pack.deleteQuestion(this))
@@ -279,6 +329,10 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
                     .show();
             return;
         }
+        startDownload();
+    }
+
+    private void startDownload() {
         if (!VoiceCatalog.isNetworkAvailable(this)) {
             Toast.makeText(this, R.string.voice_internet_required, Toast.LENGTH_SHORT).show();
             return;
@@ -396,12 +450,7 @@ public class VoicePackageActivity extends AppCompatActivity implements VoicePack
         player = null;
         String id = playingId;
         playingId = null;
-        if (mp != null) {
-            try {
-                mp.release();
-            } catch (Throwable ignored) {
-            }
-        }
+        SamplePlayers.letGo(mp);
         if (id != null) {
             setSampleLabel(id, false);
         }

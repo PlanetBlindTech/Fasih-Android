@@ -247,7 +247,8 @@ final class BackupHelper {
                     }
                     editor.putStringSet(key, set);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.BackupHelper", "A value of the backup was not restored", t);
                 // a value of the wrong kind is left at its default
             }
         }

@@ -2,7 +2,7 @@
 
 This page lists all the voices our team has trained, and all of them are available in Fasih for Android. Zayd, Aseel, Reem and Aisha are also available, in Compact quality, in the [Fasih add-on](https://github.com/riadassoum/Fasih) for the NVDA screen reader on Windows and in the [Fasih app for iOS](https://testflight.apple.com/join/TT6pD5be), where Zayd comes in a version that Riad Assoum retrained with the Fasih recipe.
 
-The Arabic voices Reem, Hamza and Amer, the English voices Adam and Amy, and the French voice Yves come in both Compact and Premium quality. We trained Zayd, Aseel and Aisha in Compact quality.
+The Arabic voices Reem, Hamza, Amer and Nada, the English voices Adam and Amy, and the French voice Yves come in both Compact and Premium quality. We trained Zayd, Aseel and Aisha in Compact quality.
 
 The other Fasih voices were trained by Riad Assoum and are documented in the [Fasih repository](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md). We only host their Android packages.
 
@@ -71,6 +71,20 @@ The Compact Android package is in [the voice's folder](../../voices/Arabic/Amer)
 
 [Listen to a sample of Amer (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Premium/Amer-Premium.mp3)
 
+### Nada
+
+A calm female voice in Modern Standard Arabic, trained on about 11.8 hours of speech generated with Gemini TTS. For non-commercial use.
+
+- **Dataset:** 9,543 cleaned audio clips, which we generated from fully diacritized Modern Standard Arabic sentences.
+- **Compact:** its package is about 15 MB.
+- **Premium:** its package is about 203 MB.
+
+Both packages work on Android and in the Fasih add-on on computers, and are on [the releases page](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
+
+[Listen to a sample of Nada (Compact)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Nada/Nada.mp3)
+
+[Listen to a sample of Nada (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Premium/Nada-Premium.mp3)
+
 ## 3. Adam (English)
 
 A male voice in American English, with a conversational tone suited to dialogue and everyday text.
@@ -124,4 +138,4 @@ All these voices are licensed under the same license as the app, the [GNU Genera
 
 Amy is also for non-commercial use only, and is not covered by the GPL. See [its license file](../../voices/English/Amy/LICENSE.md).
 
-Hamza, Amer and Yves are for non-commercial use only as well, and are not covered by the GPL. See the license files of [Hamza](../../voices/Arabic/Hamza/LICENSE.md), [Amer](../../voices/Arabic/Amer/LICENSE.md) and [Yves](../../voices/French/Yves/LICENSE.md).
+Hamza, Amer, Nada and Yves are for non-commercial use only as well, and are not covered by the GPL. See the license files of [Hamza](../../voices/Arabic/Hamza/LICENSE.md), [Amer](../../voices/Arabic/Amer/LICENSE.md), [Nada](../../voices/Arabic/Nada/LICENSE.md) and [Yves](../../voices/French/Yves/LICENSE.md).

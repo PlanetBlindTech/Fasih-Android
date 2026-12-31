@@ -669,77 +669,87 @@ public final class DictionaryManager {
         }
 
         /**
-         * Import entries from a JSON InputStream.
-         * Validates format: must be a JSONArray of objects with "original"+"replacement" keys.
-         * @return number of entries imported, or -1 if format is invalid.
+         * Adds the entries of a dictionary: one of this app or of Fasih for NVDA (a JSON list of "original" and
+         * "replacement", or "cp" and "tts"), or one of NVDA's own ({@link NvdaDictionary}). Entries already here are not
+         * added again.
+         *
+         * @param left gets, in its first place, how many entries could not be used
+         * @return how many were added, or -1 when it is no dictionary, or none of its entries can be used
          */
-        public synchronized int importEntries(InputStream inputStream) {
+        public int importEntries(InputStream inputStream, int[] left) {
             try {
-                String json = readUtf8(inputStream, MAX_IMPORT_BYTES).trim();
-                if (!validateDictionaryJson(json)) {
-                    return -1;
+                String text = readUtf8(inputStream, MAX_IMPORT_BYTES);
+                if (text.startsWith("\uFEFF")) {
+                    text = text.substring(1);
                 }
-
-                checkAndReload();
-                JSONArray arr = new JSONArray(json);
-                java.util.Set<String> known = new java.util.HashSet<>();
-                for (UserEntry e : entries) {
-                    known.add(identity(e));
-                }
-                int imported = 0;
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject obj = arr.getJSONObject(i);
-                    UserEntry entry = new UserEntry(obj.optString("original", obj.optString("cp", "")),
-                            obj.optString("replacement", obj.optString("tts", "")), obj.optBoolean("regex", false),
-                            obj.optBoolean("ignore", false));
-                    if (entry.isComplete()) {
-                        if (known.add(identity(entry))) {
-                            entries.add(entry);
-                            imported++;
+                List<UserEntry> read = new ArrayList<>();
+                if (text.trim().startsWith("[")) {
+                    JSONArray arr = new JSONArray(text.trim());
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject obj = arr.optJSONObject(i);
+                        if (obj != null && !isForPerson(obj)) {
+                            continue;
+                        }
+                        UserEntry entry = obj == null ? null : entryOf(obj);
+                        if (entry != null) {
+                            read.add(entry);
+                        } else {
+                            left[0]++;
                         }
                     }
+                } else if (NvdaDictionary.isOne(text)) {
+                    NvdaDictionary dictionary = NvdaDictionary.read(text);
+                    read.addAll(dictionary.entries);
+                    left[0] = dictionary.left;
                 }
-                if (imported > 0) {
-                    save();
-                }
-                return imported;
+                return read.isEmpty() ? -1 : addAll(read);
             } catch (Exception | OutOfMemoryError e) {
                 Log.e(TAG, "Failed to import dictionary", e);
                 return -1;
             }
         }
 
-        /**
-         * Validates that the JSON string is a valid dictionary format:
-         * A JSONArray where each element has ("original" and "replacement") OR ("cp" and "tts") non-empty string keys.
-         */
-        public static boolean validateDictionaryJson(String json) {
-            if (json == null || json.isEmpty()) return false;
-            try {
-                JSONArray arr = new JSONArray(json);
-                if (arr.length() == 0) return false;
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject obj = arr.getJSONObject(i);
-                    boolean hasUserKeys = obj.has("original") && obj.has("replacement");
-                    boolean hasDefaultKeys = obj.has("cp") && obj.has("tts");
-                    if (!hasUserKeys && !hasDefaultKeys) {
-                        return false;
-                    }
-                    boolean regex = obj.optBoolean("regex", false);
-                    boolean ignore = obj.optBoolean("ignore", false);
-                    String orig = obj.optString("original", obj.optString("cp", "")).trim();
-                    String repl = obj.optString("replacement", obj.optString("tts", "")).trim();
-                    if (orig.isEmpty() || (repl.isEmpty() && !regex && !ignore)) {
-                        return false;
-                    }
-                    if (regex && RegexRuleHelper.compile(orig) == null) {
-                        return false;
-                    }
-                }
-                return true;
-            } catch (Exception e) {
-                return false;
+        private synchronized int addAll(List<UserEntry> read) {
+            checkAndReload();
+            java.util.Set<String> known = new java.util.HashSet<>();
+            for (UserEntry e : entries) {
+                known.add(identity(e));
             }
+            int before = entries.size();
+            for (UserEntry entry : read) {
+                if (known.add(identity(entry))) {
+                    entries.add(entry);
+                }
+            }
+            int added = entries.size() - before;
+            if (added > 0 && !save()) {
+                entries.subList(before, entries.size()).clear();
+                rebuildCompiledRules();
+                return -1;
+            }
+            return added;
+        }
+
+        /**
+         * The built-in dictionaries (ours and that of Fasih for NVDA) also name letters, marks and signs. Among a person's
+         * entries those would be said in every text («سؤال؟» with "question mark"), so only their words are taken.
+         */
+        private static boolean isForPerson(JSONObject obj) {
+            if (obj.has("original") || !obj.has("cp")) {
+                return true;
+            }
+            String type = obj.optString("type", "word");
+            String word = obj.optString("cp", "").trim();
+            return (type.equals("word") || type.equals("phrase")) && word.length() > 1
+                    && word.matches("(?s).*\\p{L}.*");
+        }
+
+        /** The entry written in {@code obj}, or null when it is none that can be used. */
+        private static UserEntry entryOf(JSONObject obj) {
+            UserEntry entry = new UserEntry(obj.optString("original", obj.optString("cp", "")),
+                    obj.optString("replacement", obj.optString("tts", "")), obj.optBoolean("regex", false),
+                    obj.optBoolean("ignore", false));
+            return entry.isComplete() && (!entry.isRegex() || RegexRuleHelper.compile(entry.getOriginal()) != null) ? entry : null;
         }
 
         /** Compiled form of the entries, rebuilt whenever they change (see UserDictEngine). */

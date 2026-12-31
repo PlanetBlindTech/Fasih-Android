@@ -25,6 +25,7 @@ import java.util.Locale;
  */
 public class VoicesSettingsActivity extends AppCompatActivity {
     static final String EXTRA_VOICE_TITLE = "per_voice_title";
+    static final String EXTRA_VOICE_DETAILS = "per_voice_details";
     static final String EXTRA_VOICE_ARABIC = "per_voice_arabic";
     static final String EXTRA_VOICE_LANGUAGE = "per_voice_language";
     static final String EXTRA_VOICE_ENGINE = "per_voice_engine";
@@ -113,20 +114,21 @@ public class VoicesSettingsActivity extends AppCompatActivity {
         @Override
         public void onBindViewHolder(Row row, int position) {
             final VoiceCatalog.InstalledVoice voice = voices.get(position);
-            final String name = nameOf(voice);
-            String details = detailsOf(VoicesSettingsActivity.this, voice);
+            final String name = nameOf(VoicesSettingsActivity.this, voice);
+            final String details = detailsOf(VoicesSettingsActivity.this, voice);
             row.title.setText(name);
             row.subtitle.setText(details);
             row.itemView.setContentDescription(TextUtils.isEmpty(details) ? name
                     : name + separator(VoicesSettingsActivity.this) + details);
-            row.itemView.setOnClickListener(v -> open(voice, name));
+            row.itemView.setOnClickListener(v -> open(voice, name, details));
         }
     }
 
-    private void open(VoiceCatalog.InstalledVoice voice, String name) {
+    private void open(VoiceCatalog.InstalledVoice voice, String name, String details) {
         Intent intent = new Intent(this, VoiceOwnSettingsActivity.class);
         intent.putExtra(VoiceSettings.EXTRA_VOICE, voice.folderId.toLowerCase(Locale.ROOT));
         intent.putExtra(EXTRA_VOICE_TITLE, name);
+        intent.putExtra(EXTRA_VOICE_DETAILS, details);
         intent.putExtra(EXTRA_VOICE_ARABIC, voice.isArabic);
         intent.putExtra(EXTRA_VOICE_LANGUAGE, voice.langDirName);
         intent.putExtra(EXTRA_VOICE_ENGINE, voice.engineName);
@@ -135,7 +137,11 @@ public class VoicesSettingsActivity extends AppCompatActivity {
     }
 
     /** The voice's name without its language or quality. */
-    static String nameOf(VoiceCatalog.InstalledVoice voice) {
+    static String nameOf(Context context, VoiceCatalog.InstalledVoice voice) {
+        String[] ofPackage = VoiceSelectorHelper.nameAndDetails(context, voice);
+        if (ofPackage != null) {
+            return ofPackage[0];
+        }
         String name = voice.isArabic ? voice.displayName : voice.systemName;
         name = VoicePackHelper.baseName(name);
         if (!voice.isArabic) {
@@ -147,8 +153,12 @@ public class VoicesSettingsActivity extends AppCompatActivity {
         return name.trim();
     }
 
-    /** "Quality، language", as far as they are known. */
+    /** "Quality، language", as far as they are known; "language، package" for a voice of a package. */
     static String detailsOf(Context context, VoiceCatalog.InstalledVoice voice) {
+        String[] ofPackage = VoiceSelectorHelper.nameAndDetails(context, voice);
+        if (ofPackage != null) {
+            return ofPackage[1];
+        }
         String quality = qualityOf(context, voice);
         String language = VoiceSelectorHelper.isBilingualInstalled(context, voice)
                 ? context.getString(R.string.voice_bilingual_label)

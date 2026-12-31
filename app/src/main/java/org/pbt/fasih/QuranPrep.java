@@ -121,8 +121,9 @@ final class QuranPrep {
     private static final Pattern R186 = c("\u0621[\u064E-\u0650]$");
     private static final Pattern R186a = c("[\u0621-\u063A\u0641-\u064A\u0671][\u064B-\u0652]");
     private static final Pattern R191 = c("(?<=[\u064E-\u0650])\u0627(?=[\u064E\u064F])");
-    private static final Pattern R199 = c("(?<=[\u064B\u064C\u064D\u08F0-\u08F2\u064E\u0627\u0646\u0644\u0652\u06E1\u0647])\u06DC(?=[\\s\u06D6-\u06DA]|$)");
+    private static final Pattern R199 = c("(?:\\s+|(?<=[\u064B\u064C\u064D\u08F0-\u08F2\u064E\u0627\u0646\u0644\u0652\u06E1\u0647]))\u06DC(?=[\\s\u06D6-\u06DA]|$)");
     private static final Pattern R200 = c("\\s*[\u06D7\u06D8\u06DA]");
+    private static final Pattern GO_ON = c("[\u06D7\u06DA]");
     private static final Pattern R201 = c("(?:\\s*\u0002)+");
     private static final Pattern R210 = c("[\u0621-\u064A\u0671]");
     private static final Pattern R211 = c("[\u064B-\u0652\u0656\u0657\u065E\u0670\u06E1\u08F0-\u08F2]");
@@ -471,9 +472,13 @@ final class QuranPrep {
         return true;
     }
 
-    /** Pause signs: a pause at م قلى ج and at a saktah; none at صلى لا ∴, where the reading goes on. */
-    private static String stops(String t) {
+    /**
+     * Pause signs: a pause at م, where going on changes the meaning, and at a saktah; at قلى and ج, where one may stop, only when
+     * {@code mayStop} (the rule "pause at the Qur'anic pause marks"); none at صلى لا ∴, where the reading goes on.
+     */
+    private static String stops(String t, boolean mayStop) {
         t = R199.matcher(t).replaceAll(PAUSE);
+        t = mayStop ? t : GO_ON.matcher(t).replaceAll("");
         t = R200.matcher(t).replaceAll(PAUSE);
         return R201.matcher(t).replaceAll(PAUSE);
     }
@@ -485,6 +490,20 @@ final class QuranPrep {
             n++;
         }
         return n;
+    }
+
+    /** A text in the spelling of a mushaf of Warsh: there ۖ is the sign of a stop, not «going on is better». */
+    static boolean isWarsh(String text) {
+        text = text.replace("\u0622", "\u0627\u0653").replace("\u06D3", "\u06D2\u0654");
+        String t = sub(R260, text, m -> untan(m.group(1).charAt(0)) + m.group(2));
+        boolean yeh = t.indexOf('\u06D2') >= 0;
+        t = R262.matcher(t).replaceAll("$1\u06D6");
+        return warshSpelling(compose(yeh && !NOT_WARSH.matcher(t).find() ? t.replace('\u06D2', '\u064A') : t), yeh);
+    }
+
+    private static boolean warshSpelling(String t, boolean yeh) {
+        return !NOT_WARSH.matcher(t).find() && (yeh || WARSH.matcher(t).find()
+                || !t.contains("\u0628\u0650\u0627\u064E") && WARSH_ALIF.matcher(t).find() && MUSHAF.matcher(t).find());
     }
 
     static boolean vowelled(String t) {
@@ -522,7 +541,7 @@ final class QuranPrep {
      * The text in ordinary spelling. waqf: words before a pause sign take their pausal form, as at a sentence's end.
      * assimilate: مِن رَّبِّهِمْ is spelled as said, مِرْ رَبِّهِمْ (else only its shadda goes: مِنْ رَبِّهِمْ).
      */
-    static String toPlain(String text, boolean waqf, boolean assimilate) {
+    static String toPlain(String text, boolean waqf, boolean assimilate, boolean mayStop) {
         if (text == null || text.isEmpty()) {
             return text;
         }
@@ -546,8 +565,7 @@ final class QuranPrep {
         final boolean yeh = t.indexOf('\u06D2') >= 0;
         t = R262.matcher(t).replaceAll("$1\u06D6");
         t = compose(yeh && !NOT_WARSH.matcher(t).find() ? t.replace('\u06D2', '\u064A') : t);
-        final boolean warsh = !NOT_WARSH.matcher(t).find() && (yeh || WARSH.matcher(t).find()
-                || !t.contains("\u0628\u0650\u0627\u064E") && WARSH_ALIF.matcher(t).find() && MUSHAF.matcher(t).find());
+        final boolean warsh = warshSpelling(t, yeh);
         if (warsh) {
             t = warsh(t, assimilate);
         }
@@ -572,7 +590,7 @@ final class QuranPrep {
         t = R288.matcher(t).replaceAll("");
         t = R289.matcher(t).replaceAll("\u0650\u064A");
         t = R290.matcher(t).replaceAll("");
-        t = stops(t);
+        t = stops(t, mayStop);
         t = R293.matcher(t).replaceAll("\u0627");
         t = R294.matcher(t).replaceAll("");
         StringBuilder tr = new StringBuilder(t.length());
@@ -642,7 +660,7 @@ final class QuranPrep {
         }
         t = R348.matcher(R348a.matcher(t).replaceAll("\u0646\u0652")).replaceAll("");
         // assimilation, marked by a shadda on the next word's first letter
-        if (assimilate) {
+        if (assimilate && PronunciationRules.on(PronunciationRules.IDGHAM)) {
             t = sub(R351, t, m -> tan(m.group(1).charAt(0)) + m.group(3) + SUKUN + m.group(2) + m.group(3));
             t = sub(R353, t, m -> m.group(3) + SUKUN + m.group(2) + m.group(3));
             t = R355.matcher(t).replaceAll("");

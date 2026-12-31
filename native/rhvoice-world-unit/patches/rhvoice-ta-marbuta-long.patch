@@ -1,0 +1,54 @@
+--- a/src/core/hts_label.cpp
++++ b/src/core/hts_label.cpp
+@@ -160,6 +160,17 @@
+     return w.size()>=2&&w.compare(w.size()-2,2,"\xd8\xa9")==0;
+   }
+ 
++  // Fasih: the same word ending in a long a (الصلاة، الحياة): the h at a pause is only a trace of breath after it
++  bool hts_label::is_pausal_long_ta_marbuta() const
++  {
++    const item& seg=segment->as("Segment");
++    if(!seg.has_next()||!seg.has_prev()||seg.get("name").as<std::string>()!="h"||
++       seg.next().get("name").as<std::string>()!="pau"||seg.prev().get("name").as<std::string>()!="aa"||!seg.in("Transcription"))
++      return false;
++    const std::string& w=seg.as("Transcription").parent().get("name").as<std::string>();
++    return w.size()>=2&&w.compare(w.size()-2,2,"\xd8\xa9")==0;
++  }
++
+   bool hts_label::is_h_after_pause() const
+   {
+     const item& seg=segment->as("Segment");
+--- a/src/core/str_hts_engine_impl.cpp
++++ b/src/core/str_hts_engine_impl.cpp
+@@ -412,6 +412,19 @@
+               onset[first_frame+(pos-first_frame_in_utt)+k]=from*(1.0-k*frame_ms/rise);
+             continue;
+           }
++        if(lab->is_pausal_long_ta_marbuta())
++          {
++            // the long a stays as it is; its h falls to a breath in 30 ms and is gone after 150
++            if(onset.empty())
++              onset.assign(first_frame+num_frames, 0.0);
++            for(std::size_t k=0; k<static_cast<std::size_t>(lab->get_length())&&pos+k<end_pos; ++k)
++              {
++                const double ms=(static_cast<double>(k)+0.5)*frame_ms, t=ms/150.0;
++                const double c=(t<1)?0.45*(0.5+0.5*std::cos(3.14159265358979323846*t)):0.0, r=std::min(1.0, ms/30.0);
++                onset[first_frame+(pos-first_frame_in_utt)+k]=std::log(std::max((1.0-r)+r*c, 1e-3));
++              }
++            continue;
++          }
+         if(!lab->is_pausal_ta_marbuta())
+           continue;
+         const double fade=55.0;
+--- a/src/include/core/hts_label.hpp
++++ b/src/include/core/hts_label.hpp
+@@ -93,6 +93,9 @@
+     // Fasih: the h of a ta marbuta said with a pause after it (مدرسة)
+     bool is_pausal_ta_marbuta() const;
+ 
++    // Fasih: the h of a ta marbuta after a long a, with a pause after it (الصلاة)
++    bool is_pausal_long_ta_marbuta() const;
++
+     // Fasih: an English h that starts after silence (hat, "yes, Harry")
+     bool is_h_after_pause() const;
+ 

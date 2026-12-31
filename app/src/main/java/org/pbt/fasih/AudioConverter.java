@@ -144,7 +144,7 @@ final class AudioConverter {
 
             @Override
             public void onStop(String id, boolean interrupted) {
-                finish(id, false, "stopped (interrupted " + interrupted + ")");
+                finish(id, false, STOPPED + " (interrupted " + interrupted + ")");
             }
 
             private void finish(String id, boolean ok) {
@@ -207,10 +207,21 @@ final class AudioConverter {
                 total += p[0].length();
             }
             final boolean[] goesOn = {false};
-            final Synth synth = (piece, wav, attempts) -> {
+            final Synth synth = (piece, wav, attempts, stopsAllowed) -> {
                 String why = null;
-                for (int attempt = 1; attempt <= attempts && !job.isCancelled(); attempt++) {
-                    if (attempt > 1) {
+                int stops = 0;
+                boolean stopped = false;
+                for (int attempt = 1; (attempt <= attempts || stopped) && !job.isCancelled(); attempt++) {
+                    if (stopped) {
+                        // A screen reader stops the speech of every app when it goes on to the next item, this piece too.
+                        // Nothing is wrong with the piece: it is asked for again, as often as it takes.
+                        attempt--;
+                        stopped = false;
+                        if (++stops >= stopsAllowed) {
+                            return why;
+                        }
+                        Thread.sleep(Math.min(1000L, 150L * stops));
+                    } else if (attempt > 1) {
                         // Growing waits: an engine that is loading a voice again is ready by then.
                         Thread.sleep(Math.min(8000L, 1000L << (attempt - 2)));
                     }
@@ -229,6 +240,7 @@ final class AudioConverter {
                     }
                     RHVoiceService.takeLastFailure();
                     RHVoiceService.takePieceLost();
+                    RHVoiceService.takePieceStopped();
                     if (tts.synthesizeToFile(piece, params, wav, id) != TextToSpeech.SUCCESS) {
                         pending[0] = null;
                         why = "refused by Android's speech service";
@@ -247,6 +259,7 @@ final class AudioConverter {
                             return null;
                         }
                         if (lost) {
+                            stopped = RHVoiceService.takePieceStopped();
                             why = "done, but its sound is missing";
                             continue;
                         }
@@ -256,6 +269,7 @@ final class AudioConverter {
                         continue;
                     }
                     String engine = RHVoiceService.takeLastFailure();
+                    stopped = outcome[0] != null && outcome[0].startsWith(STOPPED);
                     why = outcome[0] + (engine != null ? "; engine: " + engine : "");
                 }
                 return why == null ? "cancelled" : why;
@@ -269,27 +283,32 @@ final class AudioConverter {
                     String piece = parts.get(i)[0];
                     File wav = new File(dir, "s.wav");
                     goesOn[0] = GOES_ON.equals(parts.get(i)[1]);
-                    String why = synth.speak(piece, wav, PIECE_ATTEMPTS);
+                    String why = synth.speak(piece, wav, PIECE_ATTEMPTS, STOPS_OF_A_PIECE);
                     if (why == null) {
                         encoder.add(handOver(wav, dir, ++seq));
                     } else if (!job.isCancelled()) {
-                        // The piece keeps failing: its sentences one by one, then each without symbols; a sentence
-                        // that still fails is left out and reported, the rest of the text is still converted.
-                        for (String sentence : sentences(piece)) {
-                            if (job.isCancelled()) {
-                                break;
-                            }
-                            String why2 = synth.speak(sentence, wav, 2);
+                        // It was stopped again and again, or fails: its sentences one by one, which are soon said; one that
+                        // fails without its symbols, then in halves, so at most a single word is left out and reported.
+                        java.util.ArrayDeque<String> todo = new java.util.ArrayDeque<>(sentences(piece));
+                        while (!todo.isEmpty() && !job.isCancelled()) {
+                            String sentence = todo.poll();
+                            String why2 = synth.speak(sentence, wav, 2, Integer.MAX_VALUE);
                             if (why2 != null && !job.isCancelled()) {
                                 String plain = plain(sentence);
                                 if (!plain.isEmpty() && !plain.equals(sentence)) {
-                                    why2 = synth.speak(plain, wav, 2) == null ? null : why2;
+                                    why2 = synth.speak(plain, wav, 2, Integer.MAX_VALUE) == null ? null : why2;
                                 }
                             }
                             if (why2 == null) {
                                 encoder.add(handOver(wav, dir, ++seq));
                             } else if (!job.isCancelled()) {
-                                leftOut.append("- \"").append(sentence).append("\": ").append(why2).append('\n');
+                                String[] halves = halves(sentence);
+                                if (halves != null) {
+                                    todo.addFirst(halves[1]);
+                                    todo.addFirst(halves[0]);
+                                } else {
+                                    leftOut.append("- \"").append(sentence).append("\": ").append(why2).append('\n');
+                                }
                             }
                         }
                     }
@@ -355,9 +374,28 @@ final class AudioConverter {
         }
     }
 
+    private static final String STOPPED = "stopped";
+    /** After so many stops a piece is said sentence by sentence: a short one is ready before the next stop. */
+    private static final int STOPS_OF_A_PIECE = 4;
+
+    /** {@code text} cut at the space nearest its middle; null for a single word. */
+    static String[] halves(String text) {
+        String t = text.trim();
+        int cut = -1;
+        for (int i = 1; i < t.length() - 1; i++) {
+            if (Character.isWhitespace(t.charAt(i)) && (cut < 0 || Math.abs(t.length() / 2 - i) < Math.abs(t.length() / 2 - cut))) {
+                cut = i;
+            }
+        }
+        return cut < 0 ? null : new String[]{t.substring(0, cut).trim(), t.substring(cut).trim()};
+    }
+
     private interface Synth {
-        /** Null when {@code text} was spoken into {@code wav}; otherwise why it was not. */
-        String speak(String text, File wav, int attempts) throws Exception;
+        /**
+         * Null when {@code text} was spoken into {@code wav}; otherwise why it was not. {@code stopsAllowed}: how often it may be
+         * stopped by the speech of another app, which is no failed attempt.
+         */
+        String speak(String text, File wav, int attempts, int stopsAllowed) throws Exception;
     }
 
     /** Moves a spoken piece aside for the encoder, so the engine can write the next one (copied if it cannot move). */

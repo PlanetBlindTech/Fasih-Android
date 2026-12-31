@@ -88,6 +88,15 @@ final class NeuralEngine {
         }
     }
 
+    /** Khaled Neural: {@code letter} is held longer, and at least {@code frames} of the model; null: none. */
+    synchronized void holdLetter(String letter, float times, float frames) {
+        if (handle != 0 && !speaking && !java.util.Objects.equals(letter, held)) {
+            holdLetter(handle, letter, times, frames);
+            held = letter;
+        }
+    }
+
+    private String held;
     private String guestKey;
     private int guestSpeaker;
 
@@ -132,6 +141,11 @@ final class NeuralEngine {
         return said == null ? "" : new String(said, java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    /** Tiny Voca voices with a reader of letters (Hebrew): the scores of each letter (see TinyHebrew.Letters), or null. */
+    synchronized float[] letters(int[] ids) {
+        return handle == 0 ? null : letters(handle, ids);
+    }
+
     synchronized void cancel() {
         if (handle != 0) {
             cancel(handle);
@@ -170,11 +184,15 @@ final class NeuralEngine {
 
     private static native int ready(long handle, int speaker);
 
+    private static native int holdLetter(long handle, String letter, float times, float frames);
+
     private static native int guest(long handle, float[] frames, float gain);
 
     private static native String lastError(long handle);
 
     private static native byte[] sounds(long handle, String language, String text, boolean names);
+
+    private static native float[] letters(long handle, int[] ids);
 
     private static native int speak(long handle, String text, int speaker, float speed, float pitch, float maxPace,
                                     float denoise, int rate, int hold, Sink sink);

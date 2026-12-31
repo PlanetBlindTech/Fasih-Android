@@ -654,7 +654,7 @@ public final class VoiceManagerHelper {
     }
 
     /**
-     * Deletes a voice: DELETE_OK, DELETE_ERR_LAST_ARABIC (the only Arabic voice stays) or DELETE_ERR_FAILED. Settings that pointed at the voice move to another installed voice.
+     * Deletes a voice: DELETE_OK, DELETE_ERR_LAST_ARABIC (the last Arabic voice of any kind stays) or DELETE_ERR_FAILED. Settings that pointed at the voice move to another installed voice.
      */
     public static int deleteVoice(Context context, VoiceCatalogData.LanguageSpec languageSpec, VoiceCatalogData.VoiceSpec voiceSpec) {
         if (context == null || languageSpec == null || voiceSpec == null) {
@@ -663,13 +663,13 @@ public final class VoiceManagerHelper {
         if (CadenceVoices.isCadence(voiceSpec)) {
             return DELETE_ERR_FAILED;
         }
+        if (isLastArabic(context, voiceSpec)) {
+            return DELETE_ERR_LAST_ARABIC;
+        }
         if (NeuralVoices.isNeural(voiceSpec)) {
             NeuralVoices.Spec neural = NeuralVoices.find(voiceSpec.id);
             return (neural.added != null ? AddedVoices.delete(context, neural.added.key) : NeuralPackage.delete(context, neural.pack))
                     ? DELETE_OK : DELETE_ERR_FAILED;
-        }
-        if (languageSpec.isArabic && CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) <= 1) {
-            return DELETE_ERR_LAST_ARABIC;
         }
         File folder = VoiceCatalog.getVoiceFolder(context, voiceSpec);
         // Settings store the engine's name of a voice, which can differ from its catalog id.
@@ -683,6 +683,46 @@ public final class VoiceManagerHelper {
         reconcilePreferencesAfterDelete(context, voiceSpec, engineName);
         notifyEngineReload(context);
         return DELETE_OK;
+    }
+
+    /** Whether no Arabic voice of any kind, a package's included, would be left without {@code voiceSpec}. */
+    static boolean isLastArabic(Context context, VoiceCatalogData.VoiceSpec voiceSpec) {
+        final NeuralVoices.Spec neural = NeuralVoices.isNeural(voiceSpec) ? NeuralVoices.find(voiceSpec.id) : null;
+        return noArabicWithout(context, voice -> {
+            if (neural == null) {
+                return !NeuralVoices.isOutsideEngine(voice.engineName) && voiceSpec.id.equalsIgnoreCase(voice.folderId);
+            }
+            NeuralVoices.Spec other = NeuralVoices.find(voice.engineName);
+            return other != null && (neural.added != null ? other.added != null && other.added.key.equals(neural.added.key)
+                    : other.pack.equals(neural.pack));
+        });
+    }
+
+    /** The same for a whole package; the voices the person added to it go with it. */
+    static boolean isLastArabic(Context context, VoicePackage pack) {
+        final java.util.Set<String> members = new java.util.HashSet<>();
+        for (VoicePackage.Member member : pack.members(context)) {
+            members.add(member.id);
+        }
+        return noArabicWithout(context, voice -> {
+            NeuralVoices.Spec neural = NeuralVoices.find(voice.engineName);
+            return members.contains(voice.engineName) || neural != null && NeuralPackage.id(neural.pack).equals(pack.id());
+        });
+    }
+
+    private interface Goes {
+        boolean test(VoiceCatalog.InstalledVoice voice);
+    }
+
+    private static boolean noArabicWithout(Context context, Goes goes) {
+        boolean any = false;
+        for (VoiceCatalog.InstalledVoice voice : VoiceCatalog.getInstalledArabicVoices(context)) {
+            if (!goes.test(voice)) {
+                return false;
+            }
+            any = true;
+        }
+        return any;                                     // nothing Arabic is there: nothing to keep
     }
 
     /** Points the default voices and the number / emoji voices away from a deleted voice. */
@@ -928,11 +968,6 @@ public final class VoiceManagerHelper {
                 player.setOnPreparedListener(prepared -> {
                     if (mediaPlayer == prepared && voice.id.equals(playingVoiceId)) {
                         prepared.start();
-                    } else {
-                        try {
-                            prepared.release();
-                        } catch (Throwable ignored) {
-                        }
                     }
                 });
                 player.setOnCompletionListener(done -> {
@@ -1032,19 +1067,8 @@ public final class VoiceManagerHelper {
             pendingTtsVoiceId = null;
             pendingTtsLangId = null;
             currentUtteranceId = null;
-            if (mediaPlayer != null) {
-                try {
-                    if (mediaPlayer.isPlaying()) {
-                        mediaPlayer.stop();
-                    }
-                } catch (Throwable ignored) {
-                }
-                try {
-                    mediaPlayer.release();
-                } catch (Throwable ignored) {
-                }
-                mediaPlayer = null;
-            }
+            SamplePlayers.letGo(mediaPlayer);
+            mediaPlayer = null;
             if (tts != null && ttsReady) {
                 try {
                     tts.stop();

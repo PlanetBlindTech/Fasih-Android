@@ -28,10 +28,19 @@ final class PhononCatalog {
         final long[] urlSize;
         /** How long its voices speak the language's sample sentence, the middle of them all: the pace of an added voice is told by it. */
         final double sampleSeconds;
+        /** What the online catalogue says of a package it added or renewed ({@link PublishedVoices}); null for one that is as it came with the app. */
+        final PublishedVoices.More more;
 
         Pack(String code, String language, String sha256, long size, String recipeSha, long recipeSize, String entry,
              Object... model) {
-            sampleSeconds = Double.parseDouble(SAMPLE_SECONDS.split(code + "=")[1].split(" ")[0]);
+            this(Double.parseDouble(SAMPLE_SECONDS.split(code + "=")[1].split(" ")[0]), null, code, language, sha256, size, recipeSha,
+                    recipeSize, entry, model);
+        }
+
+        Pack(double sampleSeconds, PublishedVoices.More more, String code, String language, String sha256, long size, String recipeSha,
+             long recipeSize, String entry, Object... model) {
+            this.sampleSeconds = sampleSeconds;
+            this.more = more;
             this.recipeSha = recipeSha;
             this.recipeSize = recipeSize;
             this.entry = entry;
@@ -55,7 +64,9 @@ final class PhononCatalog {
             + "ko=2.35 ja=2.96";
 
     /** By language code, in the order of the lists. */
-    static final Map<String, Pack> PACKS = new LinkedHashMap<>();
+    static volatile Map<String, Pack> PACKS = new LinkedHashMap<>();
+    /** Those that came with the app. */
+    static final Map<String, Pack> BUILT_IN = PACKS;
 
     static {
         add("ar", "Arabic", "ca2bd92d8cd921799648dff4b8b678579c3e71895f621a2f27c7972734848f24", 121125184L,
@@ -139,10 +150,33 @@ final class PhononCatalog {
     /** {language code, id, name, Arabic name, "f" or "m", country or "*" for a character's voice, speed} of every voice. */
     static List<String[]> voices() {
         List<String[]> out = new ArrayList<>();
+        Map<String, Pack> packs = PACKS;
+        for (String[] line : builtInVoices()) {
+            if (packs.get(line[0]).more == null) {
+                out.add(line);
+            }
+        }
+        for (Pack p : packs.values()) {
+            if (p.more != null) {
+                out.addAll(p.more.lines);
+            }
+        }
+        return out;
+    }
+
+    static List<String[]> builtInVoices() {
+        List<String[]> out = new ArrayList<>();
         for (String line : VOICES.split("\n")) {
             out.add(line.split("\\|", -1));
         }
         return out;
+    }
+
+    /** The app's packages with those the online catalogue renewed in their place, and the ones it added after them. */
+    static void publish(Map<String, Pack> published) {
+        Map<String, Pack> all = new LinkedHashMap<>(BUILT_IN);
+        all.putAll(published);
+        PACKS = all;
     }
 
     /** The last column is the voice's length of a text against the others', measured: it speaks that much faster. */

@@ -2,13 +2,13 @@
 
 BARQ is a fast Arabic diacritization (Tashkeel) library developed by [PlanetBlindTech](https://github.com/PlanetBlindTech) with assistance from [Riad Assoum](https://github.com/riadassoum) for screen readers and Arabic TTS pipelines.
 
-It combines a statistical and morphological decoder with a quantized neural model (`LightningBiIrab`) in a single 5.13 MB model file (`models/barq.tash`).
+It combines a statistical and morphological decoder with a quantized neural model (`LightningBiIrab`) in a single 2.73 MB model file (`models/barq.tash`).
 
 ## Highlights
 
-- **High speed:** Sustains 85K–88K words/s on a single thread and 250K–330K+ words/s multi-threaded, with ~25 ms warm model load time and ~15–18 MB steady RAM.
-- **Compact model:** Ships as a single model (`models/barq.tash`) covering 372,732 indexed words plus OOV and morphological analysis.
-- **Cross-platform:** Prebuilt binaries and wrappers for Linux, Windows, Android, Python, and C/C++.
+- **High speed:** Sustains 162K–170K words/s on a single thread and 520K–630K+ words/s multi-threaded, with ~16–19 ms warm model load time and ~19.6 MB steady RAM (15.5 MB private).
+- **Compact model:** Ships as a single 2.73 MB model (`models/barq.tash`) covering 372,859 indexed words plus OOV, morphological derivation, and a neural reading head.
+- **Cross-platform:** Prebuilt binaries and wrappers for Linux, Windows, Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`), Python, and C/C++.
 
 ## Usage
 
@@ -133,11 +133,6 @@ gcc -O2 -Wall -Wextra -Icpp/include tests/test_c_api.c linux/libbarq.so -Wl,-rpa
 pytest -v tests/test_barq.py
 ```
 
-Verified local test results:
-
-- **C API (`tests/test_c_api.c`):** Passed (`barq_*` and `tashkeel_*` symbols, `barq_diacritize_into` buffer bounds, `barq_diacritize_ex` / `style_flags`, weights, null guards, `vocab=372732`).
-- **Model & Python/CLI suite (`tests/test_barq.py`):** All 10 tests passed (`models/barq.tash` `method=4` parallel-streamed container, CRC-32 `0x3658cd07` integrity, Python wrapper, mixed-text preservation, per-call thread-safe options, style flags & diptotes, UTF-16/emoji parity, morphological checks, CLI `--text`/`stdin`/`--file`/`--bench`, and bit-exact SHA-256 determinism across 1, 2, 4, and 8 threads).
-
 ## Benchmarks
 
 ### Speed
@@ -146,32 +141,43 @@ Reference throughput measured on Windows x86_64 AVX2 (varies by hardware, therma
 
 | Target | Workload | 1 Thread | 4 Threads | 8 Threads |
 |---|---|---|---|---|
-| CLI (`barq.exe`) | Mixed Arabic benchmark (`arabic_bench.txt`) | 84,790 words/s | 257,894 words/s | 329,326 words/s |
-| Python (`barq.dll`) | Mixed Arabic benchmark (`arabic_bench.txt`) | 79,100 words/s | 225,670 words/s | 315,343 words/s |
+| CLI (`barq.exe`) | Mixed Arabic benchmark (`arabic_bench.txt`) | 170,183 words/s | 523,534 words/s | 633,151 words/s |
+| Python (`barq.dll`) | Mixed Arabic benchmark (`arabic_bench.txt`) | 162,000 words/s | 558,339 words/s | 620,257 words/s |
 
-Model warm load time: ~25 ms (`barq.exe` steady RAM: `18.20 MB` working set / `14.66 MB` private; peak load RAM: `27.46 MB`).
+Model warm load time: ~16–19 ms (`barq.exe` steady RAM: `19.6 MB` working set / `15.5 MB` private; peak load RAM: `23.4 MB`).
 
 ### Accuracy
 
-Default orthography enforces consistent lunar-lam sukun (`الْ`); pass `BARQ_STYLE_LUNAR_SUKUN_STRIP` (`style_flags=2`) to strip it for mixed-style classical benchmarks such as Tigre.
+#### `text2tashkeel` (T2T) Benchmark Suite
+
+Evaluated using the [TigreGotico/text2tashkeel](https://github.com/TigreGotico/text2tashkeel) benchmark suite (5 non-Quran datasets, overlap-filtered, capped at 600 evenly sampled sentences for sets above 2,000 sentences, 7-word Quranic quotations excluded, and liaison-neutral scoring where a sukun or liaison vowel before `الـ` counts equally):
+
+| Subset | Domain | Sentences | Scored Words | Word Acc | Inside Err | Ending Err | DER |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `catt-gt` | Modern MSA | 742 | 11,053 | 90.97% | 5.13% | 5.00% | 3.16% |
+| `wikinews-2024-any-reference` | Modern News (Multi-ref) | 356 | 9,081 | 93.71% | 3.52% | 3.12% | 1.99% |
+| `wikinews-2014-clean` | Modern News | 274 | 10,017 | 90.49% | 5.31% | 5.81% | 3.35% |
+| `clartts-test` | Classical Speech | 197 | 1,596 | 89.97% | 5.14% | 6.64% | 4.25% |
+| `ours-test-sample` | Classical Arabic | 599 | 6,458 | 94.81% | 2.99% | 2.82% | 2.14% |
+| **MODERN (3 sets)** | Modern Standard Arabic | **1,372** | **30,151** | **91.64%** | **4.71%** | **4.70%** | **2.86%** |
+| **CLASSICAL (2 sets)** | Classical Arabic | **796** | **8,054** | **93.85%** | **3.41%** | **3.58%** | **2.56%** |
+| **ALL (5 sets)** | Combined MSA + Classical | **2,168** | **38,205** | **92.10%** | **4.43%** | **4.47%** | **2.80%** |
+
+#### Detailed Dataset Benchmarks
+
+Default orthography enforces full MSA conventions: lunar-lam sukun (`الْ`), lower-hamza kasra (`إِ`), and liaison vowels; pass `BARQ_STYLE_LUNAR_SUKUN_STRIP` (`style_flags=2`) and/or `BARQ_STYLE_ILTIQA_KEEP_SUKUN` (`style_flags=16`) for benchmarks omitting them.
 
 | Dataset | Domain | Words | DER | WER | WER (No-End) | Irab Error |
 |---|---|---|---|---|---|---|
-| Fadel (Parquet) | Classical Arabic (298 passages) | 43,652 | 2.963% | 7.791% | 4.893% | 4.183% |
-| AliOsm Test | Classical Arabic | 107,276 | 2.435% | 7.286% | 4.119% | 4.024% |
-| Tigre Val-5k (`STRIP`) | Classical Hadith & Fiqh | 58,389 | 3.439% | 11.452% | 7.652% | 5.051% |
-| Tigre Test-5k (`STRIP`) | Classical Hadith & Fiqh | 57,983 | 3.608% | 11.969% | 8.170% | 5.058% |
-| WikiNews 2014 | Modern News | 16,206 | 3.141% | 11.669% | 5.109% | 7.695% |
-| WikiNews 2014 (Multi-ref) | Modern News | 16,206 | 3.049% | 11.385% | 4.893% | 7.608% |
-| WikiNews 2024 (Multi-ref) | Modern News | 9,082 | 7.789% | 34.651% | 31.722% | 4.823% |
-| WikiNews 2024 (Conv-Neutral) | Modern News | 9,082 | 2.064% | 8.236% | 3.887% | 4.823% |
-| I'rab Gold Test (ALL) | MSA + Tech (2,000 sents) | 18,912 | 2.630% | 10.549% | 8.407% | 3.093% |
-| I'rab Gold Test (MSA) | Modern Standard Arabic (1,000 sents) | 9,325 | 2.597% | 10.756% | 8.311% | 3.399% |
-| I'rab Gold Test (TECH) | Software & Tech UI (1,000 sents) | 9,587 | 2.664% | 10.347% | 8.501% | 2.795% |
-| Grammar Stress Suite | Targeted Arabic Grammar | 757 | 1.829% | 6.341% | 3.435% | 3.831% |
-| Unified 5-Set Total (Default) | MSA + Classical (11,142 sents) | 157,866 | 4.516% | 16.194% | 12.138% | 5.574% |
-| Unified 6-Set Total (Default) | MSA + Classical + Fadel (11,440 sents) | 201,518 | 4.203% | 14.374% | 10.568% | 5.273% |
-| Unified 6-Set (Conv-Neutral) | MSA + Classical + Fadel | 201,518 | 3.852% | 13.084% | 9.204% | 5.217% |
+| Fadel (Parquet) (`KEEP_SUKUN`) | Classical Arabic (298 passages) | 43,652 | 3.263% | 9.217% | 6.382% | 4.128% |
+| AliOsm Test (`KEEP_SUKUN`) | Classical Arabic | 107,276 | 2.673% | 8.569% | 5.498% | 3.874% |
+| Tigre Test-5k (`STRIP \| KEEP_SUKUN`) | Classical Hadith & Fiqh | 57,983 | 3.303% | 11.455% | 8.326% | 4.063% |
+| WikiNews 2014 (Default) | Modern News | 16,206 | 2.794% | 10.476% | 4.461% | 7.317% |
+| WikiNews 2014 (`KEEP_SUKUN`) | Modern News | 16,206 | 2.530% | 9.193% | 4.461% | 6.034% |
+| WikiNews 2024 (Conv-Neutral) | Modern News | 9,082 | 1.676% | 6.571% | 3.643% | 3.203% |
+| I'rab Gold Test (ALL) | MSA + Tech (2,000 sents) | 18,912 | 1.917% | 8.016% | 6.816% | 1.755% |
+| Grammar Stress Suite (`KEEP_SUKUN`) | Targeted Arabic Grammar | 757 | 1.682% | 5.945% | 2.114% | 4.624% |
+| Unified 6-Set (Conv-Neutral) | MSA + Classical + Fadel | 201,518 | 3.770% | 13.386% | 9.497% | 4.981% |
 
 ## Documentation
 

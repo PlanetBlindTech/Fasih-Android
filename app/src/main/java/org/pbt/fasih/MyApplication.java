@@ -20,6 +20,7 @@ public final class MyApplication extends Application {
         // logged and skipped, and the crash reporter, set up first, keeps the report for the next launch.
         step("crash reporter", () -> CrashReporter.initialize(this));
         step("cache", () -> FasihCache.setApp(this));
+        step("published voices", () -> PublishedVoices.start(this));
         step("text rules", () -> AddonText.init(this));
         step("diagnostics", () -> FasihDiagnostics.recordPreviousNativeExit(this));
         step("colors", () -> DynamicColors.applyToActivitiesIfAvailable(this));
@@ -38,6 +39,7 @@ public final class MyApplication extends Application {
                 DictionaryManager.loadDefault(this);
                 DictionaryManager.initEmojiAsync(this);
                 step("text rules (tables)", () -> AddonText.preload(this));
+                step("published voices", () -> PublishedVoices.refreshIfStale(this));
                 step("added voices", () -> AddedVoices.settle(this));
                 if (BuildConfig.DEBUG) {
                     Log.d(TAG, "Background preloading completed successfully");

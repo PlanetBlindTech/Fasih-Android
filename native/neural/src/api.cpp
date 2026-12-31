@@ -12,6 +12,7 @@
 #include "frontend.h"
 #include "phonon.h"
 #include "shape.h"
+#include "letters.h"
 #include "tiny.h"
 #include "vocoder.h"
 
@@ -26,6 +27,7 @@ struct fn_engine {
   std::unique_ptr<Phonon> phonon;                      // instead of the three above
   std::unique_ptr<Tiny> tiny;                          // or this one
   std::unique_ptr<Sounds> sounds;                      // and its reader, when it brings one
+  std::unique_ptr<Letters> letters;                    // or the reader of its letters (Hebrew)
   int speakers() const { return tiny ? tiny->speakers() : phonon ? phonon->speakers() : voice->speakers(); }
   int tokens() const { return tiny ? tiny->tokens() : phonon ? phonon->tokens() : voice->tokens(); }
   int rate() const { return tiny ? tiny->rate() : phonon ? phonon->rate() : vocoder->rate(); }
@@ -39,6 +41,8 @@ struct fn_engine {
   struct Speaker { float gain_db; std::vector<std::pair<float, float>> pitch; float pace{1.0f}; float tone[3]{0, 0, 0}; };
   std::vector<Speaker> people;
   float pace_scale{1.0f};
+  int32_t held{-1};                                    // see fn_hold_letter
+  float longer{1.0f}, least{0.0f};
 };
 
 namespace {
@@ -50,8 +54,9 @@ void put_error(char* err, size_t n, const char* s) {
 // The last steps before the listener: speed, pitch, rate, level, and when to begin.
 class Tail {
  public:
-  Tail(fn_sound cb, void* user, const fn_params& p, int from, double seconds)
-      : cb_(cb), user_(user), hold_(p.hold), all_(seconds / p.tempo), begun_(std::chrono::steady_clock::now()) {
+  // phonon: makes its sound step by step, each at the same cost
+  Tail(fn_sound cb, void* user, const fn_params& p, int from, double seconds, const Phonon* phonon = nullptr)
+      : cb_(cb), user_(user), phonon_(phonon), tempo_(p.tempo), hold_(p.hold), all_(seconds / p.tempo), begun_(std::chrono::steady_clock::now()) {
     const int to = p.rate ? p.rate : from;
     rate_ = to;
     const double stretch = double(p.tempo) / p.pitch, step = double(p.pitch) * from / to;
@@ -77,11 +82,19 @@ class Tail {
   bool safe() const {
     const double ready = double(held_.size()) / rate_;
     if (ready <= 0) return false;
+    // Phonon: what a step takes is known, also from the texts before, so the time before the first one (reading the text)
+    // does not count as if it came again with every step. Enough is what lasts until the next step and makes up for the rest.
+    if (phonon_ && phonon_->step() > 0) {
+      const double next = 1.5 * phonon_->step(), cost = next * tempo_ * phonon_->rate() / phonon_->frame();
+      return ready >= next + std::max(0.0, all_ - ready) * std::max(0.0, cost - 1.0);
+    }
     const double cost = 1.5 * std::chrono::duration<double>(std::chrono::steady_clock::now() - begun_).count() / ready;
     return cost <= 1.0 || ready >= (all_ - ready) * (cost - 1.0) + 0.02;
   }
   fn_sound cb_;
   void* user_;
+  const Phonon* phonon_;
+  double tempo_;
   int hold_, rate_;
   double all_;
   std::chrono::steady_clock::time_point begun_;
@@ -304,6 +317,7 @@ fn_engine* fn_create(const char* voice_path, const char* vocoder_path, const fn_
     if (kind && std::string(kind) == "tiny") {
       e->tiny.reset(new Tiny(*e->voice_file, *e->kernels));
       if (e->voice_file->text("es.dicts")) e->sounds.reset(new Sounds(*e->voice_file));
+      if (e->voice_file->text("letters.count")) e->letters.reset(new Letters(*e->voice_file, *e->kernels));
       read_measures(*e);
       e->pool.reset(new Pool(o && o->threads ? o->threads : phonon_threads(e->kernels)));
       e->scratch.resize(size_t(e->pool->threads()));
@@ -368,6 +382,28 @@ int fn_sounds(const fn_engine* e, const char* language, const char* utf8, int na
     return FN_E_FILE;
   } catch (...) {
     return FN_E_INTERNAL;
+  }
+}
+
+int fn_letters(fn_engine* e, const int32_t* ids, int count, float* out, int max) {
+  if (!e || !ids || count < 1 || max < 0 || (max && !out)) return FN_E_ARG;
+  if (!e->letters) return FN_E_FILE;
+  const uint32_t ticket = e->cancel.load(std::memory_order_relaxed);
+  std::lock_guard<std::mutex> only_one(e->speaking);
+  const int n = e->letters->width();
+  if (count > e->letters->longest()) return fail(e, FN_E_ARG, "the text is too long");
+  if (max < count * n) return n;
+  for (int i = 0; i < count; ++i)
+    if (ids[i] < 0 || ids[i] >= e->letters->alphabet()) return fail(e, FN_E_ARG, "a letter the reader does not have");
+  try {
+    Work w{e->kernels, e->pool.get(), &e->scratch, &e->cancel, ticket};
+    return e->letters->run(ids, count, out, w) ? n : int(FN_STOPPED) - 1;    // 0: stopped
+  } catch (const std::bad_alloc&) {
+    return fail(e, FN_E_MEMORY, "not enough memory");
+  } catch (const std::exception& x) {
+    return fail(e, FN_E_INTERNAL, x.what());
+  } catch (...) {
+    return fail(e, FN_E_INTERNAL, "unknown error");
   }
 }
 
@@ -489,12 +525,12 @@ fn_status fn_speak(fn_engine* e, const int32_t* ids, int count, const fn_params*
     }
     if (e->phonon) {
       q.tempo = std::min(std::max(q.tempo * q.pace, 0.25f), 8.0f);
-      Tail tail(cb, user, q, e->rate(), double(e->phonon->estimate(ids, count)) / e->rate());
+      Tail tail(cb, user, q, e->rate(), double(e->phonon->estimate(ids, count)) / e->rate(), e->phonon.get());
       Sink sink(tail, q.gain, q.trim != 0, e->rate(), e->rate());
       const bool all = e->phonon->speak({ids, count, q.speaker, q.temperature, q.seed}, [&](std::vector<float>& x, bool) { return sink.put(x); }, w);
       return all && !w.stopped() && sink.end() ? FN_OK : FN_STOPPED;
     }
-    const Request r{ids, count, q.speaker, q.pace, q.pitch_mul, q.pitch_add};
+    const Request r{ids, count, q.speaker, q.pace, q.pitch_mul, q.pitch_add, e->held, e->longer, e->least};
     const int frames = e->voice->begin(r, w);
     if (w.stopped()) return FN_STOPPED;
     for (int i = 0; i < count; ++i) e->token_samples[size_t(i)] = e->voice->durations()[size_t(i)] * e->vocoder->hop();
@@ -549,7 +585,7 @@ fn_status fn_ready(fn_engine* e, int speaker) {
       std::vector<int32_t> samples;
       return e->tiny->speak({ids, 3, speaker, 1.0f, 0.0f, 1.0f, 0, true}, sound, samples, w) ? FN_OK : FN_STOPPED;
     }
-    e->phonon->prepare(speaker, w);
+    e->phonon->warm(speaker, w);
     return w.stopped() ? FN_STOPPED : FN_OK;
   } catch (const std::bad_alloc&) {
     return fail(e, FN_E_MEMORY, "not enough memory");
@@ -557,6 +593,21 @@ fn_status fn_ready(fn_engine* e, int speaker) {
     return fail(e, FN_E_INTERNAL, x.what());
   } catch (...) {
     return fail(e, FN_E_INTERNAL, "unknown error");
+  }
+}
+
+fn_status fn_hold_letter(fn_engine* e, const char* utf8, float times, float frames) {
+  if (!e) return FN_E_ARG;
+  std::lock_guard<std::mutex> only_one(e->speaking);
+  if (!utf8) { e->held = -1; return FN_OK; }
+  if (!in_range(times, 0.5f, 3.0f) || !in_range(frames, 0.0f, 20.0f)) return fail(e, FN_E_ARG, "a value is out of range");
+  try {
+    const int32_t id = e->front ? e->front->letter(utf8) : -1;
+    if (id < 0) return fail(e, FN_E_ARG, "a letter the voice does not have");
+    e->held = id; e->longer = times; e->least = frames;
+    return FN_OK;
+  } catch (...) {
+    return fail(e, FN_E_MEMORY, "not enough memory");
   }
 }
 

@@ -197,6 +197,20 @@ public final class BilingualHelper {
         return value;
     }
 
+    /** No voice but the Arabic one reads the Latin letters: none other is there, or an app asked for it by name. */
+    private static boolean onlyArabicVoice(RHVoiceService service) {
+        try {
+            String voice = VoiceSelectorHelper.resolveVoice(service, null);
+            if (!isArabicVoice(service, voice) || VoiceCatalog.isBilingualVoice(service, voice)) {
+                return false;
+            }
+            String other = VoiceSelectorHelper.resolveSecondaryVoice(service);
+            return VoiceSelectorHelper.requestReadsAll() || other == null || other.isEmpty();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /**
      * Prepares a chunk of mixed text: Arabic parts are normalized and
      * diacritized, Latin parts keep their characters (protected from the
@@ -221,6 +235,9 @@ public final class BilingualHelper {
         }
         // °C and currency codes in Arabic text, before the Latin letters go to the other voice
         prepared = AddonNumbers.preLatin(prepared);
+        if (service != null && hasLatin(prepared) && onlyArabicVoice(service) && !numbersHaveVoice(service)) {
+            prepared = AddonNumbers.arabicDayPart(prepared);
+        }
         boolean digitsForSecondary = shouldKeepDigitsForSecondary(service);
 
         boolean diacritize = true;
@@ -247,10 +264,6 @@ public final class BilingualHelper {
                 }
             } catch (Throwable ignored) {
             }
-        }
-        if (!AUTO.equalsIgnoreCase(numberVoice) && isArabicVoice(service, numberVoice)
-                && NumberRoutingHelper.latinContext(prepared)) {
-            numberVoice = AUTO;
         }
         if (!AUTO.equalsIgnoreCase(numberVoice)) {
             prepared = AddonNumbers.codesApart(AddonNumbers.dashChains(prepared));
@@ -358,7 +371,7 @@ public final class BilingualHelper {
             if (slot.isArabic && hasArabic(words) && !besideNumber(segments, i)) {
                 try {
                     String after = i + 1 < res.length && segments.get(i + 1).text != null ? segments.get(i + 1).text : "";
-                    words = NumberGrammar.inContext(before.toString().replaceFirst("(?<=\\S)\\s*[-–]\\s*$", " إلى "), slot.text, after);
+                    words = NumberGrammar.inContext(RegexCache.of("(?<=\\S)\\s*[-–]\\s*$").matcher(before.toString()).replaceFirst(" إلى "), slot.text, after);
                 } catch (Throwable ignored) {
                     words = slot.text;
                 }
@@ -385,7 +398,7 @@ public final class BilingualHelper {
         if (slot == null || !slot.isArabic || !hasArabic(slot.text)) {
             return null;
         }
-        String[] words = slot.text.trim().split("\\s+");
+        String[] words = RegexCache.of("\\s+").split(slot.text.trim());
         int from = Math.max(0, words.length - 2);
         return String.join(" ", java.util.Arrays.copyOfRange(words, from, words.length));
     }
@@ -399,7 +412,7 @@ public final class BilingualHelper {
         if (slot == null || !slot.isArabic || !hasArabic(slot.text)) {
             return null;
         }
-        String[] words = slot.text.trim().split("\\s+");
+        String[] words = RegexCache.of("\\s+").split(slot.text.trim());
         return String.join(" ", java.util.Arrays.copyOfRange(words, 0, Math.min(2, words.length)));
     }
 
@@ -415,9 +428,9 @@ public final class BilingualHelper {
             if (body.trim().isEmpty() || !diacritize || !hasArabic(body)) {
                 return FasihPrepHelper.arabicCore(service, piece, diacritize, pausal, false);
             }
-            int n = numberWords.split("\\s+").length;
+            int n = RegexCache.of("\\s+").split(numberWords).length;
             String out = FasihPrepHelper.arabicCore(service, body + " " + numberWords, true, pausal, false).trim();
-            String[] tokens = out.split("\\s+");
+            String[] tokens = RegexCache.of("\\s+").split(out);
             if (tokens.length > n) {
                 int lead = 0;
                 while (lead < body.length() && Character.isWhitespace(body.charAt(lead))) {
@@ -465,9 +478,9 @@ public final class BilingualHelper {
             if (body.isEmpty() || !diacritize) {
                 return FasihPrepHelper.arabicCore(service, piece, diacritize, pausal, atEnd);
             }
-            int n = numberWords.split("\\s+").length;
+            int n = RegexCache.of("\\s+").split(numberWords).length;
             String out = FasihPrepHelper.arabicCore(service, numberWords + " " + body, true, pausal, atEnd);
-            String[] tokens = out.trim().split("\\s+", n + 1);
+            String[] tokens = RegexCache.of("\\s+").split(out.trim(), n + 1);
             if (tokens.length == n + 1 && !loose(tokens[n]).isEmpty() && loose(tokens[n]).equals(loose(body))) {
                 return piece.substring(0, lead) + tokens[n];
             }
@@ -501,6 +514,21 @@ public final class BilingualHelper {
             this.segments = segments;
             this.primary = primary;
             this.unsplit = unsplit;
+        }
+    }
+
+    /** The words of a chunk whose preparation failed, for the main voice: heard rather than passed over. */
+    static PreparedChunk plainChunk(RHVoiceService service, String text, SynthesisParameters params) {
+        try {
+            String words = refusedFallback(NumberRoutingHelper.resolveAllSlots(UserDictEngine.resolveAllPlaceholders(text)));
+            String asked = params != null ? params.getVoiceProfile() : null;
+            String voice = asked != null && !asked.isEmpty() ? asked : VoiceSelectorHelper.resolveVoice(service, null);
+            if (words == null || words.trim().isEmpty()) {
+                return null;
+            }
+            return new PreparedChunk(java.util.Collections.singletonList(new PreparedSegment(words, voice, params)), voice, true);
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -572,7 +600,7 @@ public final class BilingualHelper {
                     between.append(segmentText);        // waits for the number after it
                     continue;
                 }
-                if (TIME_OF_DAY.matcher(bare).matches()) {
+                if (TIME_OF_DAY.matcher(bare).matches() && isArabicVoice(service, prepared.get(lastNumber).voice)) {
                     PreparedSegment num = prepared.get(lastNumber);
                     String word = finishForEngine(service, num.voice, timeOfDayWord(bare));
                     prepared.set(lastNumber, new PreparedSegment(num.text + " " + word, num.voice, num.params));
@@ -611,9 +639,8 @@ public final class BilingualHelper {
                 SynthesisParameters numberParams = isArabicVoice(service, voice)
                         ? params
                         : getSecondaryParameters(service, params);
-                if (!isArabicVoice(service, voice) && EnglishTimeReader.isEnglishVoice(service, voice)) {
-                    number = EnglishTimeReader.apply(number);
-                    number = NeuralVoices.find(voice) != null ? EnglishTimeReader.joined(number) : number;
+                if (!isArabicVoice(service, voice)) {
+                    number = prepareSecondaryText(service, voice, number, tags);     // its signs in that language too
                 }
                 String said = finishForEngine(service, voice, number);
                 PreparedSegment prev = lastNumber >= 0 && lastNumber == prepared.size() - 1 ? prepared.get(lastNumber) : null;
@@ -726,7 +753,7 @@ public final class BilingualHelper {
     }
 
     private static String timeOfDayWord(String bare) {
-        String w = bare.replaceAll("[.،,!؟?]$", "");
+        String w = RegexCache.of("[.،,!؟?]$").matcher(bare).replaceAll("");
         switch (w) {
             case "مساء":
             case "مساءا":
@@ -761,7 +788,7 @@ public final class BilingualHelper {
             "(?i)\\b((?:OTP|PIN|passcode|password|verification code|security code|code)\\s*(?:is|:)?\\s*)(\\d{4,8})(?!\\d|[.,]\\d)");
 
     static String codeDigits(String text) {
-        if (text == null || !hasDigit(text)) {
+        if (text == null || !hasDigit(text) || !PronunciationRules.on(PronunciationRules.CODES)) {
             return text;
         }
         java.util.regex.Matcher m = EN_CODE.matcher(text);
@@ -837,7 +864,7 @@ public final class BilingualHelper {
         // a neural or Cadence voice has its own dictionary, without the keys of the American English one for words spelled alike
         boolean outside = NeuralVoices.isOutsideEngine(voice);
         String letter = tags ? null : "French".equalsIgnoreCase(language) ? FrPrep.letterName(text)
-                : outside ? PhononText.letterName(text, language) : null;
+                : outside ? PhononText.letterName(text, language) : SymbolNames.addedLetterName(text, language);
         if (letter != null) {
             return letter;
         }
@@ -943,9 +970,11 @@ public final class BilingualHelper {
             if (lone != null && !lone.equals(text.trim())) {
                 resolved = lone;
             } else {
-                String named = SymbolNames.nameEmoji(service, text, language);
-                resolved = prepareSecondaryText(service, voice, NeuralVoices.isOutsideEngine(voice)
-                        ? SymbolReadingHelper.applyForeign(service, named, language) : named, false);
+                // letters that this voice does not read are announced here too: with nothing else in the text it was silent
+                String named = SymbolNames.nameEmoji(service, AddonText.announceOther(text,
+                        SymbolNames.name(SymbolNames.OTHER_LANGUAGE, language), BilingualSegmenter.scriptCode(language)), language);
+                resolved = prepareSecondaryText(service, voice, NeuralVoices.isOutsideEngine(voice) || text.trim().length() > 1
+                        ? SymbolReadingHelper.applyForeign(service, named, language, voice) : named, false);
             }
         }
         if (resolved == null || resolved.trim().isEmpty()) {
@@ -1029,6 +1058,33 @@ public final class BilingualHelper {
         return out.isEmpty() ? null : out;
     }
 
+    /**
+     * The sound of a chunk that is spoken next begins to be made while the one before it is heard, for a voice that makes
+     * it whole first (Tiny Voca): a long sentence after a short one was waited for in silence on a slow phone.
+     */
+    static void soundAhead(PreparedChunk chunk) {
+        try {
+            PreparedSegment next = chunk == null || chunk.segments.isEmpty() ? null : chunk.segments.get(0);
+            if (next == null || next.text == null || next.params == null || !NeuralVoices.isTiny(next.voice) || SpeechRequests.isStale()) {
+                return;
+            }
+            // as in speakOnce
+            String text = sanitizeResolvedForTts(NumberRoutingHelper.resolveAllSlots(UserDictEngine.resolveAllPlaceholders(next.text)));
+            text = AddonText.dalIntoTa(text);
+            text = next.params.getSSMLMode() ? withoutTags(text) : text;
+            double rate = next.params.getRate();
+            double pitch = next.params.getPitch();
+            if (VoiceSettings.isEnabled(null) && ConvertSettings.active() == null) {
+                double[] own = VoiceSettings.speechParameters(next.voice, lastRequestRate, lastRequestPitch, lastRequestVolume);
+                rate = own[0];
+                pitch = own[1];
+            }
+            NeuralVoices.ahead(FasihCache.app(), text, next.voice, rate, pitch);
+        } catch (Throwable t) {
+            Log.w(TAG, "The next sound was not begun ahead", t);
+        }
+    }
+
     /** Speaks a prepared chunk segment by segment, stopping as soon as speech is stopped. */
     public static void speakPrepared(RHVoiceService service, TTSEngine engine, TTSClient client,
                                      PreparedChunk chunk, SynthesisParameters params) {
@@ -1073,7 +1129,7 @@ public final class BilingualHelper {
      * The ta marbuta of «مدرسة», «سبعة» or «حياة» is not said: the word ends in the a before it, with no h, whatever
      * voice reads it. Before another word it is left out. At a pause a bare ة asks for that a: the voices have hardly
      * any where a word is written to end in one, and say it in full for the ة, whose own h the engine leaves out; the
-     * neural voices do so by themselves. After a long a («حياة») it is left out for the engine's voices there too.
+     * neural voices do so by themselves. After a long a («حياة») the engine leaves a trace of breath of that h at a pause.
      * Words that do end in ه (وجهه، كتابه) are not touched. When proofreading, the h is said in full.
      */
     static String everydayEndings(String voice, String text) {
@@ -1089,12 +1145,12 @@ public final class BilingualHelper {
         StringBuffer b = new StringBuffer(text.length());
         while (m.find()) {
             String marks = m.group(2);
-            boolean afterLongA = "\u0627\u0649".contains(m.group(1));
+            boolean afterLongA = "\u0627\u0649\u0622".contains(m.group(1));
             boolean inside = NEXT_WORD.matcher(text).region(m.end(), text.length()).lookingAt();
             if (outside && !inside) {
                 continue;
             }
-            String end = inside && !full || afterLongA && !full ? "" : full ? "ه\u0652" : "\u0629";
+            String end = inside && !full ? "" : full ? "ه\u0652" : "\u0629";
             String a = afterLongA || marks.indexOf('\u064E') >= 0 ? marks : marks + "\u064E";
             m.appendReplacement(b, java.util.regex.Matcher.quoteReplacement(m.group(1) + a + end));
         }
@@ -1102,21 +1158,123 @@ public final class BilingualHelper {
         return full ? b.toString() : PAUSAL_DIGIT.matcher(b).replaceAll("$1\u0629");
     }
 
-    private static void speakChunk(TTSEngine engine, TTSClient client, String text, String voice,
+    /**
+     * Says one piece of a text. In a long text a piece that gave no sound, for whatever reason, was passed over as if it
+     * had not been written; now it is said again, and then by an ordinary voice.
+     */
+    private static void speakChunk(TTSEngine engine, final TTSClient client, String text, String voice,
                                    SynthesisParameters params) {
         if (text == null) {
             return;
         }
+        final boolean[] heard = {false};
+        String again = text;
+        try {
+            speakOnce(engine, new Heard(client, heard), text, voice, params);
+        } catch (Throwable t) {
+            Log.e(TAG, "Speech error", t);
+            again = refusedFallback(NumberRoutingHelper.resolveAllSlots(UserDictEngine.resolveAllPlaceholders(text)));
+        }
+        if (heard[0] || !wasLost(text, voice)) {
+            return;
+        }
+        Log.w(TAG, "A piece of " + text.length() + " characters gave no sound with " + voice + "; said again");
+        try {
+            speakOnce(engine, new Heard(client, heard), again, voice, params);
+        } catch (Throwable t) {
+            Log.e(TAG, "Speech error", t);
+        }
+        if (heard[0] || !wasLost(text, voice)
+                || !(client instanceof SegmentFinishable) || !((SegmentFinishable) client).isPartOfMore()) {
+            return;                                     // a request of one piece is looked after by the service
+        }
+        String other = NeuralVoices.standIn(FasihCache.app(), isArabicVoice(FasihCache.app(), voice), voice);
+        if (!other.equalsIgnoreCase(voice)) {
+            speakOnce(engine, client, again, other, params);
+        }
+    }
+
+    /** Nobody stopped it, and it has at least two letters or digits that this voice reads. */
+    private static boolean wasLost(String text, String voice) {
+        try {
+            if (!SpeechRequests.isBound() || SpeechRequests.isStale()) {
+                return false;
+            }
+            String said = NumberRoutingHelper.resolveAllSlots(UserDictEngine.resolveAllPlaceholders(text));
+            boolean arabic = isArabicVoice(FasihCache.app(), voice);
+            int letters = 0;
+            for (int i = 0; i < said.length() && letters < 2; i++) {
+                char c = said.charAt(i);
+                if (Character.isDigit(c) || (arabic ? c >= '\u0621' && c <= '\u064A' && c != '\u0640'
+                        : c < '\u0250' && Character.isLetter(c))) {
+                    letters++;
+                }
+            }
+            return letters >= 2;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Passes the sound on and notes whether there was any. */
+    private static final class Heard implements TTSClient, SegmentFinishable {
+        private final TTSClient client;
+        private final boolean[] heard;
+
+        Heard(TTSClient client, boolean[] heard) {
+            this.client = client;
+            this.heard = heard;
+        }
+
+        @Override
+        public boolean playSpeech(short[] samples) {
+            for (int i = 0; !heard[0] && samples != null && i < samples.length; i++) {
+                heard[0] = samples[i] != 0;
+            }
+            return client.playSpeech(samples);
+        }
+
+        @Override
+        public boolean setSampleRate(int sampleRate) {
+            return client.setSampleRate(sampleRate);
+        }
+
+        @Override
+        public void beginSegment(String voice, double volume) {
+            if (client instanceof SegmentFinishable) {
+                ((SegmentFinishable) client).beginSegment(voice, volume);
+            }
+        }
+
+        @Override
+        public void finishSegment() {
+            if (client instanceof SegmentFinishable) {
+                ((SegmentFinishable) client).finishSegment();
+            }
+        }
+
+        @Override
+        public boolean isPartOfMore() {
+            return client instanceof SegmentFinishable && ((SegmentFinishable) client).isPartOfMore();
+        }
+    }
+
+    private static void speakOnce(TTSEngine engine, final TTSClient client, String text, String voice,
+                                  SynthesisParameters params) {
         String resolved = sanitizeResolvedForTts(
                 NumberRoutingHelper.resolveAllSlots(UserDictEngine.resolveAllPlaceholders(text)));
         resolved = everydayEndings(voice, resolved);
+        if (!NeuralVoices.isOutsideEngine(voice)) {
+            resolved = AddonText.typedVowelHeard(resolved);
+        }
+        resolved = AddonText.dalIntoTa(resolved);
         if (resolved.indexOf(TinyArabic.TYPED) >= 0 && !NeuralVoices.isTiny(voice)) {
             resolved = resolved.replace(String.valueOf(TinyArabic.TYPED), "").replace(String.valueOf(TinyArabic.TYPED_END), "");
         }
         if ("Zayd".equalsIgnoreCase(voice)) {
             // The bundled Zayd voice does not know alif wasla, and wants tanween fath without the alif.
             if (resolved.indexOf('ٱ') >= 0) {
-                resolved = resolved.replaceAll("(?<=[\u0648\u0641\u0628\u0643\u0644][\u064E\u0650])\u0671(?=[\u0628-\u0643\u0645-\u064A][\u064E-\u0652])", "").replace('ٱ', 'ا');
+                resolved = RegexCache.of("(?<=[\u0648\u0641\u0628\u0643\u0644][\u064E\u0650])\u0671(?=[\u0628-\u0643\u0645-\u064A][\u064E-\u0652])").matcher(resolved).replaceAll("").replace('ٱ', 'ا');
             }
             if (resolved.indexOf('ً') >= 0) {
                 resolved = resolved.replace("ًا", "ً").replace("اً", "ً");
@@ -1167,7 +1325,7 @@ public final class BilingualHelper {
                     segmentParams.getPitch(), client);
             if (neural == NeuralVoices.FAILED) {
                 // a neural voice that cannot speak: an ordinary one says it, rather than nobody
-                speakChunk(engine, client, text, NeuralVoices.standIn(FasihCache.app(), voice), params);
+                speakOnce(engine, client, text, NeuralVoices.standIn(FasihCache.app(), voice), params);
             }
             if (neural != NeuralVoices.NOT_NEURAL) {
                 return;

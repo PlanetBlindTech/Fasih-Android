@@ -19,7 +19,7 @@ import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Union
 
 
 OPT_RESTORE_SPELLING = 1 << 0
@@ -53,7 +53,13 @@ class TashkeelEngine:
     STYLE_ILTIQA_MSA = STYLE_ILTIQA_MSA
     STYLE_ILTIQA_KEEP_SUKUN = STYLE_ILTIQA_KEEP_SUKUN
 
-    def __init__(self, model_path: str, lib_path: Optional[str] = None):
+    _KEEP_BUFFER = 64 * 1024
+
+    def __init__(self, model_path: Union[str, "os.PathLike[str]"], lib_path: Union[str, "os.PathLike[str]", None] = None):
+        self._handle = None
+        self._calls = 0
+        self._idle = threading.Condition(threading.Lock())
+        self._pid = os.getpid()
         if lib_path is None:
             here = os.path.dirname(os.path.abspath(__file__))
             root = os.path.normpath(os.path.join(here, ".."))
@@ -68,7 +74,7 @@ class TashkeelEngine:
                 ]
             )
             lib_path = next((p for p in candidates if os.path.exists(p)), candidates[0])
-        self._lib = ctypes.CDLL(lib_path)
+        self._lib = ctypes.CDLL(os.fspath(lib_path))
 
         self._lib.tashkeel_create.argtypes = [ctypes.c_char_p]
         self._lib.tashkeel_create.restype = ctypes.c_void_p
@@ -180,24 +186,51 @@ class TashkeelEngine:
             self._lib.barq_free_utf16.argtypes = [ctypes.c_void_p]
             self._lib.barq_free_utf16.restype = None
 
+        self._has_error = hasattr(self._lib, "barq_last_error")
+        if self._has_error:
+            self._lib.barq_last_error.argtypes = []
+            self._lib.barq_last_error.restype = ctypes.c_char_p
+
         self._restore_default = True
         self._preserve_default = False
         self._style_default = STYLE_DEFAULT
         self._tls = threading.local()
-        self._handle = self._lib.tashkeel_create(model_path.encode("utf-8"))
+        self._handle = self._lib.tashkeel_create(os.fsencode(model_path))
         if not self._handle:
-            raise RuntimeError(f"Failed to load model: {model_path}")
+            reason = self._last_error()
+            raise RuntimeError(f"Failed to load model: {model_path}" + (f" ({reason})" if reason else ""))
 
-    def _ensure_open(self) -> int:
-        h = getattr(self, "_handle", None)
-        if not h:
-            raise RuntimeError("BARQ engine has been closed")
-        return h
+    def _last_error(self) -> str:
+        if not self._has_error:
+            return ""
+        return (self._lib.barq_last_error() or b"").decode("utf-8", "replace")
+
+    def _failed(self) -> Exception:
+        reason = self._last_error()
+        return MemoryError(reason) if reason.startswith("Out of memory") else RuntimeError(reason or "BARQ call failed")
+
+    # Every use of the handle is counted, so that close() can wait for the calls of other threads.
+    def __enter_call(self) -> int:
+        with self._idle:
+            if not self._handle:
+                raise RuntimeError("BARQ engine has been closed")
+            self._calls += 1
+            return self._handle
+
+    def __leave_call(self) -> None:
+        with self._idle:
+            self._calls -= 1
+            if self._calls == 0:
+                self._idle.notify_all()
 
     def close(self) -> None:
-        if getattr(self, "_handle", None):
-            self._lib.tashkeel_destroy(self._handle)
-            self._handle = None
+        """Frees the engine. Waits for calls that are still running in other threads."""
+        with self._idle:
+            h, self._handle = self._handle, None
+            while self._calls and os.getpid() == self._pid:
+                self._idle.wait()
+        if h:
+            self._lib.tashkeel_destroy(h)
 
     def __enter__(self) -> "TashkeelEngine":
         return self
@@ -206,42 +239,68 @@ class TashkeelEngine:
         self.close()
 
     def __del__(self):
-        self.close()
+        h = getattr(self, "_handle", None)
+        # A thread that was cut off by the end of the program may still be inside the engine: then it is left alone.
+        if h and not self._calls:
+            self._handle = None
+            self._lib.tashkeel_destroy(h)
 
     @property
     def vocab_size(self) -> int:
-        return int(self._lib.tashkeel_vocab_size(self._ensure_open()))
+        h = self.__enter_call()
+        try:
+            return int(self._lib.tashkeel_vocab_size(h))
+        finally:
+            self.__leave_call()
 
     def get_weight(self, weight_id: int) -> int:
-        return int(self._lib.tashkeel_get_weight(self._ensure_open(), weight_id))
+        h = self.__enter_call()
+        try:
+            return int(self._lib.tashkeel_get_weight(h, weight_id))
+        finally:
+            self.__leave_call()
 
     def set_weight(self, weight_id: int, value: int) -> bool:
-        return bool(self._lib.tashkeel_set_weight(self._ensure_open(), weight_id, value))
+        h = self.__enter_call()
+        try:
+            return bool(self._lib.tashkeel_set_weight(h, weight_id, value))
+        finally:
+            self.__leave_call()
 
     def set_restore_spelling(self, enabled: bool) -> None:
-        h = self._ensure_open()
-        self._restore_default = bool(enabled)
-        self._lib.tashkeel_set_restore_spelling(h, 1 if enabled else 0)
+        h = self.__enter_call()
+        try:
+            self._restore_default = bool(enabled)
+            self._lib.tashkeel_set_restore_spelling(h, 1 if enabled else 0)
+        finally:
+            self.__leave_call()
 
     def set_preserve_input_diac(self, enabled: bool) -> None:
-        h = self._ensure_open()
-        if not self._has_preserve:
-            raise NotImplementedError("Loaded library does not export barq_set_preserve_input_diac")
-        self._preserve_default = bool(enabled)
-        self._lib.barq_set_preserve_input_diac(h, 1 if enabled else 0)
+        h = self.__enter_call()
+        try:
+            if not self._has_preserve:
+                raise NotImplementedError("Loaded library does not export barq_set_preserve_input_diac")
+            self._preserve_default = bool(enabled)
+            self._lib.barq_set_preserve_input_diac(h, 1 if enabled else 0)
+        finally:
+            self.__leave_call()
 
     def set_style_flags(self, style_flags: int) -> None:
-        h = self._ensure_open()
-        if not self._has_style:
-            raise NotImplementedError("Loaded library does not export barq_set_style_flags")
-        self._style_default = int(style_flags)
-        self._lib.barq_set_style_flags(h, int(style_flags))
+        h = self.__enter_call()
+        try:
+            if not self._has_style:
+                raise NotImplementedError("Loaded library does not export barq_set_style_flags")
+            self._style_default = int(style_flags)
+            self._lib.barq_set_style_flags(h, int(style_flags))
+        finally:
+            self.__leave_call()
 
     def get_style_flags(self) -> int:
-        h = self._ensure_open()
-        if not self._has_style:
-            return self._style_default
-        return int(self._lib.barq_get_style_flags(h))
+        h = self.__enter_call()
+        try:
+            return int(self._lib.barq_get_style_flags(h)) if self._has_style else self._style_default
+        finally:
+            self.__leave_call()
 
     def _build_opts(
         self,
@@ -273,73 +332,65 @@ class TashkeelEngine:
         restore_spelling: Optional[bool] = None,
         style_flags: Optional[int] = None,
     ) -> str:
-        h = self._ensure_open()
-        raw = text.encode("utf-8")
-        opts = self._build_opts(preserve_input_diac, restore_spelling, style_flags)
-        if opts is not None and not self._has_ex:
-            raise NotImplementedError("Loaded library does not export barq_diacritize_into_ex")
-        opts_ptr = ctypes.byref(opts) if opts is not None else None
-
-        if self._has_into:
-            buf, out_len = self._get_tls_state()
-            cap = len(buf)
-            needed = len(raw) * 4 + 32
-            if needed > cap:
-                buf = ctypes.create_string_buffer(needed)
-                self._tls.buf = buf
-                cap = needed
-            if opts_ptr is not None:
-                ok = self._lib.barq_diacritize_into_ex(h, raw, len(raw), opts_ptr, buf, cap, ctypes.byref(out_len))
-            else:
-                ok = self._lib.tashkeel_diacritize_into(h, raw, len(raw), buf, cap, ctypes.byref(out_len))
-            if ok:
-                return buf.raw[: out_len.value].decode("utf-8")
-            if out_len.value + 1 > cap:
-                new_cap = out_len.value + 1024
-                buf = ctypes.create_string_buffer(new_cap)
-                self._tls.buf = buf
-                if opts_ptr is not None:
-                    ok = self._lib.barq_diacritize_into_ex(
-                        h, raw, len(raw), opts_ptr, buf, new_cap, ctypes.byref(out_len)
-                    )
-                else:
-                    ok = self._lib.tashkeel_diacritize_into(
-                        h, raw, len(raw), buf, new_cap, ctypes.byref(out_len)
-                    )
-                if ok:
-                    return buf.raw[: out_len.value].decode("utf-8")
-        out_len = ctypes.c_size_t(0)
-        ptr = (
-            self._lib.barq_diacritize_ex(h, raw, len(raw), opts_ptr, ctypes.byref(out_len))
-            if opts_ptr is not None
-            else self._lib.tashkeel_diacritize(h, raw, len(raw), ctypes.byref(out_len))
-        )
-        if not ptr:
-            return text
+        h = self.__enter_call()
         try:
-            res_bytes = ctypes.string_at(ptr, out_len.value)
-            return res_bytes.decode("utf-8")
+            # surrogatepass: half of a surrogate pair, as Windows file names may contain, comes back unchanged
+            raw = text.encode("utf-8", "surrogatepass")
+            opts = self._build_opts(preserve_input_diac, restore_spelling, style_flags)
+            if opts is not None and not self._has_ex:
+                raise NotImplementedError("Loaded library does not export barq_diacritize_into_ex")
+            opts_ptr = ctypes.byref(opts) if opts is not None else None
+
+            needed = len(raw) * 4 + 32
+            if self._has_into and needed <= self._KEEP_BUFFER:
+                buf, out_len = self._get_tls_state()
+                cap = len(buf)
+                if needed > cap:
+                    cap = min(max(needed, 2 * cap), self._KEEP_BUFFER)
+                    buf = self._tls.buf = ctypes.create_string_buffer(cap)
+                if opts_ptr is not None:
+                    ok = self._lib.barq_diacritize_into_ex(h, raw, len(raw), opts_ptr, buf, cap, ctypes.byref(out_len))
+                else:
+                    ok = self._lib.tashkeel_diacritize_into(h, raw, len(raw), buf, cap, ctypes.byref(out_len))
+                if ok:
+                    return ctypes.string_at(buf, out_len.value).decode("utf-8", "surrogatepass")
+                if out_len.value < cap:
+                    raise self._failed()
+            out_len = ctypes.c_size_t(0)
+            ptr = (
+                self._lib.barq_diacritize_ex(h, raw, len(raw), opts_ptr, ctypes.byref(out_len))
+                if opts_ptr is not None
+                else self._lib.tashkeel_diacritize(h, raw, len(raw), ctypes.byref(out_len))
+            )
+            if not ptr:
+                raise self._failed()
+            try:
+                return ctypes.string_at(ptr, out_len.value).decode("utf-8", "surrogatepass")
+            finally:
+                self._lib.tashkeel_free_str(ptr)
         finally:
-            self._lib.tashkeel_free_str(ptr)
+            self.__leave_call()
 
     def diacritize_utf16(self, text: str) -> str:
-        h = self._ensure_open()
-        if not self._has_utf16:
-            raise NotImplementedError("Loaded library does not export barq_diacritize_utf16")
-        if not text:
-            return text
-        raw_u16 = text.encode("utf-16-le")
-        code_units = len(raw_u16) // 2
-        in_buf = ctypes.create_string_buffer(raw_u16, len(raw_u16) + 2)
-        out_units = ctypes.c_size_t(0)
-        ptr = self._lib.barq_diacritize_utf16(h, in_buf, code_units, ctypes.byref(out_units))
-        if not ptr:
-            return text
+        h = self.__enter_call()
         try:
-            res_bytes = ctypes.string_at(ptr, out_units.value * 2)
-            return res_bytes.decode("utf-16-le")
+            if not self._has_utf16:
+                raise NotImplementedError("Loaded library does not export barq_diacritize_utf16")
+            if not text:
+                return text
+            raw_u16 = text.encode("utf-16-le", "surrogatepass")
+            code_units = len(raw_u16) // 2
+            in_buf = ctypes.create_string_buffer(raw_u16, len(raw_u16) + 2)
+            out_units = ctypes.c_size_t(0)
+            ptr = self._lib.barq_diacritize_utf16(h, in_buf, code_units, ctypes.byref(out_units))
+            if not ptr:
+                raise self._failed()
+            try:
+                return ctypes.string_at(ptr, out_units.value * 2).decode("utf-16-le", "surrogatepass")
+            finally:
+                self._lib.barq_free_utf16(ptr)
         finally:
-            self._lib.barq_free_utf16(ptr)
+            self.__leave_call()
 
     def diacritize_lines(
         self,
@@ -350,29 +401,35 @@ class TashkeelEngine:
         restore_spelling: Optional[bool] = None,
         style_flags: Optional[int] = None,
     ) -> List[str]:
-        h = self._ensure_open()
-        if not lines:
-            return []
-        opts = self._build_opts(preserve_input_diac, restore_spelling, style_flags)
-        if opts is not None and not self._has_ex:
-            raise NotImplementedError("Loaded library does not export barq_diacritize_batch_ex")
-        opts_ptr = ctypes.byref(opts) if opts is not None else None
-
-        if self._has_batch and all("\n" not in l and "\r" not in l for l in lines):
-            joined = "\n".join(lines).encode("utf-8")
-            out_len = ctypes.c_size_t(0)
-            ptr = (
-                self._lib.barq_diacritize_batch_ex(h, joined, len(joined), int(threads), opts_ptr, ctypes.byref(out_len))
-                if opts_ptr is not None
-                else self._lib.tashkeel_diacritize_batch(h, joined, len(joined), int(threads), ctypes.byref(out_len))
-            )
-            if ptr:
-                try:
-                    res = ctypes.string_at(ptr, out_len.value).decode("utf-8").split("\n")
-                    if len(res) == len(lines):
-                        return res
-                finally:
-                    self._lib.tashkeel_free_str(ptr)
+        h = self.__enter_call()
+        try:
+            if not lines:
+                return []
+            opts = self._build_opts(preserve_input_diac, restore_spelling, style_flags)
+            if opts is not None and not self._has_ex:
+                raise NotImplementedError("Loaded library does not export barq_diacritize_batch_ex")
+            if self._has_batch:
+                joined = "\n".join(lines)
+                if joined.count("\n") == len(lines) - 1:
+                    return self._batch(h, joined, int(threads), opts)
+                # Texts of several lines are done one by one, the rest together.
+                out = [""] * len(lines)
+                plain = [i for i, l in enumerate(lines) if "\n" not in l]
+                if plain:
+                    done = self._batch(h, "\n".join(lines[i] for i in plain), int(threads), opts)
+                    for i, l in zip(plain, done):
+                        out[i] = l
+                for i, l in enumerate(lines):
+                    if "\n" in l:
+                        out[i] = self.diacritize(
+                            l,
+                            preserve_input_diac=preserve_input_diac,
+                            restore_spelling=restore_spelling,
+                            style_flags=style_flags,
+                        )
+                return out
+        finally:
+            self.__leave_call()
 
         def _call(line: str) -> str:
             return self.diacritize(
@@ -386,6 +443,21 @@ class TashkeelEngine:
             return [_call(l) for l in lines]
         with ThreadPoolExecutor(max_workers=threads) as ex:
             return list(ex.map(_call, lines, chunksize=max(1, len(lines) // (threads * 4))))
+
+    def _batch(self, h: int, joined: str, threads: int, opts: Optional[BarqOptions]) -> List[str]:
+        raw = joined.encode("utf-8", "surrogatepass")
+        out_len = ctypes.c_size_t(0)
+        ptr = (
+            self._lib.barq_diacritize_batch_ex(h, raw, len(raw), threads, ctypes.byref(opts), ctypes.byref(out_len))
+            if opts is not None
+            else self._lib.tashkeel_diacritize_batch(h, raw, len(raw), threads, ctypes.byref(out_len))
+        )
+        if not ptr:
+            raise self._failed()
+        try:
+            return ctypes.string_at(ptr, out_len.value).decode("utf-8", "surrogatepass").split("\n")
+        finally:
+            self._lib.tashkeel_free_str(ptr)
 
 
 BarqEngine = TashkeelEngine

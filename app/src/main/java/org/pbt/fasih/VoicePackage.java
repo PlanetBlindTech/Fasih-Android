@@ -63,12 +63,33 @@ abstract class VoicePackage {
 
     private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final List<VoicePackage> ALL = make();
+    private static volatile List<VoicePackage> ALL = make();
+
+    /** To be called when {@link PublishedVoices} changed the catalogues. */
+    static void rebuild() {
+        ALL = make();
+    }
+
+    /** Two objects of one package are the same: the list may have been made again since a screen took one. */
+    @Override
+    public final boolean equals(Object other) {
+        return other instanceof VoicePackage && ((VoicePackage) other).id().equals(id());
+    }
+
+    @Override
+    public final int hashCode() {
+        return id().hashCode();
+    }
 
     private static List<VoicePackage> make() {
         List<VoicePackage> all = new ArrayList<>(Arrays.asList(
                 new Neural(NeuralPackage.MIXER), new Cadence(CadencePackage.ARABIC), new Cadence(CadencePackage.ENGLISH),
                 new Neural(NeuralPackage.KHALED), new Neural(NeuralPackage.LINDA)));
+        for (String key : NeuralCatalog.PACKS.keySet()) {
+            if (!key.equals(NeuralPackage.MIXER)) {
+                all.add(new Neural(key));
+            }
+        }
         for (String code : PhononCatalog.PACKS.keySet()) {
             all.add(new Neural(NeuralPackage.phononPack(code)));
         }
@@ -149,15 +170,65 @@ abstract class VoicePackage {
         return of(id) != null;
     }
 
+    /** The package that the voice {@code name} came with, or null for one that is no part of a package. */
+    static VoicePackage ofVoice(String name) {
+        CadenceVoices.Spec cadence = CadenceVoices.find(name);
+        if (cadence != null) {
+            return of(CadencePackage.id(cadence.language));
+        }
+        NeuralVoices.Spec neural = NeuralVoices.find(name);
+        if (neural != null) {
+            for (VoicePackage p : ALL) {
+                if (p.holds(neural.pack)) {
+                    return p.isSingleVoice() ? null : p;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The few words that tell its voices from others in a list: "Phonon", "Cadence", "Mixer TTS", "Tiny Voca". */
+    String shortName(Context context) {
+        return fullName(context);
+    }
+
+    /** Whether the voice file {@code file} is one of its own. */
+    boolean holds(String file) {
+        return false;
+    }
+
     /** The packages shown as rows of their own in the voice list of {@code languageId}. */
     static List<VoicePackage> rowsOf(String languageId) {
         List<VoicePackage> out = new ArrayList<>();
         for (VoicePackage p : ALL) {
             if (!p.isSingleVoice() && p.language().equalsIgnoreCase(languageId) && p.isSupported()) {
-                out.add(p);
+                if (!p.isWithdrawn()) {
+                    out.add(p);
+                }
             }
         }
-        return out;
+        List<Integer> orders = new ArrayList<>();
+        for (VoicePackage p : out) {
+            orders.add(p.order());
+        }
+        return PublishedVoices.inOrder(out, orders);
+    }
+
+    /** True for a package that the online catalogue no longer offers and that is not on this phone. */
+    boolean isWithdrawn() {
+        return false;
+    }
+
+    /** Its place in the list by the online catalogue, or -1. */
+    int order() {
+        return -1;
+    }
+
+    /** What its row says of it: downloading, downloaded, downloaded with an update waiting, or not downloaded. */
+    final String state(Context context) {
+        return isDownloading() ? context.getString(R.string.cadence_row_downloading, progress())
+                : hasUpdate(context) ? context.getString(R.string.package_state_update)
+                : context.getString(isInstalled(context) ? R.string.cadence_state_downloaded : R.string.cadence_state_not_downloaded);
     }
 
     /** The installed package as an item of the export, backup and pack lists. */
@@ -213,6 +284,11 @@ abstract class VoicePackage {
     abstract boolean isSupported();
 
     abstract boolean isInstalled(Context context);
+
+    /** True when it is on the phone and the online catalogue has a newer file of it. */
+    boolean hasUpdate(Context context) {
+        return false;
+    }
 
     abstract long totalSize(Context context);
 
@@ -273,6 +349,11 @@ abstract class VoicePackage {
         String description(Context context) {
             return context.getString(isArabic() ? R.string.cadence_description_ar : R.string.cadence_description_en,
                     context.getString(R.string.cadence_team));
+        }
+
+        @Override
+        String shortName(Context context) {
+            return CadenceVoices.LABEL;
         }
 
         @Override
@@ -523,6 +604,17 @@ abstract class VoicePackage {
         }
 
         @Override
+        boolean holds(String file) {
+            return files.contains(file);
+        }
+
+        @Override
+        String shortName(Context context) {
+            return tiny != null ? NeuralVoices.TINY : phonon != null ? NeuralVoices.PHONON
+                    : NeuralPackage.MIXER.equals(pack) ? "Mixer TTS" : name(context);
+        }
+
+        @Override
         String fullName(Context context) {
             if (isSingleVoice()) {
                 return VoicePackHelper.listName(context, name(context)) + context.getString(R.string.voice_label_separator)
@@ -538,11 +630,36 @@ abstract class VoicePackage {
 
         @Override
         String language() {
-            return tiny != null ? tiny.language : phonon != null ? phonon.language : NeuralPackage.LINDA.equals(pack) ? "English" : "Arabic";
+            return tiny != null ? tiny.language : phonon != null ? phonon.language : own() != null ? own().language
+                    : NeuralPackage.LINDA.equals(pack) ? "English" : "Arabic";
+        }
+
+        @Override
+        boolean isWithdrawn() {
+            Context context = FasihCache.app();
+            return edit().hidden && context != null && !isInstalled(context) && !isDownloading();
+        }
+
+        @Override
+        int order() {
+            return edit().order;
+        }
+
+        /** What the online catalogue says of a neural package it added, else null. */
+        private NeuralCatalog.Pack own() {
+            return phonon != null || tiny != null ? null : NeuralCatalog.of(pack);
+        }
+
+        private PublishedVoices.Edit edit() {
+            return PublishedVoices.ofPackage(pack);
         }
 
         @Override
         String name(Context context) {
+            String own = isSingleVoice() ? "" : edit().words.name(context);
+            if (!own.isEmpty()) {
+                return own;
+            }
             if (tiny != null) {
                 return TinyWords.name(context, tiny);
             }
@@ -550,12 +667,15 @@ abstract class VoicePackage {
                 return PhononText.name(context, phonon);
             }
             return isSingleVoice() ? NeuralVoices.displayName(context, NeuralVoices.voicesOf(pack).get(0))
-                    : context.getString(R.string.neural_mixer_name);
+                    : own() != null && !NeuralPackage.MIXER.equals(pack) ? own().more.words.name(context) : context.getString(R.string.neural_mixer_name);
         }
 
         @Override
         String description(Context context) {
-            return tiny != null ? TinyWords.description(context, tiny) : phonon != null ? PhononText.description(context, phonon) : context.getString(R.string.neural_mixer_description);
+            String own = edit().words.description(context);
+            return !own.isEmpty() ? own : tiny != null ? TinyWords.description(context, tiny) : phonon != null ? PhononText.description(context, phonon)
+                    : own() != null && !own().more.words.description(context).isEmpty() ? own().more.words.description(context)
+                    : own() != null && !NeuralPackage.MIXER.equals(pack) ? "" : context.getString(R.string.neural_mixer_description);
         }
 
         @Override
@@ -566,7 +686,8 @@ abstract class VoicePackage {
             if (phonon != null) {
                 return "Phonon " + phonon.language;
             }
-            return isSingleVoice() ? NeuralVoices.voicesOf(pack).get(0).nameEn + " Neural" : "Mixer TTS";
+            return isSingleVoice() ? NeuralVoices.voicesOf(pack).get(0).nameEn + " Neural"
+                    : NeuralPackage.MIXER.equals(pack) ? "Mixer TTS" : "Neural " + pack;
         }
 
         @Override
@@ -576,7 +697,8 @@ abstract class VoicePackage {
 
         @Override
         boolean isSingleVoice() {
-            return phonon == null && tiny == null && !NeuralPackage.MIXER.equals(pack);
+            return phonon == null && tiny == null && !NeuralPackage.MIXER.equals(pack)
+                    && (own() == null || own().voices.size() == 1);
         }
 
         @Override
@@ -592,6 +714,15 @@ abstract class VoicePackage {
                 }
             }
             return true;
+        }
+
+        @Override
+        boolean hasUpdate(Context context) {
+            boolean newer = false;
+            for (String file : files) {
+                newer |= NeuralPackage.hasUpdate(context, file);
+            }
+            return newer && isInstalled(context);
         }
 
         @Override
@@ -638,23 +769,31 @@ abstract class VoicePackage {
             List<Member> out = new ArrayList<>();
             // the voices the person added to it, before its own
             for (NeuralVoices.Spec s : phonon != null ? AddedVoices.specs() : Collections.<NeuralVoices.Spec>emptyList()) {
-                if (s.phonon == phonon) {
+                if (s.phonon.code.equals(phonon.code)) {
                     out.add(new Member(s.id, s.nameEn, s.female, s.arabic, context.getString(R.string.added_voice_mark)));
                 }
             }
+            List<Member> own = new ArrayList<>();
+            List<Integer> orders = new ArrayList<>();
             for (String file : files) {
                 for (NeuralVoices.Spec s : NeuralVoices.voicesOf(file)) {
-                    out.add(new Member(s.id, NeuralVoices.baseName(context, s), s.female, s.arabic || s.ownRules(),
+                    PublishedVoices.Edit edit = PublishedVoices.ofVoice(s.id);
+                    if (edit.hidden && !NeuralVoices.isReady(context, s)) {
+                        continue;
+                    }
+                    own.add(new Member(s.id, NeuralVoices.baseName(context, s), s.female, s.arabic || s.ownRules(),
                             NeuralVoices.placeName(context, s), s.tiny != null ? NeuralVoices.tinyLabel(context, s, false) : null));
+                    orders.add(edit.order);
                 }
             }
+            out.addAll(PublishedVoices.inOrder(own, orders));
             return out;
         }
 
         @Override
         String sampleAsset(String voiceId) {
             NeuralVoices.Spec s = NeuralVoices.find(voiceId);
-            return s == null || phonon != null || tiny != null || isSingleVoice() ? null : NeuralPackage.sampleAsset(s.sample);
+            return s == null || PublishedVoices.ofVoice(s.id).sampleUrl != null || phonon != null || tiny != null || isSingleVoice() ? null : NeuralPackage.sampleAsset(s.sample);
         }
 
         @Override
@@ -664,7 +803,7 @@ abstract class VoicePackage {
                 File sample = AddedVoices.sample(context, s.added.key, s.phonon.code);
                 return sample == null ? null : sample.getAbsolutePath();
             }
-            return s == null ? null : NeuralPackage.sampleUrl(s.pack, s.sample);
+            return s == null ? null : NeuralVoices.sampleUrl(s);
         }
 
         @Override

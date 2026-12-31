@@ -67,9 +67,13 @@ final class PronunciationRules {
     static final String PHRASE_BREAKS = "rule.phrase_breaks";
     static final String PHRASE_AMOUNT = "rule.phrase_breaks.amount";
     static final String WASL = "rule.wasl";
+    /** أردتُ said أرتُّ, and مِن رَّبِّهِم of a mushaf said مِرَّبِّهِم. */
+    static final String IDGHAM = "rule.idgham";
     static final String TITLE_DR = "rule.title_dr";
     static final String DATES = "rule.dates";
     static final String DATES_US = "rule.dates_us";
+    /** The names of the Gregorian months: {@link MonthNames}. */
+    static final String MONTHS = "rule.months";
     static final String ROMAN = "rule.roman";
     static final String CURRENCY_CODES = "rule.currency_codes";
     static final String DEGREES = "rule.degrees";
@@ -261,6 +265,7 @@ final class PronunciationRules {
                                 context.getString(R.string.rule_amount_many)}},
                 v -> v.bool(PHRASE_BREAKS), new String[]{AMOUNT_FEW, AMOUNT_NORMAL, AMOUNT_MANY}));
         rules.add(toggle(WASL, GROUP_PAUSES, true, R.string.rule_wasl, R.string.rule_wasl_summary, always));
+        rules.add(toggle(IDGHAM, GROUP_PAUSES, true, R.string.rule_idgham, R.string.rule_idgham_summary, always));
         rules.add(new Rule(ENDINGS, GROUP_PAUSES, false, ENDINGS_FULL, res(R.string.rule_endings), res(R.string.rule_endings_summary),
                 (context, values) -> new String[][]{
                         {ENDINGS_FULL, ENDINGS_LIGHT, ENDINGS_SUKOON},
@@ -316,6 +321,11 @@ final class PronunciationRules {
         rules.add(toggle(DATES, GROUP_DATES, true, R.string.rule_dates, R.string.rule_dates_summary, always));
         rules.add(toggle(DATES_US, GROUP_DATES, true, R.string.rule_dates_us, R.string.rule_dates_us_summary,
                 v -> v.bool(DATES)));
+        rules.add(new Rule(MONTHS, GROUP_DATES, false, MonthNames.WRITTEN, res(R.string.rule_months), null,
+                (context, values) -> new String[][]{MonthNames.STYLES,
+                        {context.getString(R.string.rule_months_written), context.getString(R.string.rule_months_arabic),
+                                context.getString(R.string.rule_months_english)}},
+                always, MonthNames.STYLES));
         rules.add(toggle(DURATIONS, GROUP_DATES, true, R.string.rule_durations, R.string.rule_durations_summary, always));
         rules.add(toggle(HIJRI, GROUP_DATES, false, R.string.rule_hijri, R.string.rule_hijri_summary,
                 v -> v.bool(DATES)));
@@ -338,6 +348,12 @@ final class PronunciationRules {
                         {context.getString(R.string.phone_numbers_digits), context.getString(R.string.phone_numbers_pairs),
                                 context.getString(R.string.phone_numbers_groups), context.getString(R.string.phone_numbers_plain)}},
                 always, PhoneNumberHelper.STYLES));
+        rules.add(new Rule(OrdinaryNumbers.PREF_STYLE, GROUP_NUMBERS, false, OrdinaryNumbers.WHOLE,
+                res(R.string.ordinary_numbers_title), res(R.string.ordinary_numbers_summary),
+                (context, values) -> new String[][]{OrdinaryNumbers.STYLES,
+                        {context.getString(R.string.ordinary_numbers_whole), context.getString(R.string.ordinary_numbers_digits),
+                                context.getString(R.string.ordinary_numbers_from_four), context.getString(R.string.phone_numbers_pairs)}},
+                always, OrdinaryNumbers.STYLES));
 
         rules.add(toggle(CURRENCY_CODES, GROUP_SYMBOLS, true, R.string.rule_currency_codes, R.string.rule_currency_codes_summary, always));
         rules.add(toggle(DEGREES, GROUP_SYMBOLS, true, R.string.rule_degrees, R.string.rule_degrees_summary, always));
@@ -523,7 +539,8 @@ final class PronunciationRules {
             }
             snapshot = map;
             loaded = true;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.PronunciationRules", "The rules could not be read: the previous ones are kept", t);
             // A value of an unexpected type: keep the previous rules.
         }
     }

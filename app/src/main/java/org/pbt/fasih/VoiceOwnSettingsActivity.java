@@ -65,6 +65,8 @@ public class VoiceOwnSettingsActivity extends AppCompatActivity {
         if (toolbar != null) {
             setSupportActionBar(toolbar);
             toolbar.setTitle(title != null ? title : voiceId);
+            // which voice it is, as the list said it: several packages have voices of one name
+            toolbar.setSubtitle(intent.getStringExtra(VoicesSettingsActivity.EXTRA_VOICE_DETAILS));
             toolbar.setNavigationOnClickListener(v -> finish());
         }
         if (title != null) {
@@ -98,6 +100,27 @@ public class VoiceOwnSettingsActivity extends AppCompatActivity {
             sample.setVisibility(View.VISIBLE);
             sample.setOnClickListener(v -> toggleSample());
         }
+        Button reset = findViewById(R.id.btn_voice_reset);
+        if (reset != null) {
+            reset.setVisibility(View.VISIBLE);
+            reset.setOnClickListener(v -> confirmReset());
+        }
+    }
+
+    /** "Restore default settings": asked first; this voice's settings only. */
+    private void confirmReset() {
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.rules_reset)
+                .setMessage(R.string.voice_reset_confirm)
+                .setPositiveButton(R.string.rules_reset_action, (dialog, which) -> {
+                    stopSample();
+                    VoiceSettings.restoreDefaults(this, voiceId, engineName != null ? engineName : folderId, voiceFolder());
+                    bind();
+                    notifyChange();
+                    android.widget.Toast.makeText(this, R.string.voice_reset_done, android.widget.Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
     }
 
     /** "Advanced settings" for a compact voice whose quality can be changed. */

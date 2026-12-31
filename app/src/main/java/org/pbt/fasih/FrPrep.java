@@ -518,7 +518,8 @@ final class FrPrep {
                     }
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("Fasih.FrPrep", "The French table was not loaded", t);
         }
         hAspire = h;
         return h;

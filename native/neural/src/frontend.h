@@ -20,6 +20,11 @@ class FrontEnd {
   explicit FrontEnd(const ModelFile& f);
   ~FrontEnd();
   std::vector<int32_t> ids(const char* text) const;
+  // the id of one letter, for a voice that reads letters; -1 when it does not
+  int32_t letter(const std::string& utf8) const {
+    const auto at = symbol_.find(utf8);
+    return kind_ == chars && at != symbol_.end() ? at->second : -1;
+  }
  private:
   enum { none, chars, arabic, english, ipa } kind_{none};
   std::map<std::string, int32_t> symbol_;

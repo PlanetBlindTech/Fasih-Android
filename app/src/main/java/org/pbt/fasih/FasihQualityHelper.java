@@ -457,7 +457,8 @@ public final class FasihQualityHelper {
                         if (!marker.exists()) {
                             try {
                                 writeTextAtomically(marker, "1");
-                            } catch (Throwable ignored) {
+                            } catch (Throwable t) {
+                                Log.w("Fasih.FasihQualityHelper", "The mark of the repair was not written", t);
                             }
                         }
                     } else if (marker.exists()) {
@@ -1178,7 +1179,7 @@ public final class FasihQualityHelper {
                 : VoiceSelectorHelper.getDefaultPrimaryVoice(context);
         NeuralVoices.Spec neural = NeuralVoices.find(voice);
         VoiceCatalog.InstalledVoice installed = VoiceCatalog.findInstalled(context, voice);
-        // "عمار، Phonon، العربية", as in every list of voices
+        // "عمار، العربية، Phonon", as in every list of voices
         String name = installed == null ? voice : VoiceSelectorHelper.pickerLabel(context, installed);
         if (neural != null) {
             return installed == null ? null : new Advanced(name, NeuralSettingsActivity.intentFor(context, neural), false);

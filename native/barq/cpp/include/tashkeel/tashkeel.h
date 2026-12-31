@@ -35,11 +35,25 @@ typedef struct BarqOptions {
     uint32_t style_flags;
 } BarqOptions;
 
+/*
+ * No function throws or ends the process when memory or threads run out: it returns NULL / 0 (with *out_len = 0) and
+ * barq_last_error() says why. Texts and paths are UTF-8.
+ *
+ * Threads: any number of threads may use one handle at the same time, barq_set_weight() included (it waits for the
+ * calls in progress). Only barq_destroy() must not run while another call uses the handle.
+ * After fork() the child process may go on using the handle, provided no other thread was inside a call at that moment.
+ */
+
+/* Reason of the last failure on this thread, "" when the last call succeeded. Valid until the next call. */
+BARQ_C_API const char* barq_last_error(void);
+
 BARQ_C_API void* barq_create(const char* model_path);
 BARQ_C_API void barq_destroy(void* handle);
 BARQ_C_API char* barq_diacritize(void* handle, const char* utf8_text, size_t len, size_t* out_len);
 BARQ_C_API char* barq_diacritize_ex(void* handle, const char* utf8_text, size_t len,
                                     const BarqOptions* opts, size_t* out_len);
+/* The _into functions return 0 when out_buf is too small; *out_len then holds the length that is needed (without the
+ * final zero byte). *out_len == 0 means an error. */
 BARQ_C_API int barq_diacritize_into(void* handle, const char* utf8_text, size_t len,
                                     char* out_buf, size_t out_cap, size_t* out_len);
 BARQ_C_API int barq_diacritize_into_ex(void* handle, const char* utf8_text, size_t len,
@@ -59,6 +73,7 @@ BARQ_C_API uint32_t barq_get_style_flags(void* handle);
 BARQ_C_API uint16_t* barq_diacritize_utf16(void* handle, const uint16_t* in_utf16, size_t code_units, size_t* out_code_units);
 BARQ_C_API void barq_free_utf16(uint16_t* str);
 
+BARQ_C_API const char* tashkeel_last_error(void);
 BARQ_C_API void* tashkeel_create(const char* model_path);
 BARQ_C_API void tashkeel_destroy(void* handle);
 BARQ_C_API char* tashkeel_diacritize(void* handle, const char* utf8_text, size_t len, size_t* out_len);

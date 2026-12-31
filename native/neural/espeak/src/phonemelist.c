@@ -142,7 +142,9 @@ void MakePhonemeList(Translator *tr, int post_pause, bool start_sentence)
 	int n_ph_list3;
 	PHONEME_LIST *plist3;
 	PHONEME_LIST *plist3_inserted = NULL;
-	PHONEME_LIST ph_list3[N_PHONEME_LIST];
+	// Fasih: entries before the first, word starts, so that a search backwards (isAfterStress) ends there
+	PHONEME_LIST ph_list3_all[N_PHONEME_LIST+4];
+	PHONEME_LIST *const ph_list3 = ph_list3_all + 3;
 
 	PHONEME_LIST2 *plist2;
 	WORD_PH_DATA worddata;
@@ -218,6 +220,11 @@ void MakePhonemeList(Translator *tr, int post_pause, bool start_sentence)
 	}
 
 	SelectPhonemeTable(tr->phoneme_tab_ix);
+	memset(ph_list3_all, 0, 3*sizeof(ph_list3_all[0]));
+	for (j = 0; j < 3; j++) {
+		ph_list3_all[j].sourceix = 1;
+		ph_list3_all[j].ph = phoneme_tab[phonPAUSE];
+	}
 	n_ph_list3 = SubstitutePhonemes(ph_list3) - 2;
 
 	for (j = 0; (j < n_ph_list3) && (ix < N_PHONEME_LIST-3);) {

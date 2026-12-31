@@ -16,7 +16,8 @@ import java.util.Map;
  * The language in which signs, punctuation and emoji are named: that of the text around them, and the interface's for
  * those with no text around ("Rawi + Barq" is "Rawi plus Barq", «راوي + برق» is «راوي زائد برق»). Arabic names come from
  * Fasih's dictionaries; the names in the language of the secondary voice from here (assets/symbols, made from Unicode
- * CLDR, and a few shorter words of our own for the signs met most).
+ * CLDR, and a few shorter words of our own for the signs met most), or from the voice's own file: a voice of a language
+ * that the app has no table for brings the names of all signs and emoji with it.
  */
 final class SymbolNames {
     private static final int ARABIC = BilingualSegmenter.SCRIPT_ARABIC;
@@ -265,7 +266,8 @@ final class SymbolNames {
             {"czech", "cs"}, {"georgian", "ka"}, {"kyrgyz", "ky"}, {"macedonian", "mk"}, {"nepali", "ne"},
             {"serbian", "sr"}, {"croatian", "hr"}, {"slovak", "sk"}, {"turkmen", "tk"}, {"uzbek", "uz"},
             {"vietnamese", "vi"}, {"romanian", "ro"}, {"turkish", "tr"}, {"danish", "da"}, {"swahili", "sw"}, {"malay", "ms"},
-            {"sinhala", "si"}, {"chinese", "zh"}, {"greek", "el"}, {"persian", "fa"}, {"urdu", "ur"}};
+            {"sinhala", "si"}, {"chinese", "zh"}, {"greek", "el"}, {"persian", "fa"}, {"urdu", "ur"},
+            {"kurdish-sorani", "ckb"}, {"kurdish-badini", "ku"}, {"hebrew", "he"}};
 
     /** The code of a language folder whose signs and emoji have names; null for the others. */
     static String codeOrNull(String language) {
@@ -280,7 +282,7 @@ final class SymbolNames {
                 return true;
             }
         }
-        return false;
+        return UnitsPackageHelper.isAddedCode(code);
     }
 
     /** The code of a language folder; English for a language without names of its own. */
@@ -291,6 +293,10 @@ final class SymbolNames {
                 if (c[0].equals(l)) {
                     return c[1];
                 }
+            }
+            String added = UnitsPackageHelper.addedCode(l);
+            if (added != null) {
+                return added;
             }
         }
         return "en";
@@ -378,7 +384,13 @@ final class SymbolNames {
             {"fa", "به‌علاوه", "و", "ات", "هشتگ", "فاصله", "خط جدید",
                     "متن به زبان دیگر"},
             {"ur", "جمع", "اور", "ایٹ", "ہیش ٹیگ", "خالی جگہ", "نئی سطر",
-                    "دوسری زبان کا متن"}};
+                    "دوسری زبان کا متن"},
+            {"ckb", "کۆ", "و", "ئەت", "هاشتاگ", "بۆشایی", "دێڕی نوێ",
+                    "دەق بە زمانێکی تر"},
+            {"ku", "زێدە", "و", "ئەت", "هاشتاگ", "ڤالاهی", "ڕێزا نوی",
+                    "دەق ب زمانەکێ دی"},
+            {"he", "פלוס", "ו", "שטרודל", "האשטאג", "רווח", "שורה חדשה",
+                    "טקסט בשפה אחרת"}};
 
     private static final String[][] ENGLISH = {
             {"#", "hash"}, {"*", "star"}, {"=", "equals"}, {"~", "tilde"}, {"|", "bar"}, {"^", "caret"},
@@ -407,7 +419,7 @@ final class SymbolNames {
         if (own != null) {
             return own;
         }
-        String found = lookup(sign, code);
+        String found = lookup("\n".equals(sign) ? "new line" : sign, code);
         if (found == null && !code.equals("en")) {
             // the Arabic marks have the name of the sign they stand for
             String western = "،".equals(sign) ? "," : "؟".equals(sign) ? "?" : "؛".equals(sign) ? ";" : "\u066A".equals(sign) ? "%" : null;
@@ -491,6 +503,13 @@ final class SymbolNames {
         return null;
     }
 
+    /** After a voice is installed or deleted: it may bring the names of a language, or take them with it. */
+    static void forget() {
+        synchronized (FILES) {
+            FILES.clear();
+        }
+    }
+
     private static Map<String, String> file(String code) {
         synchronized (FILES) {
             Map<String, String> names = FILES.get(code);
@@ -502,8 +521,12 @@ final class SymbolNames {
                 return Collections.emptyMap();
             }
             names = new HashMap<>(4096);
-            try (BufferedReader in = new BufferedReader(new InputStreamReader(
-                    context.getAssets().open("symbols/" + code + ".tsv"), StandardCharsets.UTF_8))) {
+            String brought = NeuralVoices.signs(context, code);
+            if (brought == null) {
+                brought = UnitsPackageHelper.languageSigns(context, code);
+            }
+            try (BufferedReader in = new BufferedReader(brought != null ? new java.io.StringReader(brought)
+                    : new InputStreamReader(context.getAssets().open("symbols/" + code + ".tsv"), StandardCharsets.UTF_8))) {
                 for (String line; (line = in.readLine()) != null; ) {
                     int tab = line.indexOf('\t');
                     if (tab > 0) {
@@ -511,7 +534,7 @@ final class SymbolNames {
                     }
                 }
             } catch (java.io.IOException e) {
-                android.util.Log.w("SymbolNames", "No names of signs for " + code, e);
+                android.util.Log.w("SymbolNames", "No names of signs for " + code);
             }
             FILES.put(code, names);
             return names;
@@ -568,6 +591,14 @@ final class SymbolNames {
             found = unicode != null ? unicode.toLowerCase(Locale.ROOT) : null;
         }
         return found;
+    }
+
+    /** What a letter by itself is called in a language that the online catalogue brought, when its package says so; else null. */
+    static String addedLetterName(String text, String language) {
+        String letter = text == null ? "" : text.trim();
+        String code = letter.length() == 1 && Character.isLetter(letter.charAt(0)) && language != null
+                ? UnitsPackageHelper.addedCode(language) : null;
+        return code == null ? null : file(code).get(letter.toLowerCase(Locale.ROOT));
     }
 
     // Inside a foreign text

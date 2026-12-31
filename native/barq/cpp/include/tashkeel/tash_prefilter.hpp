@@ -78,7 +78,15 @@ enum TashPrefilterChunkKind : uint8_t {
 
 // Reconstructs the exact uncompressed .tash binary image from a TPF2 pre-filtered stream.
 // Lossless and deterministic: sha256/crc32 of reconstructed buffer matches original bit-for-bit.
-inline bool unfilter_tash_image(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len) {
+#if defined(__clang__)
+#define TASH_PF_COLD __attribute__((noinline, cold, minsize))
+#elif defined(__GNUC__)
+#define TASH_PF_COLD __attribute__((noinline, cold, optimize("Os")))
+#else
+#define TASH_PF_COLD
+#endif
+
+TASH_PF_COLD inline bool unfilter_tash_image(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len) {
     if (!src || !dst || src_len < 12) return false;
     size_t pos = 0;
     uint32_t magic = 0, raw_size = 0, num_chunks = 0;
@@ -1025,7 +1033,7 @@ inline bool unfilter_tash_image(const uint8_t* src, size_t src_len, uint8_t* dst
     return pos == src_len;
 }
 
-inline bool unfilter_tash_chunk(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len) {
+TASH_PF_COLD inline bool unfilter_tash_chunk(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len) {
     return unfilter_tash_image(src, src_len, dst, dst_len);
 }
 

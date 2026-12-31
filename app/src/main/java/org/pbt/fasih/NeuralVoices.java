@@ -87,6 +87,26 @@ final class NeuralVoices {
             this.systemName = nameEn + " (Neural)";
         }
 
+        /** A neural voice that the online catalogue added. */
+        Spec(NeuralCatalog.Pack p, NeuralCatalog.Voice v) {
+            speed = v.speed;
+            endsOnlyWithFullStop = v.endsOnlyWithFullStop;
+            id = v.id + "-Neural";
+            pack = p.key;
+            speaker = v.speaker;
+            nameEn = v.nameEn;
+            nameAr = v.nameAr;
+            female = v.female;
+            arabic = "Arabic".equals(p.language);
+            sample = v.id + ".mp3";
+            phonon = null;
+            tiny = null;
+            added = null;
+            style = "";
+            place = "";
+            systemName = nameEn + " (Neural)";
+        }
+
         /** A Phonon voice: a line of {@link PhononCatalog#voices}. */
         Spec(PhononCatalog.Pack phonon, int speaker, String[] line) {
             this.phonon = phonon;
@@ -147,9 +167,9 @@ final class NeuralVoices {
             systemName = nameEn + " (" + TINY + ")";
         }
 
-        /** Persian and Urdu: they can be the main voice too, and read by their own rules, not those of Arabic. */
+        /** Persian, Urdu and Kurdish: they can be the main voice too, and read by their own rules, not those of Arabic. */
         boolean ownRules() {
-            return tiny != null && ("Persian".equals(tiny.language) || "Urdu".equals(tiny.language));
+            return tiny != null && ("Persian".equals(tiny.language) || "Urdu".equals(tiny.language) || tiny.language.startsWith("Kurdish-"));
         }
 
         String language() {
@@ -175,33 +195,54 @@ final class NeuralVoices {
             new Spec("Zaynab-Neural", NeuralPackage.MIXER, 3, "Zaynab", "زَيْنَب", true, true),
             new Spec("Linda-Neural", NeuralPackage.LINDA, 0, "Linda", "Linda", true, false));
 
-    static final List<Spec> SPECS;
-    private static final Map<String, Spec> BY_NAME = new HashMap<>();
-    private static final Map<String, List<Spec>> BY_PACK = new HashMap<>();
+    /** All of them, by the names they are known by and by their packages; another one when the online catalogue brought more. */
+    private static final class Index {
+        final List<Spec> specs;
+        final Map<String, Spec> byName = new HashMap<>();
+        final Map<String, List<Spec>> byPack = new HashMap<>();
 
-    static {
+        Index() {
         List<Spec> all = new ArrayList<>(FASIH);
+        for (NeuralCatalog.Pack p : NeuralCatalog.PACKS.values()) {
+            for (NeuralCatalog.Voice v : p.voices) {
+                all.add(new Spec(p, v));
+            }
+        }
         Map<String, Integer> count = new HashMap<>();
+        Map<String, PhononCatalog.Pack> phonon = PhononCatalog.PACKS;
         for (String[] line : PhononCatalog.voices()) {
             Integer speaker = count.get(line[0]);
             count.put(line[0], speaker == null ? 1 : speaker + 1);
-            all.add(new Spec(PhononCatalog.PACKS.get(line[0]), speaker == null ? 0 : speaker, line));
+            all.add(new Spec(phonon.get(line[0]), speaker == null ? 0 : speaker, line));
         }
         for (TinyCatalog.Pack p : TinyCatalog.PACKS.values()) {
             for (TinyCatalog.Voice v : p.voices) {
                 all.add(new Spec(p, v));
             }
         }
-        SPECS = Collections.unmodifiableList(all);
+        specs = Collections.unmodifiableList(all);
         for (Spec s : all) {
-            BY_NAME.put(s.id.toLowerCase(Locale.ROOT), s);
-            BY_NAME.put(s.systemName().toLowerCase(Locale.ROOT), s);
-            List<Spec> pack = BY_PACK.get(s.pack);
+            byName.put(s.id.toLowerCase(Locale.ROOT), s);
+            byName.put(s.systemName().toLowerCase(Locale.ROOT), s);
+            List<Spec> pack = byPack.get(s.pack);
             if (pack == null) {
-                BY_PACK.put(s.pack, pack = new ArrayList<>());
+                byPack.put(s.pack, pack = new ArrayList<>());
             }
             pack.add(s);
         }
+        }
+    }
+
+    private static volatile Index index = new Index();
+
+    /** To be called when {@link PublishedVoices} changed the catalogues. */
+    static void rebuild() {
+        index = new Index();
+        withNeural = null;
+    }
+
+    static List<Spec> specs() {
+        return index.specs;
     }
 
     private NeuralVoices() {
@@ -215,7 +256,7 @@ final class NeuralVoices {
             return null;
         }
         String n = name.trim().toLowerCase(Locale.ROOT);
-        Spec s = BY_NAME.get(n);
+        Spec s = index.byName.get(n);
         return s != null ? s : AddedVoices.find(n);
     }
 
@@ -242,6 +283,25 @@ final class NeuralVoices {
         return s != null && s.phonon != null;
     }
 
+    /** The names of signs and emoji that an installed voice of the language {@code code} has in its file, or null. */
+    static String signs(Context context, String code) {
+        String looked = "";
+        for (Spec s : specs()) {
+            if (s.tiny != null && !s.pack.equals(looked) && code.equals(SymbolNames.code(s.language())) && isReady(context, s)) {
+                looked = s.pack;
+                try {
+                    String signs = TinyVoice.signs(NeuralPackage.voiceFile(context, s.pack));
+                    if (signs != null) {
+                        return signs;
+                    }
+                } catch (java.io.IOException e) {
+                    Log.w(TAG, "No names of signs in " + s.pack, e);
+                }
+            }
+        }
+        return null;
+    }
+
     static boolean isTiny(String name) {
         Spec s = find(name);
         return s != null && s.tiny != null;
@@ -254,7 +314,7 @@ final class NeuralVoices {
     }
 
     static List<Spec> voicesOf(String pack) {
-        List<Spec> voices = BY_PACK.get(pack);
+        List<Spec> voices = index.byPack.get(pack);
         return voices != null ? Collections.unmodifiableList(voices) : Collections.<Spec>emptyList();
     }
 
@@ -267,7 +327,7 @@ final class NeuralVoices {
     /** "ar3، إخباري، Tiny Voca": the voice's name, its style, that it reads English too, and the engine. */
     static String tinyLabel(Context context, Spec s, boolean engine) {
         String separator = context.getString(R.string.voice_label_separator);
-        StringBuilder b = new StringBuilder(s.nameEn);
+        StringBuilder b = new StringBuilder(baseName(context, s));
         for (String part : new String[]{TinyWords.style(context, s.style),
                 readsEnglish(context, s) ? context.getString(R.string.voice_bilingual_badge) : "", engine ? TINY : ""}) {
             if (!part.isEmpty()) {
@@ -277,8 +337,15 @@ final class NeuralVoices {
         return b.toString();
     }
 
+    /** Where its sample is, unless the app has it. */
+    static String sampleUrl(Spec s) {
+        String own = PublishedVoices.ofVoice(s.id).sampleUrl;
+        return own != null ? own : NeuralPackage.sampleUrl(s.pack, s.sample);
+    }
+
     static String baseName(Context context, Spec s) {
-        return VoiceCatalog.isArabicLocale(context) ? s.nameAr : s.nameEn;
+        String own = PublishedVoices.ofVoice(s.id).words.name(context);
+        return !own.isEmpty() ? own : VoiceCatalog.isArabicLocale(context) ? s.nameAr : s.nameEn;
     }
 
     /** "خالد (عَصَبِيّ)", "Khaled (Neural)", "زَيْنَب (Phonon)": as the others have Compact or Premium. */
@@ -326,7 +393,14 @@ final class NeuralVoices {
 
     /** Whether what the voice needs is on the phone. */
     static boolean isReady(Context context, Spec s) {
-        return NeuralPackage.isInstalled(context, s.pack) && (s.added == null || NeuralPackage.hasMatrix(context, s.phonon.code));
+        return NeuralPackage.isInstalled(context, s.pack) && (s.added == null ? isInFile(context, s) : NeuralPackage.hasMatrix(context, s.phonon.code));
+    }
+
+    /** False for a voice that was added to its package online while the phone still has the package's older file. */
+    private static boolean isInFile(Context context, Spec s) {
+        NeuralCatalog.Pack own = s.phonon != null || s.tiny != null ? null : NeuralCatalog.of(s.pack);
+        PublishedVoices.More more = s.phonon != null ? s.phonon.more : s.tiny != null ? s.tiny.more : own != null ? own.more : null;
+        return more == null || more.earlier.isEmpty() || NeuralPackage.hasVoice(context, s.pack, voicesOf(s.pack).indexOf(s));
     }
 
     /** The downloaded neural voices of one side: the Arabic ones, or the others. */
@@ -338,7 +412,7 @@ final class NeuralVoices {
         String pack = null;
         boolean there = false;
         String language = null;
-        List<Spec> specs = new ArrayList<>(SPECS);
+        List<Spec> specs = new ArrayList<>(specs());
         specs.addAll(AddedVoices.specs());
         for (Spec s : specs) {
             if (s.arabic != arabic) {
@@ -349,7 +423,7 @@ final class NeuralVoices {
                 there = NeuralPackage.isInstalled(context, pack);
                 language = there ? VoiceCatalog.getLocalizedLanguageName(context, s.language()) : null;
             }
-            if (!there || s.added != null && !NeuralPackage.hasMatrix(context, s.phonon.code)) {
+            if (!there || (s.added != null ? !NeuralPackage.hasMatrix(context, s.phonon.code) : !isInFile(context, s))) {
                 continue;
             }
             String name = displayName(context, s);
@@ -393,8 +467,9 @@ final class NeuralVoices {
         List<VoiceCatalogData.LanguageSpec> out = new ArrayList<>(languages.size());
         for (VoiceCatalogData.LanguageSpec l : languages) {
             List<VoiceCatalogData.VoiceSpec> voices = null;
-            for (Spec s : FASIH) {
-                if (singleVoiceId(s.pack) == null || !s.language().equalsIgnoreCase(l.id)) {
+            for (Spec s : specs()) {
+                if (s.phonon != null || s.tiny != null || singleVoiceId(s.pack) == null || !s.language().equalsIgnoreCase(l.id)
+                        || PublishedVoices.ofVoice(s.id).hidden && !NeuralPackage.isInstalled(context, s.pack)) {
                     continue;
                 }
                 if (voices == null) {
@@ -432,7 +507,7 @@ final class NeuralVoices {
             }
             Locale locale = listed ? null : UnitsPackageHelper.localeForLanguage(language);
             if (locale != null) {
-                out.add(new VoiceCatalogData.LanguageSpec(language, language, locale.getDisplayLanguage(new Locale("ar")),
+                out.add(new VoiceCatalogData.LanguageSpec(language, language, language.equals("Kurdish-Sorani") ? "الكردية السورانية" : language.equals("Kurdish-Badini") ? "الكردية البادينية" : locale.getDisplayLanguage(new Locale("ar")),
                         null, null, false, new ArrayList<VoiceCatalogData.VoiceSpec>()));
             }
         }
@@ -453,9 +528,10 @@ final class NeuralVoices {
 
     private static VoiceCatalogData.VoiceSpec catalogSpec(Context context, Spec s) {
         String word = qualityWord(context);
-        String url = NeuralPackage.sampleUrl(s.pack, s.sample);
-        VoiceCatalogData.VoiceSpec v = new VoiceCatalogData.VoiceSpec(s.id, s.nameEn + " (" + word + ")",
-                s.nameAr + " (" + word + ")", s.language(), s.language(), 1, url, null, null,
+        String url = sampleUrl(s);
+        String own = PublishedVoices.ofVoice(s.id).words.name(context);
+        VoiceCatalogData.VoiceSpec v = new VoiceCatalogData.VoiceSpec(s.id, (own.isEmpty() ? s.nameEn : own) + " (" + word + ")",
+                (own.isEmpty() ? s.nameAr : own) + " (" + word + ")", s.language(), s.language(), 1, url, null, null,
                 NeuralPackage.downloadSize(context, s.pack), url, true, false);
         v.versionName = "1.0";
         v.gender = s.female ? "female" : "male";
@@ -514,7 +590,33 @@ final class NeuralVoices {
         }
     }
 
-    // The settings of the Tiny Voca voices, the same for all of them
+    // The settings that the voices of a package share, until every voice has settings of its own
+
+    /** Where the shared setting {@code name} of the voice is kept: its own place while every voice has its own settings. */
+    static String placeOf(Context context, Spec s, String name) {
+        return VoiceSettings.isEnabled(context) ? key(s, name) : name;
+    }
+
+    /** Where it is read from: a voice that was never changed has what they all have. */
+    private static String readFrom(SharedPreferences prefs, Context context, Spec s, String name) {
+        String own = placeOf(context, s, name);
+        return prefs.contains(own) ? own : name;
+    }
+
+    /** The advanced settings of one voice as they were at first. What the voices share gets a value of the voice's own. */
+    static void putDefaults(SharedPreferences.Editor editor, Spec s) {
+        editor.remove(key(s, DENOISE)).remove(key(s, MAX_PACE)).remove(key(s, WHOLE));
+        if (s.tiny != null) {
+            editor.putInt(key(s, TINY_LIVELINESS), 100).putBoolean(key(s, TINY_DIALECT), true)
+                    .putString(key(s, TINY_MARKS), MARKS_OWN).putBoolean(key(s, TINY_ENGLISH), true);
+        } else if (s.phonon != null) {
+            editor.putString(key(s, PHONON_MARKS), MARKS_DIACRITIZER);
+        }
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context != null ? context : FasihCache.app());
+    }
 
     static final String TINY_DIALECT = "tiny.dialect";
     static final String TINY_MARKS = "tiny.marks";
@@ -525,22 +627,24 @@ final class NeuralVoices {
     static final String MARKS_BOTH = "both";
     static final String MARKS_DIACRITIZER = "diacritizer";
 
-    private static boolean tinySwitch(Context context, String key) {
+    private static boolean tinySwitch(Context context, Spec s, String name) {
         try {
-            return PreferenceManager.getDefaultSharedPreferences(context != null ? context : FasihCache.app()).getBoolean(key, true);
+            SharedPreferences prefs = prefs(context);
+            return prefs.getBoolean(readFrom(prefs, context, s, name), true);
         } catch (Throwable t) {
             return true;
         }
     }
 
-    static boolean readsDialect(Context context) {
-        return tinySwitch(context, TINY_DIALECT);
+    static boolean readsDialect(Context context, Spec s) {
+        return tinySwitch(context, s, TINY_DIALECT);
     }
 
-    static String dialectMarks(Context context) {
+    static String dialectMarks(Context context, Spec s) {
         try {
-            String s = PreferenceManager.getDefaultSharedPreferences(context != null ? context : FasihCache.app()).getString(TINY_MARKS, MARKS_OWN);
-            return MARKS_BOTH.equals(s) || MARKS_DIACRITIZER.equals(s) ? s : MARKS_OWN;
+            SharedPreferences prefs = prefs(context);
+            String from = prefs.getString(readFrom(prefs, context, s, TINY_MARKS), MARKS_OWN);
+            return MARKS_BOTH.equals(from) || MARKS_DIACRITIZER.equals(from) ? from : MARKS_OWN;
         } catch (Throwable t) {
             return MARKS_OWN;
         }
@@ -549,19 +653,20 @@ final class NeuralVoices {
     /** Where the Arabic Phonon voices take the vowels from: Fasih's diacritizer, or the voice's own knowledge of the words. */
     static final String PHONON_MARKS = "phonon.marks";
 
-    static String phononMarks(Context context) {
+    static String phononMarks(Context context, Spec s) {
         try {
-            return MARKS_OWN.equals(PreferenceManager.getDefaultSharedPreferences(context != null ? context : FasihCache.app())
-                    .getString(PHONON_MARKS, MARKS_DIACRITIZER)) ? MARKS_OWN : MARKS_DIACRITIZER;
+            SharedPreferences prefs = prefs(context);
+            return MARKS_OWN.equals(prefs.getString(readFrom(prefs, context, s, PHONON_MARKS), MARKS_DIACRITIZER)) ? MARKS_OWN : MARKS_DIACRITIZER;
         } catch (Throwable t) {
             return MARKS_DIACRITIZER;
         }
     }
 
     /** In per cent, 0 to 200: how much the voice rises and falls. */
-    static int liveliness(Context context) {
+    static int liveliness(Context context, Spec s) {
         try {
-            return Math.max(0, Math.min(200, PreferenceManager.getDefaultSharedPreferences(context).getInt(TINY_LIVELINESS, 100)));
+            SharedPreferences prefs = prefs(context);
+            return Math.max(0, Math.min(200, prefs.getInt(readFrom(prefs, context, s, TINY_LIVELINESS), 100)));
         } catch (Throwable t) {
             return 100;
         }
@@ -569,7 +674,7 @@ final class NeuralVoices {
 
     /** True for an Arabic Tiny Voca voice that reads English itself, as the person left it to do. */
     static boolean readsEnglish(Context context, Spec s) {
-        return s != null && s.tiny != null && s.arabic && !s.tiny.also.isEmpty() && tinySwitch(context, TINY_ENGLISH);
+        return s != null && s.tiny != null && s.arabic && !s.tiny.also.isEmpty() && tinySwitch(context, s, TINY_ENGLISH);
     }
 
     /** True for one that reads French as well. */
@@ -582,15 +687,15 @@ final class NeuralVoices {
     static TinyReading reading(Context context, String voice) {
         Spec s = find(voice);
         if (s != null && s.phonon != null && s.arabic) {
-            return MARKS_OWN.equals(phononMarks(context)) ? TinyReading.AS_TYPED : null;
+            return MARKS_OWN.equals(phononMarks(context, s)) ? TinyReading.AS_TYPED : null;
         }
         if (s == null || s.tiny == null || !s.arabic) {
             return null;
         }
-        if (!s.tiny.isDialect() || !readsDialect(context)) {
+        if (!s.tiny.isDialect() || !readsDialect(context, s)) {
             return TinyReading.FORMAL;
         }
-        return new TinyReading(dialectMarks(context), dialectOf(context, s));
+        return new TinyReading(dialectMarks(context, s), dialectOf(context, s));
     }
 
     private static final Map<String, TinyArabic.Dialect> DIALECTS = new ConcurrentHashMap<>();
@@ -667,6 +772,8 @@ final class NeuralVoices {
         /** The files that could not be loaded, and when: not tried again for every sentence. */
         String failed;
         long failedAt;
+        /** When it was last asked for or last spoke. */
+        volatile long usedAt;
     }
 
     private static final Slot[] SLOTS = {new Slot(), new Slot(), new Slot()};
@@ -704,6 +811,10 @@ final class NeuralVoices {
             }
         }
         final int stopsBefore = stops;
+        if (s.tiny != null && (client instanceof SegmentFinishable && ((SegmentFinishable) client).isPartOfMore()
+                || text.length() > NeuralPhrasing.ONE_BREATH)) {
+            return speakTiny(context, s, text, rate, pitch, client, stopsBefore);
+        }
         int side = side(s);
         synchronized (SLOTS[side]) {
             NeuralEngine engine;
@@ -725,17 +836,23 @@ final class NeuralVoices {
             int result = NeuralEngine.OK;
             SPEAKING.set(side, engine);
             try {
-                List<String> parts = s.tiny != null ? tinyParts(context, text, s, SLOTS[side].reader) : s.phonon != null ? s.arabic ? NeuralPhrasing.phononParts(text, MARKS_OWN.equals(phononMarks(context))) : Collections.singletonList(text)
+                if (KhaledLetters.NEURAL_ID.equals(s.id)) {
+                    boolean longer = KhaledLetters.isOn(context, KhaledLetters.NEURAL);
+                    engine.holdLetter(longer ? "ر" : null, KhaledLetters.LONGER_R, KhaledLetters.LEAST_R);
+                }
+                List<String> parts = s.tiny != null ? tinyParts(context, text, s, SLOTS[side].reader) : s.phonon != null ? s.arabic ? NeuralPhrasing.phononParts(text, MARKS_OWN.equals(phononMarks(context, s))) : Collections.singletonList(text)
                         : s.arabic ? NeuralPhrasing.parts(text, s.endsOnlyWithFullStop)
                         : Collections.singletonList(text);
+                int again = -1;                             // the part being tried a second time
                 for (int i = 0; i < parts.size() && stops == stopsBefore; i++) {
-                    if (i > 0 && !client.playSpeech(new short[RATE / 1000 * NeuralPhrasing.pauseMs(rate)])) {
+                    if (i > 0 && again != i && !client.playSpeech(new short[RATE / 1000 * NeuralPhrasing.pauseMs(rate)])) {
                         break;
                     }
                     final NeuralPhrasing.Gaps gaps = s.arabic ? new NeuralPhrasing.Gaps(RATE, rate, s.phonon != null)
                             : s.tiny != null ? new NeuralPhrasing.Gaps(RATE, rate) : null;
+                    final long heardBefore = heard[0];
                     result = engine.speak(parts.get(i), speaker, clamp(rate * s.speed, 0.1, 10), clamp(pitch, 0.25, 4),
-                            s.tiny != null ? 1.4f : maxPace(context, s) / 10f, s.tiny != null ? liveliness(context) / 2f : denoise(context, s), RATE,
+                            s.tiny != null ? 1.4f : maxPace(context, s) / 10f, s.tiny != null ? liveliness(context, s) / 2f : denoise(context, s), RATE,
                             whole(context, s) ? NeuralEngine.HOLD_WHOLE : NeuralEngine.HOLD_UNTIL_SAFE, samples -> {
                                 if (stops != stopsBefore) {
                                     return false;
@@ -748,6 +865,15 @@ final class NeuralVoices {
                                     return false;
                                 }
                             });
+                    if (result < 0 && trouble[0] == null) {
+                        // One part that fails must not take the rest of the text with it: tried once more when nothing of
+                        // it was heard, and then the text goes on.
+                        failed(context, s, "engine error " + result, engine.lastError());
+                        if (again != i && heard[0] == heardBefore) {
+                            again = i--;
+                        }
+                        continue;
+                    }
                     if (result != NeuralEngine.OK || trouble[0] != null) {
                         break;                              // stopped by the listener, or in trouble
                     }
@@ -762,6 +888,7 @@ final class NeuralVoices {
                 trouble[0] = t;
             } finally {
                 SPEAKING.set(side, null);
+                SLOTS[side].usedAt = android.os.SystemClock.uptimeMillis();
             }
             if (trouble[0] != null || result < 0) {
                 int answer = failed(context, s, trouble[0] != null ? "speech failed" : "engine error " + result,
@@ -772,11 +899,243 @@ final class NeuralVoices {
         return SPOKEN;
     }
 
+    /** The sound of one part, made whole before any of it is heard; {@code result}: that of the engine. */
+    private static final class Made {
+        final List<short[]> sound = new ArrayList<>();
+        int samples;
+        int result = NeuralEngine.STOPPED;
+        String notLoaded;
+        String error = "";
+    }
+
+    /** A text of a Tiny Voca voice: its parts, and the sound of the first. */
+    private static final class Plan {
+        final String key;
+        final java.util.concurrent.FutureTask<Made> first;
+        volatile List<String> parts;
+
+        Plan(final Context context, final Spec s, final String text, final double rate, final double pitch, final int stopsBefore) {
+            key = keyOf(context, s, text, rate, pitch);
+            first = new java.util.concurrent.FutureTask<>(() -> {
+                parts = tinyPlan(context, s, text, rate, stopsBefore);
+                return parts == null || parts.isEmpty() ? null : make(context, s, parts.get(0), rate, pitch, stopsBefore);
+            });
+        }
+
+        static String keyOf(Context context, Spec s, String text, double rate, double pitch) {
+            return s.id + '|' + rate + '|' + pitch + '|' + liveliness(context, s) + '|' + readsDialect(context, s) + '|' + dialectMarks(context, s)
+                    + '|' + readsEnglish(context, s) + '|' + text;
+        }
+    }
+
+    private static volatile Plan aheadPlan;
+    /** One thread: there is one engine, which says one thing at a time. It ends when nothing was asked of it for a while. */
+    private static final java.util.concurrent.ThreadPoolExecutor AHEAD = new java.util.concurrent.ThreadPoolExecutor(1, 1, 20,
+            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(), r -> new Thread(() -> {
+                ArabicSymbolHelper.boostAudioThreadPriority();                 // soon somebody listens for what it makes
+                r.run();
+            }, "Fasih-SoundAhead"));
+
+    static {
+        AHEAD.allowCoreThreadTimeOut(true);
+    }
+
+    /** The sound of {@code text}, which is spoken next, begins to be made; {@link #speak} then finds it. */
+    static void ahead(Context context, String text, String voice, double rate, double pitch) {
+        Spec s = find(voice);
+        if (s == null || s.tiny == null || context == null || text == null || !NeuralEngine.isSupported() || !isReady(context, s)) {
+            return;
+        }
+        text = NeuralPhrasing.sayable(text, s.arabic);
+        if (text.isEmpty() || SpeechRequests.isStale()) {
+            return;
+        }
+        Plan plan = new Plan(context, s, text, rate, pitch, stops);
+        if (SpeechRequests.isStale()) {
+            return;                                         // stopped between the two: its number was read too late
+        }
+        aheadPlan = plan;
+        AHEAD.execute(plan.first);
+    }
+
+    /** What the last sounds took to make, in ms for each symbol; 0: not known yet. */
+    private static volatile double msEach;
+    /** When the sound handed over so far has been heard, on the clock of uptimeMillis. */
+    private static volatile long heardUntil;
+    private static final int SHORTEST_PART = 60;
+
+    /**
+     * The parts of the text. When the sound before it ends long before the first of them could be ready, that one is cut
+     * where a reader would take a breath: a short stop there instead of seconds of silence.
+     */
+    private static List<String> tinyPlan(Context context, Spec s, String text, double rate, int stopsBefore) {
+        synchronized (SLOTS[side(s)]) {
+            if (stops != stopsBefore) {
+                return null;
+            }
+            TinyText reader;
+            try {
+                engine(context, s, SLOTS[side(s)]);
+                reader = SLOTS[side(s)].reader;
+            } catch (Throwable t) {
+                return Collections.singletonList("");       // make() says why
+            }
+            List<String> parts = tinyParts(context, text, s, reader);
+            double each = msEach;
+            long left = heardUntil - android.os.SystemClock.uptimeMillis();
+            if (!s.arabic || each <= 0 || left <= 0 || parts.isEmpty()) {
+                return parts;
+            }
+            double takes = each * symbols(parts.get(0));
+            double ready = left + NeuralPhrasing.pauseMs(rate) + 400;
+            if (takes <= ready) {
+                return parts;
+            }
+            String shorter = NeuralPhrasing.sooner(text, ready / takes, SHORTEST_PART);
+            return shorter == null ? parts : tinyParts(context, shorter, s, reader);
+        }
+    }
+
+    private static int symbols(String ids) {
+        int n = 1;
+        for (int i = 0; i < ids.length(); i++) {
+            n += ids.charAt(i) == ' ' ? 1 : 0;
+        }
+        return n;
+    }
+
+    private static Made make(Context context, Spec s, String part, double rate, double pitch, final int stopsBefore) {
+        final Made made = new Made();
+        int side = side(s);
+        synchronized (SLOTS[side]) {
+            if (stops != stopsBefore) {
+                return made;
+            }
+            NeuralEngine engine;
+            int speaker;
+            try {
+                engine = engine(context, s, SLOTS[side]);
+                speaker = speaker(context, s, engine);
+            } catch (Throwable t) {
+                made.notLoaded = String.valueOf(t.getMessage());
+                return made;
+            }
+            SPEAKING.set(side, engine);
+            try {
+                if (stops != stopsBefore) {
+                    return made;
+                }
+                long began = android.os.SystemClock.uptimeMillis();
+                made.result = engine.speak(part, speaker, clamp(rate * s.speed, 0.1, 10), clamp(pitch, 0.25, 4), 1.4f,
+                        liveliness(context, s) / 2f, RATE, NeuralEngine.HOLD_UNTIL_SAFE, samples -> {
+                            made.sound.add(samples);
+                            made.samples += samples.length;
+                            return stops == stopsBefore;
+                        });
+                if (made.result < 0) {
+                    made.error = engine.lastError();
+                }
+                int symbols = symbols(part);
+                if (made.result == NeuralEngine.OK && symbols >= 40) {
+                    double each = (android.os.SystemClock.uptimeMillis() - began) / (double) symbols;
+                    msEach = msEach <= 0 ? each : 0.7 * msEach + 0.3 * each;
+                }
+            } finally {
+                SPEAKING.set(side, null);
+                SLOTS[side].usedAt = android.os.SystemClock.uptimeMillis();
+            }
+        }
+        return made;
+    }
+
+    /**
+     * A Tiny Voca voice in a text of several parts: each is made while the one before it is heard. (A text of one part goes
+     * the direct way, and is heard as soon as before.)
+     */
+    private static int speakTiny(final Context context, final Spec s, String text, final double rate, final double pitch,
+                                 TTSClient client, final int stopsBefore) {
+        if (!client.setSampleRate(RATE)) {
+            return failed(context, s, "sample rate refused", "");
+        }
+        boolean heard = false;
+        String trouble = null;
+        try {
+            Plan plan = aheadPlan;
+            if (plan != null && plan.key.equals(Plan.keyOf(context, s, text, rate, pitch))) {
+                aheadPlan = null;
+            } else {
+                plan = new Plan(context, s, text, rate, pitch, stopsBefore);
+                plan.first.run();
+            }
+            Made made = await(plan.first);
+            List<String> parts = plan.parts;
+            for (int i = 0; parts != null && i < parts.size() && stops == stopsBefore; i++) {
+                if (made != null && made.result < 0 && made.notLoaded == null) {
+                    trouble = "engine error " + made.result;
+                    failed(context, s, trouble, made.error);
+                    made = make(context, s, parts.get(i), rate, pitch, stopsBefore);      // once more, and then the text goes on
+                }
+                if (made != null && made.notLoaded != null) {
+                    int answer = failed(context, s, "not loaded", made.notLoaded);
+                    return heard ? SPOKEN : answer;
+                }
+                java.util.concurrent.FutureTask<Made> next = null;
+                if (i + 1 < parts.size()) {
+                    final String following = parts.get(i + 1);
+                    next = new java.util.concurrent.FutureTask<>(() -> make(context, s, following, rate, pitch, stopsBefore));
+                    AHEAD.execute(next);
+                }
+                if (made != null && made.result == NeuralEngine.OK && stops == stopsBefore) {
+                    long now = android.os.SystemClock.uptimeMillis();
+                    heardUntil = Math.max(now, heardUntil) + made.samples * 1000L / RATE;
+                    NeuralPhrasing.Gaps gaps = s.arabic ? new NeuralPhrasing.Gaps(RATE, rate, false) : new NeuralPhrasing.Gaps(RATE, rate);
+                    for (short[] samples : made.sound) {
+                        if (stops != stopsBefore) {
+                            return SPOKEN;
+                        }
+                        heard = true;
+                        if (!client.playSpeech(gaps.shorten(samples))) {
+                            return SPOKEN;
+                        }
+                    }
+                    short[] end = gaps.end();
+                    if (end.length > 0 && !client.playSpeech(end)
+                            || next != null && !client.playSpeech(new short[RATE / 1000 * NeuralPhrasing.pauseMs(rate)])) {
+                        return SPOKEN;
+                    }
+                }
+                made = next == null ? null : await(next);
+            }
+        } catch (Throwable t) {
+            int answer = failed(context, s, "speech failed", where(t));
+            return heard ? SPOKEN : answer;
+        }
+        return heard || trouble == null || stops != stopsBefore ? SPOKEN : FAILED;
+    }
+
+    /** What the other thread made. A thread that is interrupted while it waits goes on waiting: a stop ends the making too. */
+    private static Made await(java.util.concurrent.FutureTask<Made> task) throws Exception {
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    return task.get();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     /** The symbols of a text for a Tiny Voca voice, in the parts between which Fasih makes the pause. */
     private static List<String> tinyParts(Context context, String text, Spec s, TinyText reader) {
         List<String> out = new ArrayList<>();
         List<String> parts = s.arabic ? NeuralPhrasing.tinyParts(text) : NeuralPhrasing.foreignParts(text);
-        boolean dialect = s.arabic && readsDialect(context);
+        boolean dialect = s.arabic && readsDialect(context, s);
         for (int i = 0; i < parts.size(); i++) {
             out.addAll(reader.ids(parts.get(i), dialect, i == parts.size() - 1));
         }
@@ -805,6 +1164,7 @@ final class NeuralVoices {
 
     /** The engine of a slot with the package's voice in it; the voice before it is let go first. */
     private static NeuralEngine engine(Context context, Spec s, Slot slot) throws java.io.IOException {
+        slot.usedAt = android.os.SystemClock.uptimeMillis();
         if (slot.engine != null && s.pack.equals(slot.pack)) {
             return slot.engine;
         }
@@ -826,7 +1186,7 @@ final class NeuralVoices {
             final NeuralEngine made = new NeuralEngine(voice.getAbsolutePath(), vocoder == null ? null : vocoder.getAbsolutePath());
             if (s.tiny != null) {
                 try {
-                    slot.reader = TinyVoice.open(voice, made::sounds);
+                    slot.reader = TinyVoice.open(voice, made::sounds, made::letters);
                 } catch (java.io.IOException e) {
                     made.close();
                     throw e;
@@ -849,6 +1209,8 @@ final class NeuralVoices {
     /** Stops what is being said, at once. */
     static void cancel() {
         stops++;
+        aheadPlan = null;
+        heardUntil = 0;
         for (int i = 0; i < SLOTS.length; i++) {
             NeuralEngine e = SPEAKING.get(i);
             if (e != null) {
@@ -900,6 +1262,56 @@ final class NeuralVoices {
         }
     }
 
+    /** True when a voice of a package is in memory. */
+    static boolean anyLoaded() {
+        for (Slot slot : SLOTS) {
+            if (slot.pack != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Frees the voices whose package holds none of {@code wanted} and that have been silent for {@code keptMs}, as the
+     * ordinary ones are: a screen reader that stays bound kept them in memory for good after another voice was chosen.
+     * True when such a voice is still there, to be looked at again.
+     */
+    static boolean freeUnused(Set<String> wanted, long keptMs) {
+        Set<String> packs = new java.util.HashSet<>();
+        for (String name : wanted) {
+            Spec s = find(name);
+            if (s != null) {
+                packs.add(s.pack);
+            }
+        }
+        boolean left = false;
+        for (int i = 0; i < SLOTS.length; i++) {
+            Slot slot = SLOTS[i];
+            String pack = slot.pack;
+            if (pack == null || packs.contains(pack)) {
+                continue;
+            }
+            if (android.os.SystemClock.uptimeMillis() - slot.usedAt < keptMs || SPEAKING.get(i) != null) {
+                left = true;
+                continue;
+            }
+            synchronized (slot) {
+                if (!pack.equals(slot.pack) || slot.engine == null
+                        || android.os.SystemClock.uptimeMillis() - slot.usedAt < keptMs) {
+                    left |= slot.pack != null;              // spoken with meanwhile
+                    continue;
+                }
+                slot.engine.close();
+                slot.engine = null;
+                slot.reader = null;
+                slot.pack = null;
+                Log.i(TAG, "Package voice no longer in use freed: " + pack);
+            }
+        }
+        return left;
+    }
+
     /** What went wrong the last time a neural voice could not speak; read once (null when nothing did). */
     static String takeLastFailure() {
         String failure = lastFailure;
@@ -924,11 +1336,15 @@ final class NeuralVoices {
     /** An ordinary voice to speak in place of a neural one that cannot: the first of its side, else Zayd or Bdl. */
     static String standIn(Context context, String voice) {
         Spec s = find(voice);
-        boolean arabic = s == null || s.arabic;
+        return standIn(context, s == null || s.arabic, voice);
+    }
+
+    /** The same for any voice that gave no sound: never that voice itself. */
+    static String standIn(Context context, boolean arabic, String silent) {
         try {
             for (VoiceCatalog.InstalledVoice v : arabic ? VoiceCatalog.getInstalledArabicVoices(context)
                     : VoiceCatalog.getInstalledSecondaryVoices(context)) {
-                if (!isOutsideEngine(v.engineName) && (arabic || v.langDirName.toLowerCase(Locale.ROOT).startsWith("english"))) {
+                if (!isOutsideEngine(v.engineName) && !v.engineName.equalsIgnoreCase(silent) && (arabic || v.langDirName.toLowerCase(Locale.ROOT).startsWith("english"))) {
                     return v.engineName;
                 }
             }

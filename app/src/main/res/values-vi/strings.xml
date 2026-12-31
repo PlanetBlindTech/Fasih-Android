@@ -26,6 +26,7 @@
     <string name="dict_import">Nhập từ điển</string>
     <string name="dict_import_fail">Dữ liệu không xác định. Nhập từ điển thất bại</string>
     <string name="dict_import_success">Đã nhập từ điển</string>
+    <string name="dict_import_left">Các mục không được nhập vì Fasih không hỗ trợ: %1$d</string>
     <string name="dict_original">Cụm từ gốc</string>
     <string name="dict_replacement">Cụm từ thay thế</string>
     <string name="dict_save">Lưu</string>
@@ -69,6 +70,9 @@
     <string name="dict_deleted">Đã xóa</string>
     <string name="consonant_repair_title">Khắc phục âm phụ âm</string>
     <string name="consonant_repair_desc">Tùy chọn này làm giảm các luồng hơi bật gắt trên các chữ cái tiếng Ả Rập như القاف، والطاء، والشين, tuy nhiên có thể khiến giọng đọc hơi bị nghẹt nhẹ.</string>
+    <string name="khaled_letters_title">Cải thiện âm của một số chữ cái</string>
+    <string name="khaled_letters_desc">Giúp các chữ ص và س rõ hơn trong giọng Khaled. Không ảnh hưởng đến các giọng khác.</string>
+    <string name="khaled_letters_desc_neural">Giúp các chữ ص, س và ر rõ hơn trong giọng Khaled. Không ảnh hưởng đến các giọng khác.</string>
     <string name="action_check_updates">Kiểm tra cập nhật</string>
     <string name="auto_check_updates_title">Tự động kiểm tra cập nhật</string>
     <string name="update_checking_msg">Đang kiểm tra cập nhật...</string>
@@ -169,11 +173,16 @@
     <string name="notif_installing_update">Đang cài đặt bản cập nhật giọng %1$s</string>
     <string name="voice_install_no_space">Không đủ dung lượng để cài đặt giọng đọc. Cần khoảng %1$s MB.</string>
     <string name="voice_install_failed">Không thể cài đặt giọng đọc.</string>
-    <string name="phone_numbers_title">Cách đọc số điện thoại</string>
+    <string name="phone_numbers_title">Cách đọc số điện thoại và số tài khoản</string>
     <string name="phone_numbers_digits">Từng chữ số (mặc định)</string>
     <string name="phone_numbers_pairs">Từng cặp</string>
     <string name="phone_numbers_groups">Theo cách nhóm số trong văn bản</string>
-    <string name="phone_numbers_plain">Như số thông thường</string>
+    <string name="phone_numbers_plain">Theo trình đọc màn hình</string>
+    <string name="ordinary_numbers_title">Cách đọc số thông thường</string>
+    <string name="ordinary_numbers_summary">Chẳng hạn \"4829\". Ngày tháng, giờ, phần trăm và số tiền được đọc như bình thường.</string>
+    <string name="ordinary_numbers_whole">Theo trình đọc màn hình (mặc định)</string>
+    <string name="ordinary_numbers_digits">Từng chữ số</string>
+    <string name="ordinary_numbers_from_four">Từng chữ số với số có từ bốn chữ số trở lên</string>
     <string name="time_reading_title">Cách đọc giờ</string>
     <string name="time_reading_literal">Theo chữ (mặc định)</string>
     <string name="time_reading_natural">Tự nhiên</string>
@@ -207,6 +216,8 @@
     <string name="per_voice_settings_title">Dùng cài đặt riêng cho từng giọng</string>
     <string name="voices_settings">Cài đặt giọng</string>
     <string name="voices_settings_empty">Chưa cài đặt giọng nào.</string>
+    <string name="voice_reset_confirm">Bạn có muốn khôi phục cài đặt mặc định của giọng đọc này không?</string>
+    <string name="voice_reset_done">Cài đặt của giọng đọc đã trở về mặc định</string>
     <string name="pronunciation_rules">Tùy chỉnh quy tắc phát âm</string>
     <string name="custom_rules_title">Dùng quy tắc phát âm tùy chỉnh</string>
     <string name="custom_rules_summary">Khi tắt, Fasih đọc theo các quy tắc cơ bản, và các thay đổi của bạn được giữ lại cho đến khi bạn bật lại.</string>
@@ -242,8 +253,14 @@
     <string name="rule_endings_sukoon">Sukun</string>
     <string name="rule_wasl">Bỏ hamza al-wasl khi nối từ</string>
     <string name="rule_wasl_summary">Ví dụ \"وَسْتَمِعْ\" thay vì \"وَ اِسْتَمِعْ\". Khi tắt, hamza được đọc ở đầu mỗi từ.</string>
+    <string name="rule_idgham">Hòa âm các chữ khi nối từ (idgham)</string>
+    <string name="rule_idgham_summary">Ví dụ \"أرتُّ\" thay vì \"أردتُ\", và \"مِرَّبِّهم\" thay vì \"مِن رَّبِّهم\" trong lối viết Uthmani. Khi tắt, mỗi chữ được đọc đúng như đã viết.</string>
     <string name="rule_dates">Đọc ngày tháng bằng chữ</string>
     <string name="rule_dates_us">Đọc ngày kiểu Mỹ (tháng trước) khi rõ ràng</string>
+    <string name="rule_months">Tên các tháng dương lịch</string>
+    <string name="rule_months_written">Như đã viết (mặc định)</string>
+    <string name="rule_months_arabic">Tên Ả Rập (كانون الثاني، شباط، آذار)</string>
+    <string name="rule_months_english">Tên tiếng Anh viết bằng chữ Ả Rập (يناير، فبراير، مارس)</string>
     <string name="rule_tamyiz">Danh từ được đếm ở cách đối cách sau 11 đến 99</string>
     <string name="rule_dual">Đọc 1 và 2 với danh từ được đếm ở dạng số ít và số đôi</string>
     <string name="rule_roman">Đọc số La Mã sau từ</string>
@@ -272,6 +289,7 @@
     <string name="voice_pack_import">Nhập gói giọng đọc</string>
     <string name="voice_pack_export_all">Xuất tất cả giọng đọc</string>
     <string name="voice_pack_create">Tạo gói giọng đọc</string>
+    <string name="voices_from_telegram">Tải giọng đọc từ Telegram</string>
     <string name="voice_pack_reading">Đang đọc gói…</string>
     <string name="voice_pack_exporting">Đang xuất…</string>
     <string name="voice_pack_importing">Đang nhập…</string>
@@ -418,10 +436,10 @@
     <string name="rules_section_quran">Ký hiệu Qur\'an</string>
     <string name="rule_quran_pause_names">Đọc tên các dấu ngắt trong Qur\'an</string>
     <string name="rule_quran_pause">Ngắt nghỉ ở các dấu ngắt trong Qur\'an</string>
-    <string name="rule_quran_pause_summary">Ngắt như ở dấu phẩy, trừ dấu \"không dừng\" và \"dừng liên kết\".</string>
+    <string name="rule_quran_pause_summary">Ngắt như ở dấu phẩy tại dấu \"được phép dừng\" và \"nên dừng\". Ở dấu \"bắt buộc dừng\" luôn ngắt, còn ở dấu \"nên đọc tiếp\", \"không dừng\" và \"dừng liên kết\" thì không ngắt.</string>
     <string name="rule_quran_mushaf">Đọc dấu một phần tư hizb và dấu phủ phục</string>
     <string name="rule_quran_attached">Xử lý dấu dính liền với từ như dấu tách rời</string>
-    <string name="rule_quran_attached_summary">Khi tắt, dấu dính liền theo quy tắc chữ viết Uthmani: không đọc tên dấu, và chỉ ngắt ở các dấu \"nên nối\", \"được phép dừng\" và \"bắt buộc dừng\".</string>
+    <string name="rule_quran_attached_summary">Khi tắt, dấu dính liền theo quy tắc chữ viết Uthmani: không đọc tên dấu.</string>
     <string name="rawi_error_title">Đã xảy ra lỗi trong mô hình thêm dấu phụ Rawi</string>
     <string name="rawi_error_message_switched">Mô hình này chạy bằng một thư viện thử nghiệm và có thể gặp vấn đề tương thích trên một số thiết bị.\n\nĐã chuyển sang mô hình thêm dấu phụ Barq. Báo cáo lỗi đã được sao chép vào bộ nhớ tạm. Hãy gửi cho chúng tôi để chúng tôi có thể sửa lỗi.</string>
     <string name="rawi_error_message_kept">Mô hình này chạy bằng một thư viện thử nghiệm và có thể gặp vấn đề tương thích trên một số thiết bị.\n\nMô hình Barq được dùng tạm thời cho đến khi Rawi hoạt động. Báo cáo lỗi đã được sao chép vào bộ nhớ tạm. Hãy gửi cho chúng tôi để chúng tôi có thể sửa lỗi.</string>
@@ -430,6 +448,8 @@
     <string name="barq_error_message_kept">Mô hình Rawi được dùng tạm thời cho đến khi Barq hoạt động. Báo cáo lỗi đã được sao chép vào bộ nhớ tạm. Hãy gửi cho chúng tôi để chúng tôi có thể sửa lỗi.</string>
     <string name="cadence_state_downloaded">Đã tải xuống</string>
     <string name="cadence_state_not_downloaded">Chưa tải xuống</string>
+    <string name="package_state_update">Đã tải xuống, có bản cập nhật</string>
+    <string name="package_update">Cập nhật gói</string>
     <string name="cadence_tap_details">Nhấn để xem chi tiết</string>
     <string name="cadence_team">Jumping Fridge</string>
     <string name="cadence_size">Kích thước: %1$s</string>
@@ -579,6 +599,8 @@
     <string name="voice_for_greek_title">Giọng ưu tiên để đọc chữ Hy Lạp</string>
     <string name="voice_for_sinhala_title">Giọng ưu tiên để đọc chữ Sinhala</string>
     <string name="voice_for_chinese_title">Giọng ưu tiên để đọc chữ Trung Quốc</string>
+    <string name="voice_for_hebrew_title">Giọng ưu tiên để đọc chữ Do Thái</string>
+    <string name="voice_for_script_title">Giọng ưu tiên để đọc chữ của ngôn ngữ này: %s</string>
     <plurals name="tiny_voices">
         <item quantity="other">Gói gồm %1$d giọng.</item>
     </plurals>

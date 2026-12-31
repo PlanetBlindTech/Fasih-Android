@@ -248,16 +248,38 @@ public final class PausePunctuationHelper {
 
     /** The same marks attached to the end of a word ("رَبِّهِمْۖ"). */
     private static final java.util.regex.Pattern QURAN_ATTACHED_MARK = java.util.regex.Pattern.compile(
-            "(?<=[\u0621-\u064A\u064B-\u0652\u0670])([\u06D6-\u06DC\u06DE\u06E9])"
-                    + "(?=$|[\\s\u060C,.\u061B;:!?\u061F)\\]\u00BB\uFD3E\uFD3F])", java.util.regex.Pattern.MULTILINE);
+            "(?<=[\u0621-\u064A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED\u08F0-\u08F2])([\u06D6-\u06DC\u06DE\u06E9])"
+                    + "(?=$|[\\s\u06D6-\u06DC\u060C,.\u061B;:!?\u061F)\\]\u00BB\uFD3E\uFD3F])", java.util.regex.Pattern.MULTILINE);
 
     /**
      * Fasih Android: Qur'anic marks written on their own follow the "Qur'anic marks" rules, all off by default
      * (otherwise they would be named as lone characters): a pause mark is left out, or named; with
-     * "pause at the pause marks" the stop marks (ۖ ۗ ۘ ۚ ۜ) pause like a comma, ۙ (no stop) and ۛ do not; ۞ and ۩ are
-     * left out unless they are to be read. A mark attached to its word keeps the Uthmani reading (a pause at ۗ ۚ ۘ)
+     * "pause at the pause marks" ۗ and ۚ pause like a comma, ۘ and ۜ always, ۖ (better go on), ۙ (no stop) and ۛ never; ۞ and ۩ are
+     * left out unless they are to be read. A mark attached to its word keeps the Uthmani reading (a pause at ۘ, and at ۗ ۚ with "pause at the pause marks")
      * unless "treat attached marks like separate ones" is on; a mark asked for alone (letter by letter) is still named.
      */
+    /**
+     * The Qur'an's signs that are to be named (pause signs, the quarter of a hizb, the prostration), as the user chose;
+     * null when none is. {@link AddonText#uthmani} keeps them: it wrote the text of a verse without them.
+     */
+    static java.util.regex.Matcher quranNamed(String text) {
+        boolean names = PronunciationRules.on(PronunciationRules.QURAN_PAUSE_NAMES);
+        boolean mushaf = PronunciationRules.on(PronunciationRules.QURAN_MUSHAF);
+        if (!names && !mushaf) {
+            return null;
+        }
+        // in a mushaf of Warsh ۖ is another sign, that of its own stops: it has not the name صلى
+        String signs = (names ? QuranPrep.isWarsh(text) ? "\u06D7-\u06DC" : "\u06D6-\u06DC" : "") + (mushaf ? "\u06DE\u06E9" : "");
+        return RegexCache.of("(?m)" + (PronunciationRules.on(PronunciationRules.QURAN_ATTACHED)
+                ? "(?<=^|[ \\t\u00A0\u0621-\u064A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED\u08F0-\u08F2])" : "(?<=^|[ \\t\u00A0])")
+                + "([" + signs + "])(?=$|[\\s\u06D6-\u06DC\u060C,.\u061B;:!?\u061F)\\]\u00BB\uFD3E\uFD3F])").matcher(text);
+    }
+
+    /** A sign that is to be named, between two pauses: its name is not joined to the words of the verse (وأطعنَ ٱلوقف). */
+    static String quranName(char sign) {
+        return "\u060C " + sign + "\u060C";
+    }
+
     static String quranMarks(String text) {
         if (text.indexOf('\u06DD') >= 0) {
             // the number of a verse stands on its own; beside the next word it was taken for a count of it
@@ -290,14 +312,20 @@ public final class PausePunctuationHelper {
             if (mark == '\u06DE' || mark == '\u06E9') {
                 out = mushaf ? m.group() : m.group(1).isEmpty() ? "" : " ";
             } else {
-                boolean stop = mark != '\u06D9' && mark != '\u06DB';
-                String comma = pause && stop ? "\u060C" : "";
-                out = names ? m.group() + comma : comma.isEmpty() ? (m.group(1).isEmpty() ? "" : " ") : comma;
+                // always at م and the saktah; at قلى and ج when chosen; never at صلى لا ∴ (as QuranPrep.stops)
+                boolean stop = mark == '\u06D8' || mark == '\u06DC' || pause && (mark == '\u06D7' || mark == '\u06DA');
+                String comma = stop ? "\u060C" : "";
+                out = names ? quranName(mark) : comma.isEmpty() ? (m.group(1).isEmpty() ? "" : " ") : comma;
             }
             m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(out));
         } while (m.find());
         m.appendTail(sb);
-        return sb.toString();
+        return names ? oneComma(sb.toString()) : sb.toString();
+    }
+
+    /** Two signs side by side (ۜۗ): one comma between their names. */
+    static String oneComma(String text) {
+        return RegexCache.of("\u060C(?:[ \\t]*\u060C)+").matcher(text).replaceAll("\u060C");
     }
 
     /** The visible end of a masked card or account number: "****1234", "xxxx 5678", "•••• 4321". */
@@ -589,13 +617,33 @@ public final class PausePunctuationHelper {
             // Opening quote or bracket.
             if (isOpenQuoteOrBracket(c, s, i, inQuote)) {
                 String bracketMode = PronunciationRules.pauseMode(PronunciationRules.BRACKET);
+                int prefixAt = prefixBefore(s, buf, i);
                 if (PronunciationRules.MODE_CONNECT.equals(bracketMode)) {
                     inQuote |= c == '"';
+                    if (prefixAt >= 0) {
+                        i = joinPrefix(s, buf, prefixAt, i + 1);
+                        continue;
+                    }
                     buf.append(' ');                 // read on: the brackets are not said and make no pause
                     i++;
                     continue;
                 }
                 int close = findClosingBracketOrQuote(s, i, c);
+                if (prefixAt >= 0 && shouldSplitBracket(s, i, c, close, splitEmoji)) {
+                    // «محمد و(علي)»: the prefix goes with the word in the brackets; by itself it was said as a letter's name
+                    String prefix = buf.substring(prefixAt);
+                    buf.setLength(prefixAt);
+                    if (isSpeakableChunk(buf.toString())) {
+                        flushBuffer(plans, buf, PronunciationRules.pauseMs(PronunciationRules.BRACKET),
+                                PronunciationRules.MODE_KEEP.equals(bracketMode), false);
+                    } else {
+                        buf.setLength(0);
+                    }
+                    buf.append(prefix);
+                    inQuote |= c == '"';
+                    i = joinPrefix(s, buf, 0, i + 1);
+                    continue;
+                }
                 if (shouldSplitBracket(s, i, c, close, splitEmoji)) {
                     if (c == '"') {
                         inQuote = true;
@@ -618,6 +666,9 @@ public final class PausePunctuationHelper {
                             buf.append(' ');
                         }
                         buf.append(inner);
+                        if (isOnlyDigits(inner) && followedByDigit(s, close + 1)) {
+                            buf.append('،');            // "(5) 1990": the item's number does not count the thousand after it
+                        }
                     }
                     i = close + 1;
                 } else {
@@ -916,6 +967,75 @@ public final class PausePunctuationHelper {
             }
         }
         return 0;
+    }
+
+    private static boolean followedByDigit(String s, int at) {
+        int k = at;
+        while (k < s.length() && isHorizontalSpace(s.charAt(k))) {
+            k++;
+        }
+        return k > at && k < s.length() && isAnyDigit(s.charAt(k));
+    }
+
+    private static final Pattern NAMES_WAW = Pattern.compile("(?:^|[^\u0621-\u064A])(?:\u0627\u0644)?\u062D\u0631\u0641\\s*$");
+
+    /**
+     * Where in {@code buf} the prefix و ف ب ل ك starts that belongs to the word in the bracket at {@code at} of
+     * {@code s} («الحج» و«الصيام», also with a space after و and ف); -1 when there is none.
+     */
+    private static int prefixBefore(String s, StringBuilder buf, int at) {
+        int k = at - 1;
+        while (k >= 0 && isHorizontalSpace(s.charAt(k))) {
+            k--;
+        }
+        boolean apart = k < at - 1;
+        if (k >= 0 && s.charAt(k) >= '\u064B' && s.charAt(k) <= '\u0650') {
+            k--;                                      // its vowel
+        }
+        if (k < 0 || (apart ? "\u0648\u0641" : "\u0648\u0641\u0628\u0644\u0643").indexOf(s.charAt(k)) < 0) {
+            return -1;
+        }
+        char before = k > 0 ? s.charAt(k - 1) : ' ';
+        if (!Character.isWhitespace(before) && "\u060C,;:\u061B.!?\u061F)]}\u00BB\u201D".indexOf(before) < 0) {
+            return -1;
+        }
+        int start = buf.length() - (at - k);
+        if (start < 0 || !buf.substring(start).equals(s.substring(k, at)) || NAMES_WAW.matcher(buf.substring(0, start)).find()) {
+            return -1;
+        }
+        int letters = 0;
+        int first = at + 1;
+        while (first < s.length() && isHorizontalSpace(s.charAt(first))) {
+            first++;
+        }
+        for (int w = first; w < s.length(); w++) {
+            char c = s.charAt(w);
+            if (isArabicLetter(c) || c == '\u0671' || isAsciiLetter(c)) {
+                letters++;
+            } else if (c < '\u064B' || c > '\u0652') {
+                break;
+            }
+        }
+        return letters >= 2 ? start : -1;
+    }
+
+    /**
+     * Leaves the prefix at {@code prefixAt} of {@code buf} ready for the word at {@code word} of {@code s}, and says
+     * where that goes on. The word after و and ف stays a word of its own, so it is vowelled as before.
+     */
+    private static int joinPrefix(String s, StringBuilder buf, int prefixAt, int word) {
+        char prefix = buf.charAt(prefixAt);
+        while (word < s.length() && isHorizontalSpace(s.charAt(word))) {
+            word++;
+        }
+        if (prefix == '\u0648' || prefix == '\u0641') {
+            if (!isHorizontalSpace(buf.charAt(buf.length() - 1))) {
+                buf.append(' ');
+            }
+        } else if (prefix == '\u0644' && s.startsWith("\u0627\u0644", word)) {
+            return s.startsWith("\u0644", word + 2) ? word + 2 : word + 1;       // ل(الرياض) is للرياض, ل(اللغة) is للغة
+        }
+        return word;
     }
 
     private static boolean isOpenQuoteOrBracket(char c, String text, int pos, boolean inQuote) {

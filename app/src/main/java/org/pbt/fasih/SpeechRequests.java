@@ -31,6 +31,12 @@ final class SpeechRequests {
         OWN.set(new int[]{generation});
     }
 
+    /** The request the calling thread works for. */
+    static int own() {
+        int[] own = OWN.get();
+        return own != null ? own[0] : GENERATION.get();
+    }
+
     static void unbind() {
         OWN.remove();
     }

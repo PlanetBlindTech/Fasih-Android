@@ -218,7 +218,7 @@ public final class VoiceCustomizationHelper {
         }
     }
 
-    /** The card, its text and its title of every writing system, in the order of {@link ScriptVoices#KEYS}. */
+    /** The card, its text and its title of every writing system, in the order of {@link ScriptVoices#KEYS}; those after them share a title and have their cards made when needed. */
     private static final int[][] SCRIPT_CARDS = {
             {R.id.card_cyrillic_voice, R.id.tv_cyrillic_voice_title, R.string.voice_for_cyrillic_title},
             {R.id.card_devanagari_voice, R.id.tv_devanagari_voice_title, R.string.voice_for_devanagari_title},
@@ -227,7 +227,8 @@ public final class VoiceCustomizationHelper {
             {R.id.card_georgian_voice, R.id.tv_georgian_voice_title, R.string.voice_for_georgian_title},
             {R.id.card_greek_voice, R.id.tv_greek_voice_title, R.string.voice_for_greek_title},
             {R.id.card_sinhala_voice, R.id.tv_sinhala_voice_title, R.string.voice_for_sinhala_title},
-            {R.id.card_chinese_voice, R.id.tv_chinese_voice_title, R.string.voice_for_chinese_title}};
+            {R.id.card_chinese_voice, R.id.tv_chinese_voice_title, R.string.voice_for_chinese_title},
+            {R.id.card_hebrew_voice, R.id.tv_hebrew_voice_title, R.string.voice_for_hebrew_title}};
 
     /** The installed voices of a writing system, then "none". */
     private static List<VoiceOption> scriptOptions(Context context, int k) {
@@ -242,21 +243,47 @@ public final class VoiceCustomizationHelper {
 
     private static void showScriptDialog(Activity activity, int k) {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity);
-        builder.setTitle(SCRIPT_CARDS[k][2]);
+        builder.setTitle(scriptTitle(activity, k));
         String chosen = ScriptVoices.chosen(activity, k);
         showVoiceChoice(activity, builder, ScriptVoices.KEYS[k], scriptOptions(activity, k), chosen != null ? chosen : ScriptVoices.NONE);
     }
 
+    private static String scriptTitle(Context context, int k) {
+        return k < SCRIPT_CARDS.length ? context.getString(SCRIPT_CARDS[k][2])
+                : context.getString(R.string.voice_for_script_title, new java.util.Locale(ScriptVoices.system(k)).getDisplayLanguage(UnitsPackageHelper.getAppLocale(context)));
+    }
+
+    /** The card of a writing system; for one without a place in the screen it is made once a voice reads it. */
+    private static View scriptCard(final Activity activity, final int k, boolean make) {
+        if (k < SCRIPT_CARDS.length) {
+            return activity.findViewById(SCRIPT_CARDS[k][0]);
+        }
+        View last = activity.findViewById(SCRIPT_CARDS[SCRIPT_CARDS.length - 1][0]);
+        if (last == null || !(last.getParent() instanceof android.view.ViewGroup)) {
+            return null;
+        }
+        android.view.ViewGroup list = (android.view.ViewGroup) last.getParent();
+        String tag = ScriptVoices.KEYS[k];
+        View card = list.findViewWithTag(tag);
+        if (card == null && make) {
+            card = LayoutInflater.from(activity).inflate(R.layout.item_script_voice, list, false);
+            card.setTag(tag);
+            card.setOnClickListener(v -> showScriptDialog(activity, k));
+            list.addView(card);
+        }
+        return card;
+    }
+
     /** A card for every writing system that an installed voice reads and the secondary voice does not. */
     private static void updateScriptCards(Activity activity) {
-        for (int k = 0; k < SCRIPT_CARDS.length; k++) {
-            View card = activity.findViewById(SCRIPT_CARDS[k][0]);
+        for (int k = 0; k < ScriptVoices.KEYS.length; k++) {
+            boolean show = ScriptVoices.canChoose(activity, k);
+            View card = scriptCard(activity, k, show);
             if (card == null) {
                 continue;
             }
-            boolean show = ScriptVoices.canChoose(activity, k);
             card.setVisibility(show ? View.VISIBLE : View.GONE);
-            TextView title = activity.findViewById(SCRIPT_CARDS[k][1]);
+            TextView title = k < SCRIPT_CARDS.length ? activity.<TextView>findViewById(SCRIPT_CARDS[k][1]) : card.<TextView>findViewById(R.id.tv_script_voice_title);
             if (!show || title == null) {
                 continue;
             }
@@ -265,7 +292,7 @@ public final class VoiceCustomizationHelper {
             for (VoiceOption option : scriptOptions(activity, k)) {
                 label = option.key.equalsIgnoreCase(chosen) ? option.label : label;
             }
-            title.setText(activity.getString(SCRIPT_CARDS[k][2]) + ": " + label);
+            title.setText(scriptTitle(activity, k) + ": " + label);
         }
     }
 

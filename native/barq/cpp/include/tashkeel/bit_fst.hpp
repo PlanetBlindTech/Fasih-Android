@@ -407,28 +407,20 @@ public:
     }
 
     inline void prefetch_row(uint32_t prev_id) const {
-#if defined(__GNUC__) || defined(__clang__)
         if (row_off_ && prev_id + 1 < row_off_count_) {
-            __builtin_prefetch(row_off_ + prev_id, 0, 1);
+            TASH_PREFETCH(row_off_ + prev_id);
         }
-#else
-        (void)prev_id;
-#endif
     }
 
     inline void prefetch_row_mid(uint32_t prev_id) const {
-#if defined(__GNUC__) || defined(__clang__)
         if (row_off_ && entries_v5_ && prev_id + 1 < row_off_count_) {
             const uint32_t lo = row_off_[prev_id];
             uint32_t hi = row_off_[prev_id + 1];
             if (hi > entry_count_) hi = entry_count_;
             if (lo < hi) {
-                __builtin_prefetch(entries_v5_ + lo + ((hi - lo) >> 1), 0, 1);
+                TASH_PREFETCH(entries_v5_ + lo + ((hi - lo) >> 1));
             }
         }
-#else
-        (void)prev_id;
-#endif
     }
 
     inline void best_bonus_v5(int32_t entry_idx, uint16_t end_mask, int8_t& out_be, int16_t& out_bv) const {
@@ -565,32 +557,24 @@ public:
     inline bool is_compact() const { return compact_entries_ != nullptr; }
 
     inline void prefetch_bucket(uint64_t key) const {
-#if defined(__GNUC__) || defined(__clang__)
         if (compact_buckets_) {
-            __builtin_prefetch(compact_buckets_ + static_cast<uint32_t>(key >> 48), 0, 1);
+            TASH_PREFETCH(compact_buckets_ + static_cast<uint32_t>(key >> 48));
         }
-#else
-        (void)key;
-#endif
     }
 
     inline void prefetch_entry_range(uint64_t key) const {
-#if defined(__GNUC__) || defined(__clang__)
         if (compact_entries_) {
             const uint32_t b = static_cast<uint32_t>(key >> 48);
             const uint32_t lo = compact_buckets_[b];
             uint32_t hi = compact_buckets_[b + 1u];
             if (hi > compact_num_entries_) hi = compact_num_entries_;
             if (lo < hi) {
-                __builtin_prefetch(compact_entries_ + lo, 0, 1);
+                TASH_PREFETCH(compact_entries_ + lo);
                 if (hi - lo > 5u) {
-                    __builtin_prefetch(compact_entries_ + lo + ((hi - lo) >> 1), 0, 1);
+                    TASH_PREFETCH(compact_entries_ + lo + ((hi - lo) >> 1));
                 }
             }
         }
-#else
-        (void)key;
-#endif
     }
 
     inline bool find_val_compact_key(uint64_t key, uint8_t order, NgramLookupResult& out) const {
@@ -867,27 +851,22 @@ public:
     }
 
     inline void prefetch_bucket(uint64_t key) const {
-#if defined(__GNUC__) || defined(__clang__)
         if (compact_loc_) {
-            __builtin_prefetch(compact_loc_ + static_cast<uint32_t>(key >> 48), 0, 1);
+            TASH_PREFETCH(compact_loc_ + static_cast<uint32_t>(key >> 48));
         } else if (compact_buckets_) {
-            __builtin_prefetch(compact_buckets_ + static_cast<uint32_t>(key >> 48), 0, 1);
+            TASH_PREFETCH(compact_buckets_ + static_cast<uint32_t>(key >> 48));
         }
-#else
-        (void)key;
-#endif
     }
 
     inline void prefetch_entry_range(uint64_t key) const {
-#if defined(__GNUC__) || defined(__clang__)
         if (compact_main8_) {
             const uint32_t b = static_cast<uint32_t>(key >> 48);
             uint32_t lo = 0, hi = 0;
             get_bucket_range(b, lo, hi);
             if (lo < hi) {
-                __builtin_prefetch(compact_main8_ + lo, 0, 1);
+                TASH_PREFETCH(compact_main8_ + lo);
                 if (hi - lo > 8u) {
-                    __builtin_prefetch(compact_main8_ + lo + ((hi - lo) >> 1), 0, 1);
+                    TASH_PREFETCH(compact_main8_ + lo + ((hi - lo) >> 1));
                 }
             }
         } else if (compact_entries32_) {
@@ -895,9 +874,9 @@ public:
             uint32_t lo = 0, hi = 0;
             get_bucket_range(b, lo, hi);
             if (lo < hi) {
-                __builtin_prefetch(compact_entries32_ + lo, 0, 1);
+                TASH_PREFETCH(compact_entries32_ + lo);
                 if (hi - lo > 5u) {
-                    __builtin_prefetch(compact_entries32_ + lo + ((hi - lo) >> 1), 0, 1);
+                    TASH_PREFETCH(compact_entries32_ + lo + ((hi - lo) >> 1));
                 }
             }
         } else if (compact_entries_) {
@@ -905,15 +884,12 @@ public:
             uint32_t lo = 0, hi = 0;
             get_bucket_range(b, lo, hi);
             if (lo < hi) {
-                __builtin_prefetch(compact_entries_ + lo, 0, 1);
+                TASH_PREFETCH(compact_entries_ + lo);
                 if (hi - lo > 5u) {
-                    __builtin_prefetch(compact_entries_ + lo + ((hi - lo) >> 1), 0, 1);
+                    TASH_PREFETCH(compact_entries_ + lo + ((hi - lo) >> 1));
                 }
             }
         }
-#else
-        (void)key;
-#endif
     }
 
     inline void fill_result_8b(uint32_t idx, CoreBgLookupResult& out) const {

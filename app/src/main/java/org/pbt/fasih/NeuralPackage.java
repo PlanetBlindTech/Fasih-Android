@@ -37,9 +37,11 @@ final class NeuralPackage {
     static final String KHALED = "khaled";
     static final String MIXER = "mixer";
     static final String LINDA = "linda";
+    static final String MIXER_SHA = "73f2ef5e85e14ae2ff167866de133f9a06046deec504e10fcf6136ba6c02d13c";
     private static final String PHONON = "phonon-";
     private static final String TINY = "tiny-";
-    static final String[] ALL = all();
+    /** Every package there is; another array when the online catalogue brought more. */
+    static volatile String[] ALL = all();
     private static final String VOCODER = "vocos22";
 
     private static final String DIR = "neural";
@@ -89,29 +91,47 @@ final class NeuralPackage {
         }
     }
 
-    private static final Map<String, FileSpec> BUILT_IN = new java.util.HashMap<>();
+    private static volatile Map<String, FileSpec> BUILT_IN = files();
 
-    static {
+    /** To be called when {@link PublishedVoices} changed the catalogues. */
+    static void rebuild() {
+        BUILT_IN = files();
+        ALL = all();
+    }
+
+    private static Map<String, FileSpec> files() {
+        Map<String, FileSpec> BUILT_IN = new java.util.HashMap<>();
         BUILT_IN.put(KHALED, new FileSpec(SOURCE + "Arabic/Neural/Khaled/Khaled.fnv",
                 "6ebd47116d02f0156e09359a7580d1d528de7f9e532820db912806c8834ca587", 6019392L));
-        BUILT_IN.put(MIXER, new FileSpec(SOURCE + "Arabic/Neural/Mixer-TTS/Mixer-TTS.fnv",
-                "73f2ef5e85e14ae2ff167866de133f9a06046deec504e10fcf6136ba6c02d13c", 5443712L));
+        BUILT_IN.put(MIXER, new FileSpec(SOURCE + "Arabic/Neural/Mixer-TTS/Mixer-TTS.fnv", MIXER_SHA, 5443712L));
         BUILT_IN.put(LINDA, new FileSpec(SOURCE + "English/Neural/Linda/Linda.fnv",
                 "7516b5335966ab1108fba100f1071294757eaa966fa74f261724af1bf0377ffd", 6221938L));
         BUILT_IN.put(VOCODER, new FileSpec(SOURCE + "Neural/Vocos22/Vocos22.fnv",
                 "ee68f00d5caee03a5d90a4be913aa68a461f6985e990cc1fb54ab3770216adf9", 20773636L));
+        for (NeuralCatalog.Pack p : NeuralCatalog.PACKS.values()) {
+            BUILT_IN.put(p.key, new FileSpec(p.url, p.sha256, p.size));
+        }
         for (PhononCatalog.Pack p : PhononCatalog.PACKS.values()) {
             FileSpec[] parts = new FileSpec[p.url.length + 1];
-            parts[0] = new FileSpec(phononFolder(p) + "Phonon-" + p.language + ".fnr", p.recipeSha, p.recipeSize);
+            parts[0] = new FileSpec(p.more != null && p.more.recipeUrl != null ? p.more.recipeUrl
+                    : phononFolder(p) + "Phonon-" + p.language + ".fnr", p.recipeSha, p.recipeSize);
             for (int i = 0; i < p.url.length; i++) {
                 parts[i + 1] = new FileSpec(p.url[i].startsWith("@") ? SOURCE + p.url[i].substring(1) : p.url[i], p.urlSha[i], p.urlSize[i]);
             }
             BUILT_IN.put(PHONON + p.code, new FileSpec(null, p.sha256, p.size, parts, p.entry));
         }
         for (TinyCatalog.Pack p : TinyCatalog.PACKS.values()) {
-            BUILT_IN.put(TINY + p.key, new FileSpec(null, p.sha256, p.size, new FileSpec[]{
-                    new FileSpec(tinyFolder(p) + p.key + ".fnr", p.recipeSha, p.recipeSize), new FileSpec(p.url, p.urlSha, p.urlSize)}, null));
+            FileSpec[] parts = new FileSpec[2 + p.alongside.size()];
+            parts[0] = new FileSpec(p.more != null && p.more.recipeUrl != null ? p.more.recipeUrl
+                    : tinyFolder(p) + p.key + ".fnr", p.recipeSha, p.recipeSize);
+            parts[1] = new FileSpec(p.url, p.urlSha, p.urlSize);
+            for (int i = 2; i < parts.length; i++) {
+                String[] a = p.alongside.get(i - 2);
+                parts[i] = new FileSpec(a[0], a[1], Long.parseLong(a[2]));
+            }
+            BUILT_IN.put(TINY + p.key, new FileSpec(null, p.sha256, p.size, parts, null));
         }
+        return BUILT_IN;
     }
 
     private static final Map<String, AtomicBoolean> RUNNING = new ConcurrentHashMap<>();
@@ -124,6 +144,11 @@ final class NeuralPackage {
 
     private static String[] all() {
         List<String> out = new ArrayList<>(java.util.Arrays.asList(KHALED, MIXER, LINDA));
+        for (String key : NeuralCatalog.PACKS.keySet()) {
+            if (!key.equals(MIXER)) {
+                out.add(key);
+            }
+        }
         for (String code : PhononCatalog.PACKS.keySet()) {
             out.add(phononPack(code));
         }
@@ -214,7 +239,8 @@ final class NeuralPackage {
                     return new FileSpec(url, sha, f.optLong("sizeBytes"));
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w("Fasih.NeuralPackage", "The catalog could not be read", t);
         }
         return builtIn;
     }
@@ -240,6 +266,22 @@ final class NeuralPackage {
 
     static boolean isInstalled(Context context, String pack) {
         return context != null && pack != null && voiceFile(context, pack).isFile() && hasVocoder(context, pack);
+    }
+
+    /**
+     * Whether the installed file has the voice that is {@code place} in its package's list: the online catalogue can add voices to a
+     * package, and the file on the phone has them only once it is updated.
+     */
+    static boolean hasVoice(Context context, String pack, int place) {
+        PhononCatalog.Pack phonon = phonon(pack);
+        TinyCatalog.Pack tiny = phonon != null ? null : tiny(pack);
+        NeuralCatalog.Pack own = phonon != null || tiny != null ? null : NeuralCatalog.of(pack);
+        PublishedVoices.More more = phonon != null ? phonon.more : tiny != null ? tiny.more : own != null ? own.more : null;
+        if (more == null || more.earlier.isEmpty()) {
+            return true;
+        }
+        String mark = readMark(voiceFile(context, pack)).toLowerCase(Locale.ROOT);
+        return mark.equalsIgnoreCase(phonon != null ? phonon.sha256 : tiny != null ? tiny.sha256 : own.sha256) || place < more.voicesIn(mark);
     }
 
     static boolean anyInstalled(Context context) {
@@ -282,11 +324,19 @@ final class NeuralPackage {
     static String sampleUrl(String pack, String sample) {
         PhononCatalog.Pack phonon = phonon(pack);
         if (phonon != null) {
-            return phononFolder(phonon) + "samples/" + sample;
+            return (phonon.more != null && phonon.more.samplesUrl != null ? phonon.more.samplesUrl : phononFolder(phonon) + "samples/") + sample;
         }
         TinyCatalog.Pack tiny = tiny(pack);
         if (tiny != null) {
-            return tinyFolder(tiny) + "samples/" + sample;
+            return (tiny.more != null && tiny.more.samplesUrl != null ? tiny.more.samplesUrl : tinyFolder(tiny) + "samples/") + sample;
+        }
+        NeuralCatalog.Pack own = NeuralCatalog.of(pack);
+        if (own != null) {
+            for (NeuralCatalog.Voice v : own.voices) {
+                if (sample.equals(v.id + ".mp3")) {
+                    return own.more.samplesUrl + sample;
+                }
+            }
         }
         return SOURCE + (LINDA.equals(pack) ? "English/Neural/Linda/" : MIXER.equals(pack) ? "Arabic/Neural/Mixer-TTS/" : "Arabic/Neural/Khaled/") + sample;
     }
@@ -436,7 +486,7 @@ final class NeuralPackage {
                 return VoiceManagerHelper.FAIL_DOWNLOAD;
             }
             if (failure == 0) {
-                if (phonon(pack) != null) {
+                if (phonon(pack) != null && takesAdded(phonon(pack).code)) {
                     bringMatrix(app, phonon(pack).code, stop);          // without it the package works as well; it is asked for again when a voice is added
                 }
                 changed(app);
@@ -635,7 +685,28 @@ final class NeuralPackage {
     };
     private static final Object MATRIX_LOCK = new Object();
 
+    /** Whether the voices that the person adds can be of this language: Fasih has its model's matrix. */
+    static boolean takesAdded(String code) {
+        PhononCatalog.Pack p = PhononCatalog.PACKS.get(code);
+        return p != null && (p.more == null || p.more.matrix != null || PhononCatalog.BUILT_IN.containsKey(code));
+    }
+
+    /** The languages of {@link #takesAdded}, in the order of the lists. */
+    static List<String> languagesForAdded() {
+        List<String> out = new ArrayList<>();
+        for (String code : PhononCatalog.PACKS.keySet()) {
+            if (takesAdded(code)) {
+                out.add(code);
+            }
+        }
+        return out;
+    }
+
     private static String[] matrix(String code) {
+        PhononCatalog.Pack pack = PhononCatalog.PACKS.get(code);
+        if (pack != null && pack.more != null && pack.more.matrix != null) {
+            return pack.more.matrix;
+        }
         String name = "fr".equals(code) || "de".equals(code) || "es".equals(code) || "pt".equals(code) ? "multi" : code;      // these four are one model
         for (String[] m : MATRICES) {
             if (m[0].equals(name)) {
@@ -665,7 +736,7 @@ final class NeuralPackage {
                 return true;
             }
             String[] m = matrix(code);
-            for (String other : PhononCatalog.PACKS.keySet()) {
+            for (String other : languagesForAdded()) {
                 if (matrix(other) == m && takeMatrix(app, code, matrixFile(app, other))) {
                     return true;
                 }
@@ -677,7 +748,7 @@ final class NeuralPackage {
             File file = new File(folder, "file");
             try {
                 return (folder.isDirectory() || folder.mkdirs())
-                        && DownloadResilienceHelper.downloadFileWithResume(SOURCE + "Neural/Phonon/added-voices/" + m[0] + ".xz", file, m[1], null,
+                        && DownloadResilienceHelper.downloadFileWithResume(m.length > 3 ? m[3] : SOURCE + "Neural/Phonon/added-voices/" + m[0] + ".xz", file, m[1], null,
                         Long.parseLong(m[2]), false, cancelled, null) && takeMatrix(app, code, file);
             } catch (Throwable t) {
                 Log.w(TAG, "No matrix for " + code, t);
@@ -762,7 +833,7 @@ final class NeuralPackage {
         } finally {
             VOCODER_LOCK.unlock();
         }
-        if (phonon(pack) != null) {
+        if (phonon(pack) != null && takesAdded(phonon(pack).code)) {
             takeMatrix(app, phonon(pack).code, new File(root, MATRIX_FILE));
         }
         changed(app);
@@ -844,6 +915,9 @@ final class NeuralPackage {
 
     /** Voice files of a package that Fasih no longer has: nothing can use them. */
     private static void removeUnknown(Context app) {
+        if (!PublishedVoices.isRead()) {
+            return;                                         // it may be one that the online catalogue added
+        }
         File[] folders = dir(app).listFiles();
         for (int i = 0; folders != null && i < folders.length; i++) {
             String name = folders[i].getName();

@@ -272,6 +272,7 @@ abstract class AudioFileWriter {
 
         @Override
         void close() throws IOException {
+            boolean ended = false;
             try {
                 int in;
                 int waits = 0;
@@ -284,23 +285,32 @@ abstract class AudioFileWriter {
                 codec.queueInputBuffer(in, 0, 0, samples * 1000000L / rate, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                 drain(true);
             } finally {
-                release();
+                ended = release();
+            }
+            if (!ended) {
+                throw new IOException("the sound file was not ended");
             }
         }
 
-        private void release() {
+        /** False when the file could not be ended (no room, for one): such a file does not play. */
+        private boolean release() {
+            boolean ended = true;
             try {
                 codec.stop();
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.AudioFileWriter", "The encoder did not stop", t);
             }
             codec.release();
             try {
                 if (started) {
                     muxer.stop();
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                ended = false;
+                android.util.Log.w("Fasih.AudioFileWriter", "The sound file was not ended", t);
             }
             muxer.release();
+            return ended;
         }
 
         @Override

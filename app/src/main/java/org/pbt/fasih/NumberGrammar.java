@@ -62,7 +62,9 @@ final class NumberGrammar {
             + "سرعة بسرعة وزن بوزن طول بطول ارتفاع بارتفاع عرض بعرض عمق بعمق مسافة بمسافة مساحة بمساحة عمر بعمر سن معدل بمعدل بواقع "
             + "رقم مجموع بمجموع عدد بعدد يوم ليلة صباح مساء فجر بتاريخ تاريخ بعمق بفارق فارق بزيادة بتكلفة بكلفة "
             + "بدرجة بقوة بحجم حجم بسعة سعة براتب راتب بخصم خصم آخر أول كأول ضمن وسط أمام خلف فوق تحت لدى مع بدون دون بأكثر بأقل مليئة فئة لفئة بفئة "
-            + "سالب نتيجة بنتيجة "
+            + "سالب نتيجة بنتيجة مقابل مدى غضون حدود بحدود بنحو بحوالي ضد أصل نصف ربع ثلث ضعف إجمالي بإجمالي عامي سنتي أفضل أكبر أصغر أعلى أدنى أسرع طيلة طوال "
+            // the year of an event, a model, a law: مواليدُ ألفٍ وتسعمئةٍ
+            + "مواليد موديل طراز مونديال أولمبياد ثورة حرب دستور عقد موسم انتخابات تعداد "
             // a verbal noun and its object: تم إرسالُ أربعةِ ملفات
             + "إرسال تحميل حذف إضافة نشر استلام استقبال بيع شراء قراءة كتابة تسجيل توزيع إنشاء بناء تنزيل رفع مشاركة نقل نسخ استيراد تصدير اختيار تحديد تحديث تثبيت مقتل "
             + "إصابة اعتقال وفاة وصول فتح إغلاق إضافة إنقاذ تدمير إطلاق استخدام تعيين توظيف تخصيص صرف سداد مرور انتظار تكرار عرض إيجاد اكتشاف فقدان تغيير "
@@ -80,6 +82,7 @@ final class NumberGrammar {
             + "زار يزور حفظ يحفظ درس يدرس أنهى أكمل يكمل احتاج يحتاج تحتاج استمر يستمر تستمر دام يدوم تدوم نام ينام عمل يعمل غاب يغيب سافر يسافر عاش يعيش "
             + "أضف احذف اختر اكتب ادفع انتظر أرسل اشتر خذ ضع أدخل اقرأ استخدم حدد اضغط كرر أعد جهز أحضر هات "
             + "اعتقل أصاب قتل استهدف دمر أنقذ افتتح يملك تملك امتلك يمتلك تمتلك يزن تزن وزع يوزع سدد يسدد سلم استلم يستلم استعمل قدم يقدم صنع يصنع ترك يساوي تساوي "
+            + "قابل يقابل يتضمن تتضمن تضمن يبعد تبعد حجز يحجز كسب يكسب فقد يفقد اقترض استعار سرق زرع يزرع غرس ترجم يترجم نظم ينظم وظف ضبط صادر أوقف أحرق هدم أسس تناول يتناول اقتنى جلب أحضر رسم يرسم فحص عالج يعالج استضاف يستضيف حرر أطعم ألقى يلقي أسقط "
             + "قطع يقطع قاد مشى ركض خصص رصد أحصى أصدر شهد يشهد شهدت لعب خاض يخوض فتح أغلق ألغى أجرى يجري طلب يطلب باعت");
     /** The number is their subject: nominative, whatever verb stands further back. */
     private static final Set<String> NOM_VERBS = words("وصل يصل تصل جاء يجيء حضر يحضر بقي يبقى تبقى مر يمر تمر مضى يمضي مضت انقضى انقضت ظهر سقط حدث وقع شارك يشارك "
@@ -89,6 +92,14 @@ final class NumberGrammar {
     /** A verb whose number is a length of time (نام ٨ ساعات); other nouns after them are their subject. */
     private static final Set<String> DURATION_VERBS = words("نام ينام عمل يعمل غاب يغيب سافر يسافر عاش يعيش درس يدرس لعب مشى ركض استمر يستمر تستمر دام يدوم تدوم");
     private static final Set<String> LENGTH_NOUNS = words("كيلومتر كيلومترا كيلومترًا كيلومترات متر مترا مترًا أمتار ميل ميلا ميلًا أميال");
+    /** «إن 20 رجلًا»: the number is their noun and accusative; «إن عددهم 20»: it is their predicate. */
+    private static final Set<String> INNA = words("إن أن لأن لكن كأن لعل ليت فإن وإن بأن ولأن ولكن فلأن وأن");
+    /** «كان عددهم 20»: accusative, as a predicate; «كان 20 رجلًا حاضرين»، «كان في القاعة 20 رجلًا»: their noun. */
+    private static final Set<String> KANA = words("كان كانت يكون تكون سيكون ستكون يكن تكن أصبح أصبحت يصبح تصبح سيصبح ستصبح صار صارت يصير تصير ليس ليست ظل ظلت يظل تظل بات باتت أضحى أمسى");
+    private static final Set<String> PREPOSITIONS = words("في من إلى الى على عن بين لدى عند مع أمام خلف فوق تحت داخل خارج ضمن وسط");
+    private static final Set<String> NEGATIVES = words("لم لا ما لن ليس ليست هل وما ولم ولا ولن");
+    /** Joined to a number by و these are what it adds to (يوم و12 ساعة), not what governs it. */
+    private static final Set<String> PART_OF_TIME = words("يوم ليلة صباح مساء مساءً صباحا فجر عام سنة شهر أسبوع ساعة دقيقة ظهرا ليلا فجرا عصرا");
     /** Directly before their number these are read in the passive (قُتِلَ اثنا عشرَ شخصًا): the number is their subject. */
     private static final Set<String> PASSIVE_FIRST = words("قتل اعتقل جرح قتلت اعتقلت جرحت");
     /** Never the noun a number counts. */
@@ -190,7 +201,7 @@ final class NumberGrammar {
             }
         }
         final boolean byPlace = PronunciationRules.on(PronunciationRules.NUMBER_CASE);
-        String typed = " " + MARKS.matcher(written).replaceAll("").replaceAll("[^\u0621-\u064A]+", " ") + " ";
+        String typed = " " + RegexCache.of("[^\u0621-\u064A]+").matcher(MARKS.matcher(written).replaceAll("")).replaceAll(" ") + " ";
         StringBuilder b = null;
         int pos = 0;
         char lastCase = 0;
@@ -433,12 +444,15 @@ final class NumberGrammar {
             return false;
         }
         String w = toks.get(j + 1).bare;
-        return !toks.get(j + 1).number && w.length() > 1 && !w.startsWith("ال") && !w.startsWith("بال") && !NOT_COUNTED.contains(w)
+        if (w.equals("نقطة") && !(j + 2 < toks.size() && toks.get(j + 2).number)) {
+            return true;                                // «200 نقطة»: points, and not the point of a number
+        }
+        return !toks.get(j + 1).number && w.length() > 1 && !w.startsWith("ال") && !w.startsWith("بال") && !w.startsWith("لل") && !AddonNumbers.YEAR_OF.contains(w) && !NOT_COUNTED.contains(w)
                 && !startsNewPhrase(w);
     }
 
     private static boolean startsNewPhrase(String w) {
-        return w.charAt(0) == 'و' && !w.equals("وحدة") && !w.equals("وحدات") && !w.startsWith("ولد") && !w.startsWith("ورق") && !w.startsWith("وجب")
+        return w.charAt(0) == 'و' && !CountedNouns.isPlural(w) && !CountedNouns.isSingular(w) && !w.equals("وحدة") && !w.equals("وحدات") && !w.startsWith("ولد") && !w.startsWith("ورق") && !w.startsWith("وجب")
                 && !w.startsWith("وزير") && !w.startsWith("وزراء") && !w.startsWith("وظيف") && !w.startsWith("وظائف") && !w.startsWith("ولاي")
                 && !w.startsWith("وثيق") && !w.startsWith("وثائق") && !w.startsWith("وسائ") && !w.startsWith("وسيل") && !w.startsWith("واط") && !w.startsWith("ورد");
     }
@@ -463,6 +477,7 @@ final class NumberGrammar {
             }
         }
         boolean hourSeen = false;
+        boolean placed = false;                         // a preposition between the verb and the number: «كان في القاعة 20 رجلًا»
         for (int k = i - 1, steps = 0; k >= 0 && steps < 6; k--, steps++) {
             if (!sameClause(out, toks, k, k + 1)) {
                 break;
@@ -473,6 +488,41 @@ final class NumberGrammar {
                 break;
             }
             String bareWaw = w.length() > 2 && (w.charAt(0) == 'و' || w.charAt(0) == 'ف') ? w.substring(1) : w;
+            if (steps == 0 && first.waw.equals("و")) {
+                // «لمدة ساعتين و20 دقيقة»، «يوم و12 ساعة»: the case of what it is added to
+                if (AddonNumbers.isDualOfCounted(bareWaw)) {
+                    return w.endsWith("ين") ? GEN : NOM;
+                }
+                if (PART_OF_TIME.contains(w)) {
+                    hourSeen = true;
+                    continue;
+                }
+            }
+            if (steps == 0 && (w.equals("إلا") || w.equals("خلا") || w.equals("عدا"))) {
+                boolean negative = false;
+                for (int q = k - 1; q >= 0 && q > k - 7 && sameClause(out, toks, q, q + 1); q--) {
+                    negative |= NEGATIVES.contains(toks.get(q).bare);
+                }
+                if (!negative) {
+                    return ACC;                         // الثالثة إلا خمسَ دقائق
+                }
+                continue;
+            }
+            if (first.waw.isEmpty()) {
+                if (INNA.contains(w)) {
+                    return steps == 0 || placed ? ACC : NOM;
+                }
+                if (steps > 0 && KANA.contains(bareWaw)) {
+                    // the year of what is named (كانت البطولة 1958) is no predicate
+                    return placed || next.isEmpty() && first.core.startsWith("ألف") ? NOM : ACC;
+                }
+                if (steps == 0 && KANA.contains(bareWaw)) {
+                    return NOM;
+                }
+            }
+            if (steps == 0 && bareWaw.equals("حتى") && next.isEmpty()) {
+                return GEN;                             // حتى ألفين واثني عشر
+            }
             if (steps == 0 || hourSeen) {
                 if (GEN_BEFORE.contains(w) || GEN_BEFORE.contains(bareWaw) || AddonNumbers.YEAR_OF.contains(w)
                         || steps == 0 && k > 0 && MONTH_SECOND.contains(w) && MONTH_FIRST.contains(toks.get(k - 1).bare)) {
@@ -495,10 +545,15 @@ final class NumberGrammar {
             if (steps == 0 && (PASSIVE_FIRST.contains(w) || PASSIVE_FIRST.contains(bareWaw))) {
                 return NOM;
             }
+            if (steps == 1 && PREPOSITIONS.contains(w) && next.isEmpty() && first.waw.isEmpty() && !toks.get(i - 1).bare.startsWith("ال")
+                    && (first.core.startsWith("ألف") || first.core.startsWith("ألفان"))) {
+                return GEN;                             // في عقد 1820، من موسم 2012: said together with their year
+            }
             char v = verbCase(w, bareWaw, next, steps);
             if (v != 0) {
                 return v;
             }
+            placed |= PREPOSITIONS.contains(bareWaw) || w.startsWith("بال") || w.startsWith("لل");
             if (steps == 0 && !w.startsWith("ال") && !isSubjectBetween(w)) {
                 break;                                  // an unknown word: the number is a predicate or a subject
             }
@@ -514,6 +569,9 @@ final class NumberGrammar {
     private static boolean startsWithVerb(List<Tok> toks, int from, int to) {
         for (int k = from; k < to; k++) {
             String w = toks.get(k).bare;
+            if (k == from && (CountedNouns.isPlural(w) || CountedNouns.isSingular(w))) {
+                continue;                               // «3 كتب و2 دفتر»: books, and not the verb
+            }
             if (verbCase(w, w.length() > 2 && w.charAt(0) == 'و' ? w.substring(1) : w, "", 0) != 0) {
                 return true;
             }
@@ -534,7 +592,7 @@ final class NumberGrammar {
         if (words == null || words.indexOf('\u060C') >= 0) {
             return words;
         }
-        String[] w = words.trim().split("\\s+");
+        String[] w = RegexCache.of("\\s+").split(words.trim());
         String[] bare = new String[w.length];
         boolean any = false;
         for (int i = 0; i < w.length; i++) {
@@ -589,21 +647,21 @@ final class NumberGrammar {
             }
         }
         String line = (head.isEmpty() ? "" : head + " ") + joined + String.join(" ", bare) + (noun.isEmpty() ? "" : " " + noun);
-        String[] done = vowel("0", line).trim().split("\\s+");
-        int skip = head.isEmpty() ? 0 : head.split("\\s+").length;
+        String[] done = RegexCache.of("\\s+").split(vowel("0", line).trim());
+        int skip = head.isEmpty() ? 0 : RegexCache.of("\\s+").split(head).length;
         if (done.length < skip + w.length) {
             return words;
         }
         String said = String.join(" ", Arrays.copyOfRange(done, skip, skip + w.length));
         if (!joined.isEmpty()) {
-            said = said.substring(1).replaceFirst("^[\u064B-\u0652]+", "");
+            said = RegexCache.of("^[\u064B-\u0652]+").matcher(said.substring(1)).replaceFirst("");
         }
         if (ordinal && PronunciationRules.on(PronunciationRules.NUMBER_CASE) && AddonNumbers.dayOf(before)) {
             said = ordinalGenitive(said);
         }
         char end = words.trim().charAt(words.trim().length() - 1);
         if (noun.isEmpty() && end >= '\u0621' && end <= '\u064A') {
-            said = said.replaceFirst("[\u064B-\u0650]$", "");              // the end of the sentence, as it was
+            said = RegexCache.of("[\u064B-\u0650]$").matcher(said).replaceFirst("");              // the end of the sentence, as it was
         }
         return said;
     }
@@ -635,9 +693,9 @@ final class NumberGrammar {
         for (int i = 0; i < w.length; i++) {
             String b = MARKS.matcher(w[i]).replaceAll("");
             if (b.startsWith("وال") && b.endsWith("ون")) {
-                w[i] = w[i].replaceFirst("\u064F\u0648\u0646", "\u0650\u064A\u0646");
+                w[i] = RegexCache.of("\u064F\u0648\u0646").matcher(w[i]).replaceFirst("\u0650\u064A\u0646");
             } else if (i == 0) {
-                w[i] = w[i].replaceFirst("\u064F$", "\u0650");
+                w[i] = RegexCache.of("\u064F$").matcher(w[i]).replaceFirst("\u0650");
             } else {
                 break;
             }
@@ -681,6 +739,58 @@ final class NumberGrammar {
     /** سيستغرق → يستغرق. */
     private static String future(String stem) {
         return stem.length() > 4 && stem.charAt(0) == 'س' && "يتنأ".indexOf(stem.charAt(1)) >= 0 ? stem.substring(1) : null;
+    }
+
+    /** 1 to 100 with its article, vowelled: الْخَمْسَةُ، السَّبْعِ، الْأَرْبَعِ وَالْعِشْرِينَ، الْأَحَدَ عَشَرَ. */
+    static String definite(int n, boolean fem, boolean gen) {
+        String end = gen ? "\u0650" : "\u064F";
+        if (n == 100) {
+            return withAl("مِئَة") + end;
+        }
+        int u = n % 10;
+        int t = n / 10;
+        if (n == 1 || n == 2) {
+            return withAl(n == 1 ? (fem ? "وَاحِدَة" : "وَاحِد") + end : (fem ? "اثْنَت" : "اثْن") + (gen ? "َيْنِ" : "َانِ"));
+        }
+        if (n <= 10) {
+            return withAl(unitStem(n, fem) + (n == 8 && fem ? "ِي" : end));
+        }
+        if (t == 1) {
+            String teen = fem ? " عَشْرَةَ" : " عَشَرَ";
+            return withAl(u == 1 ? (fem ? "إِحْدَى" : "أَحَدَ") : u == 2 ? (fem ? "اثْنَت" : "اثْن") + (gen ? "َيْ" : "َا")
+                    : unitStem(u, fem) + (u == 8 && fem ? "ِيَ" : "\u064E")) + teen;
+        }
+        String tens = withAl(TENS.get(t == 2 ? "عشر" : UNITS_BARE[t]) + (gen ? "ِينَ" : "ُونَ"));
+        if (u == 0) {
+            return tens;
+        }
+        String unit = u == 1 ? (fem ? "إِحْدَى" : "وَاحِد" + end) : u == 2 ? (fem ? "اثْنَت" : "اثْن") + (gen ? "َيْنِ" : "َانِ")
+                : unitStem(u, fem) + (u == 8 && fem ? "ِي" : end);
+        return withAl(unit) + " وَ" + tens;
+    }
+
+    private static final String[] UNITS_BARE = {"", "", "", "ثلاث", "أربع", "خمس", "ست", "سبع", "ثمان", "تسع", "عشر"};
+
+    private static String unitStem(int n, boolean fem) {
+        return n == 8 ? (fem ? "ثَمَان" : "ثَمَانِيَة") : UNITS.get(UNITS_BARE[n] + (fem ? "" : "ة"));
+    }
+
+    private static String withAl(String w) {
+        char c = w.charAt(0);
+        if (c == 'ا') {
+            return w.startsWith("اثْن") ? "الاثن" + w.substring(4) : "الِ" + w;      // الاثنَيْ عَشَرَ
+        }
+        return "\u062A\u062B\u0633\u0634".indexOf(c) >= 0 ? "ال" + c + "\u0651" + w.substring(1) : "الْ" + w;
+    }
+
+    /** Whether a number after {@code before} (and before {@code noun}) is in the oblique case: دفعت دولارين، في غضون ساعتين. */
+    static boolean oblique(String before, String noun) {
+        String b = before.length() > 90 ? before.substring(before.length() - 90) : before;
+        b = RegexCache.of("[0-9]+(?:[.,:/][0-9]+)*").matcher(b).replaceAll("خمسة");
+        String joined = RegexCache.of("(?<![\u0621-\u064A])[وف]?[بلك]?$").matcher(b).find() ? "" : " ";      // «ب» of «ب2» stays on the number
+        String said = vowel("0", b + joined + "عشرون" + (noun.isEmpty() ? "" : " " + noun));
+        int at = said.lastIndexOf("عِشْر");
+        return at >= 0 && said.startsWith("عِشْرِ", at);
     }
 
     // the vowels
@@ -846,7 +956,7 @@ final class NumberGrammar {
 
     private static final Pattern SAA = Pattern.compile("(?:السَّاعَة|السَّاعَة)([\u064E-\u0650])");
 
-    private static final Pattern DATE_DAY = Pattern.compile("(?<![\u0621-\u0652])ال(أول|ثالث|رابع|خامس|سادس|سابع|ثامن|تاسع|عاشر)(?= من (?:يناير|فبراير|مارس|أبريل|إبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر|ديسمبر))");
+    private static final Pattern DATE_DAY = Pattern.compile("(?<![\u0621-\u0652])ال(أول|ثالث|رابع|خامس|سادس|سابع|ثامن|تاسع|عاشر)(?= من (?:يناير|فبراير|مارس|أبريل|إبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر|ديسمبر|أيار|حزيران|تموز|آب|أيلول|شباط|آذار|نيسان|تشرين|كانون))");
 
     /** The day of a date Fasih wrote in words: «الموعدُ السادسُ من يوليو», «بتاريخِ السادسِ من يوليو». */
     private static String dateDays(String t) {

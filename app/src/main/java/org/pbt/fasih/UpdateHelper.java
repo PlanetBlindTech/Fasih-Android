@@ -178,7 +178,8 @@ public final class UpdateHelper {
             UpdateInfo fetched = null;
             try {
                 fetched = StoreUpdates.check(appContext, cancelled);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.UpdateHelper", "The check for an update failed", t);
             }
             final UpdateInfo info = fetched != null && fetched.versionCode > 0 ? fetched : null;
             MAIN_HANDLER.post(() -> {

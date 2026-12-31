@@ -15,8 +15,8 @@ import android.text.TextUtils;
  * Sits in front of the binder TextToSpeechService hands out, for one case only.
  *
  * <p>An app may ask for the accessibility stream the old way: {@code KEY_PARAM_STREAM =
- * STREAM_ACCESSIBILITY} with no audio attributes. Up to Android 16 the framework turned that number
- * into {@code USAGE_ASSISTANCE_ACCESSIBILITY} itself. Android 17 throws instead
+ * STREAM_ACCESSIBILITY} with no audio attributes. Some versions of the framework turn that
+ * number into {@code USAGE_ASSISTANCE_ACCESSIBILITY} themselves. Others (seen on Android 14 and 17) throw instead
  * ("STREAM_ACCESSIBILITY is not a legacy stream type that was used for audio playback") inside
  * TextToSpeechService, before the engine sees the text, and the whole app goes down. For such a
  * speak or playAudio request this adds the same attributes the framework used to build (usage
@@ -41,9 +41,9 @@ final class TtsBinderGuard extends Binder {
         this.real = real;
     }
 
-    /** The binder to return from onBind: the guard on Android 16 and later, else the original. */
+    /** The binder to return from onBind: the guard on Android 8 and later (where that stream exists), else the original. */
     static IBinder wrap(IBinder real) {
-        if (real == null || real instanceof TtsBinderGuard || Build.VERSION.SDK_INT < 36) {
+        if (real == null || real instanceof TtsBinderGuard || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return real;
         }
         return new TtsBinderGuard(real);

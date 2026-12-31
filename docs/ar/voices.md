@@ -2,7 +2,7 @@
 
 تحتوي هذه الصفحة على جميع الأصوات التي قمنا بتدريبها، وكلها متاحة في تطبيق فصيح لأندرويد. وأصوات زيد وأصيل وريم وعائشة بجودة Compact متاحة كذلك في [إضافة فصيح](https://github.com/riadassoum/Fasih) لقارئ الشاشة NVDA على ويندوز، وفي [تطبيق فصيح على iOS](https://testflight.apple.com/join/TT6pD5be)، ويتوفر زيد فيهما بنسخة أعاد رياض أسوم تدريبها بطريقة فصيح.
 
-أصوات ريم وحمزة وعامر العربية، وآدم وإيمي الإنجليزيين، وYves الفرنسي، متاحة بجودتي Compact وPremium. أما زيد وأصيل وعائشة فدرّبناها بجودة Compact.
+أصوات ريم وحمزة وعامر وندى العربية، وآدم وإيمي الإنجليزيين، وYves الفرنسي، متاحة بجودتي Compact وPremium. أما زيد وأصيل وعائشة فدرّبناها بجودة Compact.
 
 أما باقي أصوات فصيح فدرّبها رياض أسوم، وشرحها في [مستودع فصيح](https://github.com/riadassoum/Fasih/blob/main/docs/ar/02-voices.md)، ونحن نستضيف نسخها المجهزة لأندرويد فقط.
 
@@ -71,6 +71,20 @@
 
 [استمع إلى عينة من عامر (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Premium/Amer-Premium.mp3)
 
+### ندى
+
+صوت نسائي هادئ بالعربية الفصحى، دُرِّب على نحو 11.8 ساعة من التسجيلات المولَّدة بمحرك Gemini TTS. مخصص للاستخدام غير التجاري.
+
+- مجموعة البيانات: 9543 مقطعًا منقًّى، ولّدناها من جمل فصحى مشكولة.
+- جودة Compact: حجم حزمتها نحو 15 ميجابايت.
+- جودة Premium: حجم حزمتها نحو 203 ميجابايت.
+
+تعمل الحزمتان على أندرويد وفي إضافة فصيح على الكمبيوتر، وهما في [صفحة الإصدارات](https://github.com/PlanetBlindTech/Fasih-Android/releases/tag/voices).
+
+[استمع إلى عينة من ندى (Compact)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Nada/Nada.mp3)
+
+[استمع إلى عينة من ندى (Premium)](https://raw.githubusercontent.com/PlanetBlindTech/Fasih-Android/main/voices/Arabic/Premium/Nada-Premium.mp3)
+
 ## ثالثاً: صوت آدم (الإنجليزية)
 
 صوت رجالي بالإنجليزية الأمريكية، بنبرة حوارية تناسب قراءة المحادثات والنصوص اليومية.
@@ -124,4 +138,4 @@
 
 وكذلك صوت إيمي مخصص للاستخدام غير التجاري فقط، ولا يشمله ترخيص GPL. التفاصيل في [ملف ترخيصه](../../voices/English/Amy/LICENSE.md).
 
-وأصوات حمزة وعامر وYves مخصصة كذلك للاستخدام غير التجاري فقط، ولا يشملها ترخيص GPL. التفاصيل في ملفات ترخيصها: [حمزة](../../voices/Arabic/Hamza/LICENSE.md)، و[عامر](../../voices/Arabic/Amer/LICENSE.md)، و[Yves](../../voices/French/Yves/LICENSE.md).
+وأصوات حمزة وعامر وندى وYves مخصصة كذلك للاستخدام غير التجاري فقط، ولا يشملها ترخيص GPL. التفاصيل في ملفات ترخيصها: [حمزة](../../voices/Arabic/Hamza/LICENSE.md)، و[عامر](../../voices/Arabic/Amer/LICENSE.md)، و[ندى](../../voices/Arabic/Nada/LICENSE.md)، و[Yves](../../voices/French/Yves/LICENSE.md).

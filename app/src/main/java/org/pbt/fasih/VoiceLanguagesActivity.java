@@ -1,6 +1,7 @@
 package org.pbt.fasih;
 
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.Menu;
@@ -19,6 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class VoiceLanguagesActivity extends AppCompatActivity {
+    /** The group where voices are shared. */
+    private static final String VOICES_TELEGRAM = "https://t.me/Fasih_Voices";
     private LanguageAdapter adapter;
     private final List<VoiceCatalogData.LanguageSpec> languages = new ArrayList<>();
     private ListView listView;
@@ -56,6 +59,14 @@ public class VoiceLanguagesActivity extends AppCompatActivity {
         }
         if (id == R.id.action_pack_create) {
             VoicePackUi.createPack(this);
+            return true;
+        }
+        if (id == R.id.action_voices_telegram) {
+            // the Telegram app opens the group itself; without it, the browser does
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(VOICES_TELEGRAM)));
+            } catch (Exception ignored) {
+            }
             return true;
         }
         return super.onOptionsItemSelected(item);

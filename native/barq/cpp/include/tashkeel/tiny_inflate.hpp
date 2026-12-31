@@ -4,9 +4,57 @@
 #include <cstdint>
 #include <cstring>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#define TASH_CRC_CLMUL 1
+#include <immintrin.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+#if defined(__GNUC__) || defined(__clang__)
+#define TASH_CRC_TARGET __attribute__((target("pclmul,sse4.1")))
+#else
+#define TASH_CRC_TARGET
+#endif
+#endif
+
 namespace tashkeel {
 
 namespace detail {
+#ifdef TASH_CRC_CLMUL
+inline bool cpu_has_clmul() {
+    static const bool has = [] {
+#if defined(_MSC_VER)
+        int r[4] = {};
+        __cpuid(r, 1);
+        return (r[2] & (1 << 1)) != 0 && (r[2] & (1 << 19)) != 0;
+#else
+        return __builtin_cpu_supports("pclmul") && __builtin_cpu_supports("sse4.1");
+#endif
+    }();
+    return has;
+}
+// Folds len bytes (a multiple of 16, at least 64) into the running CRC (inverted form).
+TASH_CRC_TARGET inline uint32_t crc32_clmul(const uint8_t* p, size_t len, uint32_t crc) {
+    auto ld = [](const uint8_t* q) TASH_CRC_TARGET { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(q)); };
+    auto fold = [](__m128i x, __m128i k, __m128i d) TASH_CRC_TARGET {
+        return _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x, k, 0x00), _mm_clmulepi64_si128(x, k, 0x11)), d);
+    };
+    __m128i a = _mm_xor_si128(ld(p), _mm_cvtsi32_si128(static_cast<int>(crc))), b = ld(p + 16), c = ld(p + 32), d = ld(p + 48);
+    p += 64; len -= 64;
+    const __m128i k12 = _mm_set_epi64x(0x01c6e41596LL, 0x0154442bd4LL), k34 = _mm_set_epi64x(0x00ccaa009eLL, 0x01751997d0LL);
+    for (; len >= 64; p += 64, len -= 64) { a = fold(a, k12, ld(p)); b = fold(b, k12, ld(p + 16)); c = fold(c, k12, ld(p + 32)); d = fold(d, k12, ld(p + 48)); }
+    a = fold(a, k34, b); a = fold(a, k34, c); a = fold(a, k34, d);
+    for (; len >= 16; p += 16, len -= 16) a = fold(a, k34, ld(p));
+    const __m128i m = _mm_setr_epi32(-1, 0, -1, 0), k5 = _mm_set_epi64x(0, 0x0163cd6124LL), po = _mm_set_epi64x(0x01f7011641LL, 0x01db710641LL);
+    __m128i t = _mm_clmulepi64_si128(a, k34, 0x10);
+    a = _mm_xor_si128(_mm_srli_si128(a, 8), t);
+    t = _mm_srli_si128(a, 4);
+    a = _mm_xor_si128(_mm_clmulepi64_si128(_mm_and_si128(a, m), k5, 0x00), t);
+    t = _mm_and_si128(_mm_clmulepi64_si128(_mm_and_si128(a, m), po, 0x10), m);
+    a = _mm_xor_si128(a, _mm_clmulepi64_si128(t, po, 0x00));
+    return static_cast<uint32_t>(_mm_extract_epi32(a, 1));
+}
+#endif
 struct Crc32Tables {
     uint32_t t[8][256];
     Crc32Tables() {
@@ -32,6 +80,12 @@ inline uint32_t crc32_ieee(const uint8_t* data, size_t len) {
     static const detail::Crc32Tables tbl;
     uint32_t crc = 0xFFFFFFFFu;
     size_t i = 0;
+#ifdef TASH_CRC_CLMUL
+    if (len >= 64 && detail::cpu_has_clmul()) {
+        i = len & ~size_t(15);
+        crc = detail::crc32_clmul(data, i, crc);
+    }
+#endif
     while (i + 8 <= len) {
         uint32_t lo, hi;
         std::memcpy(&lo, data + i, 4);
@@ -193,6 +247,11 @@ struct BitReader {
 } // namespace detail
 
 // Pure C++17 RFC-1951 raw DEFLATE decompressor (zero external dependencies).
+#if defined(__clang__)
+__attribute__((noinline, cold, minsize))
+#elif defined(__GNUC__)
+__attribute__((noinline, cold, optimize("Os")))
+#endif
 inline bool tiny_inflate_raw(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_cap, size_t* out_len) {
     static constexpr uint16_t LEN_BASE[29] = {
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
@@ -505,6 +564,24 @@ inline bool tiny_inflate_raw(const uint8_t* src, size_t src_len, uint8_t* dst, s
 
     if (out_len) *out_len = out;
     return true;
+}
+
+// CRC-32 of A||B from crc(A), crc(B) and |B| (multiplication by x^(8|B|) over GF(2)).
+inline uint32_t crc32_combine(uint32_t crc_a, uint32_t crc_b, uint64_t len_b) {
+    auto mul = [](uint32_t a, uint32_t b) {
+        uint32_t r = 0;
+        for (uint32_t m = 0x80000000u; m != 0u; m >>= 1) {
+            if (a & m) r ^= b;
+            b = (b & 1u) ? (0xEDB88320u ^ (b >> 1)) : (b >> 1);
+        }
+        return r;
+    };
+    uint32_t sq = 0x00800000u, x = 0x80000000u;   // x^8, x^0
+    for (uint64_t n = len_b; n != 0u; n >>= 1) {
+        if (n & 1u) x = mul(x, sq);
+        sq = mul(sq, sq);
+    }
+    return mul(x, crc_a) ^ crc_b;
 }
 
 } // namespace tashkeel

@@ -50,6 +50,7 @@ final class TinyText {
     static {
         LANGUAGE.put("hi", table("c=tʃ;cː=tʃ;cʰ=tʃʰ;ɟ=dʒ;ɟː=dʒ;ɟʰ=dʒʱ;t=t̪;tː=t̪;tʰ=t̪ʰ;d=d̪;dː=d̪;dʰ=d̪ʱ;bʰ=bʱ;ɡʰ=ɡʱ;ɖʰ=ɖʱ;r.=ɽ;r.ʰ=ɽʱ;"
                 + "ɽʰ=ɽʱ;h=ɦ;ʌ=ə;ɛ̃=ɛː;ɛ=ɛː;ɔ=ɔː;a=aː;i=iː;u=uː;cʰcʰ=tʃ+tʃʰ;kː=k;r=ɾ;"));
+        LANGUAGE.put("fr", table("x=;"));       // Ahmed: eSpeak writes x for its h, and the models have no such sound (it became k)
         LANGUAGE.put("de", table("ɔø=ɔɪ;"));
         LANGUAGE.put("ur", table("r.=ɽ;r.ʰ=ɽʰ;ɛ=ɛː;ẽ=eː;t̪=t;d̪=d;"));
         LANGUAGE.put("fa", table("i=iː;u=uː;ɑ=ɑː;eː=e;oː=o;"));
@@ -64,6 +65,14 @@ final class TinyText {
     private final String espeak;
     private final boolean bilingual;
     private final Map<String, String> pinyin;
+    /** Kurdish in Arabic letters has rules of its own; null for any other language. */
+    private final TinyKurdish kurdish;
+    private TinyHebrew hebrew;
+    /** The rules of the voice's own file, when it has them. */
+    private TinyRules rules;
+    /** The level of what is no sound: the model hears a sentence's language there (0 for all others). */
+    private int ground;
+    private final int count;
 
     /**
      * symbols: the model's, in order; espeak: eSpeak's name of the language that is read by it, or null; pinyin: for Chinese,
@@ -76,7 +85,42 @@ final class TinyText {
         this.dialect = dialect;
         this.pinyin = pinyin;
         this.reader = reader;
+        count = this.symbols.id.size();
+        kurdish = "ckb".equals(this.language) || "ku".equals(this.language) ? new TinyKurdish("ku".equals(this.language), reader) : null;
         bilingual = isArabic() && espeak != null && symbols.containsAll(Arrays.asList("ɹ", "æ", "ɪ", "p"));
+    }
+
+    /** aliases: "symbol the app knows, the model's name of it" on each line, or null. */
+    void setRules(TinyRules rules, String aliases, int ground) {
+        this.rules = rules;
+        this.ground = ground;
+        for (String l : aliases == null ? new String[0] : aliases.split("\n")) {
+            int k = l.indexOf(' ');
+            Integer id = symbols.id.get(l.substring(k + 1));
+            if (id != null) {
+                symbols.id.put(l.substring(0, k), id);
+                if (k == 1) {
+                    symbols.marks.add(id);
+                }
+            }
+        }
+        for (char c : "()\"'—".toCharArray()) {
+            Integer k = symbols.id.get(String.valueOf(c));
+            if (k != null) {
+                symbols.marks.add(k);
+            }
+        }
+    }
+
+    /** Hebrew: its letters have a reader of their own. */
+    void setHebrew(TinyHebrew hebrew) {
+        this.hebrew = hebrew;
+        for (char c : "()—".toCharArray()) {
+            Integer k = symbols.id.get(String.valueOf(c));
+            if (k != null) {
+                symbols.marks.add(k);
+            }
+        }
     }
 
     boolean isArabic() {
@@ -125,6 +169,15 @@ final class TinyText {
                 out.addAll(TinyArabic.pieces(rest, d));
             }
             return out;
+        }
+        if (kurdish != null) {
+            return kurdish.pieces(text);
+        }
+        if (rules != null) {
+            return rules.pieces(text);
+        }
+        if (hebrew != null) {
+            return hebrew.pieces(westernDigits(text));
         }
         if ("uz".equals(language)) {
             return uzbek(text);
@@ -228,7 +281,7 @@ final class TinyText {
                 for (Map.Entry<String, String> e : own.entrySet()) {
                     boolean all = true;
                     for (String x : e.getValue().split("\\+")) {
-                        all &= has(x);
+                        all &= x.isEmpty() || has(x);
                     }
                     if (all) {
                         extra.put(nfd(e.getKey()), e.getValue());
@@ -314,6 +367,9 @@ final class TinyText {
                     return got;
                 }
             }
+            if (s.equals("h") || s.equals("ɦ")) {
+                return Collections.emptyList();     // French, Portuguese: an English h is not heard there either, and x led to k
+            }
             String options = NEAR.get(s);
             for (String option : options == null || options.isEmpty() ? new String[0] : SPACES.split(options)) {
                 List<String> got = new ArrayList<>();
@@ -398,10 +454,10 @@ final class TinyText {
     /** The numbers of the symbols, each with its stress (number + stress x how many symbols there are), spaces between. */
     private String tokens(List<TinyArabic.Piece> pieces, String end) {
         StringBuilder b = new StringBuilder();
-        int count = symbols.id.size();
+        int base = ground * count;
         Integer space = symbols.id.get(SP);
         int last = symbols.id.get(BOS);
-        b.append(last);
+        b.append(last + base);
         boolean said = false;
         List<String> w = new ArrayList<>();
         List<Integer> levels = new ArrayList<>();
@@ -409,7 +465,7 @@ final class TinyText {
             if (p.mark != 0) {
                 Integer mark = markOf(p.mark);
                 if (mark != null && said && last != mark) {
-                    b.append(' ').append(mark);
+                    b.append(' ').append(mark + base);
                     last = mark;
                 }
                 continue;
@@ -421,7 +477,7 @@ final class TinyText {
                 continue;
             }
             if (said && space != null && !symbols.marks.contains(last)) {
-                b.append(' ').append(space);
+                b.append(' ').append(space + base);
             }
             for (int i = 0; i < w.size(); i++) {
                 last = symbols.id.get(w.get(i));
@@ -439,9 +495,9 @@ final class TinyText {
                     mark = symbols.id.get(m);
                 }
             }
-            b.append(' ').append(mark != null ? mark : symbols.id.get(EOS));
+            b.append(' ').append((mark != null ? mark : symbols.id.get(EOS)) + base);
         }
-        return b.append(' ').append(symbols.id.get(EOS)).toString();
+        return b.append(' ').append(symbols.id.get(EOS) + base).toString();
     }
 
     private static final String NARROW = ",.?!;:";
@@ -461,39 +517,58 @@ final class TinyText {
         return null;
     }
 
-    private static int size(TinyArabic.Piece p) {
-        return p.mark != 0 ? 1 : 1 + p.sounds.size();
+    /** How many of the model's numbers a piece takes: a sound that the model has no symbol of its own for takes two or more. */
+    private int size(TinyArabic.Piece p) {
+        if (p.mark != 0) {
+            return 1;
+        }
+        List<String> symbols = new ArrayList<>();
+        write(p, symbols, new ArrayList<Integer>());
+        return 1 + Math.max(symbols.size(), p.sounds.size());
     }
 
     /** The pieces of a very long text in parts a model can read at once, cut after a mark where there is one. */
-    private static List<List<TinyArabic.Piece>> splitLong(List<TinyArabic.Piece> pieces) {
+    private List<List<TinyArabic.Piece>> splitLong(List<TinyArabic.Piece> pieces) {
         List<List<TinyArabic.Piece>> parts = new ArrayList<>();
         List<TinyArabic.Piece> cur = new ArrayList<>();
         int size = 0;
-        for (TinyArabic.Piece p : pieces) {
-            int n = size(p);
-            if (!cur.isEmpty() && size + n > MAX_TOKENS) {
-                int k = cur.size() - 1;
-                for (int j = cur.size() - 1; j > cur.size() / 2; j--) {
-                    if (cur.get(j).mark != 0) {
-                        k = j;
-                        break;
+        for (TinyArabic.Piece whole : pieces) {
+            for (TinyArabic.Piece p : whole.sounds.size() < MAX_TOKENS / 8 ? Collections.singletonList(whole) : cutWord(whole)) {
+                int n = size(p);
+                while (!cur.isEmpty() && size + n > MAX_TOKENS) {
+                    int k = cur.size() - 1;
+                    for (int j = cur.size() - 1; j > cur.size() / 2; j--) {
+                        if (cur.get(j).mark != 0) {
+                            k = j;
+                            break;
+                        }
+                    }
+                    parts.add(new ArrayList<>(cur.subList(0, k + 1)));
+                    cur = new ArrayList<>(cur.subList(k + 1, cur.size()));
+                    size = 0;
+                    for (TinyArabic.Piece q : cur) {
+                        size += size(q);
                     }
                 }
-                parts.add(new ArrayList<>(cur.subList(0, k + 1)));
-                cur = new ArrayList<>(cur.subList(k + 1, cur.size()));
-                size = 0;
-                for (TinyArabic.Piece q : cur) {
-                    size += size(q);
-                }
+                cur.add(p);
+                size += n;
             }
-            cur.add(p);
-            size += n;
         }
         if (!cur.isEmpty()) {
             parts.add(cur);
         }
         return parts;
+    }
+
+    /** A "word" that no model reads at once (a letter held down, a code of hundreds of characters) in pieces that it reads. */
+    private List<TinyArabic.Piece> cutWord(TinyArabic.Piece p) {
+        if (size(p) <= MAX_TOKENS) {
+            return Collections.singletonList(p);
+        }
+        int half = p.sounds.size() / 2;
+        List<TinyArabic.Piece> out = new ArrayList<>(cutWord(p.part(0, half)));
+        out.addAll(cutWord(p.part(half, p.sounds.size())));
+        return out;
     }
 
     // ---- eSpeak's IPA
@@ -503,7 +578,7 @@ final class TinyText {
 
     private static List<List<Object[]>> ipaUnits(String ipa) {
         List<List<Object[]>> words = new ArrayList<>();
-        for (String w : SWITCH.matcher(ipa).replaceAll("").split("\\s+")) {
+        for (String w : RegexCache.of("\\s+").split(SWITCH.matcher(ipa).replaceAll(""))) {
             List<Object[]> units = new ArrayList<>();
             for (String unit : w.split("_")) {
                 int stress = 0;
@@ -694,7 +769,7 @@ final class TinyText {
 
     /** A number in Uzbek words: digits are no letters, and would not be said at all. */
     static String uzbekNumber(String digits) {
-        digits = digits.replaceFirst("^0+(?=\\d)", "");
+        digits = RegexCache.of("^0+(?=\\d)").matcher(digits).replaceFirst("");
         StringBuilder b = new StringBuilder();
         if (digits.equals("0")) {
             return "nol";
@@ -735,7 +810,7 @@ final class TinyText {
     private List<TinyArabic.Piece> uzbek(String text) {
         List<TinyArabic.Piece> out = new ArrayList<>();
         text = uzbekNumbers(westernDigits(text));
-        for (String[] clause : clauses(text.replaceAll("[ʻʼ‘’`´]", "'"))) {
+        for (String[] clause : clauses(RegexCache.of("[ʻʼ‘’`´]").matcher(text).replaceAll("'"))) {
             Matcher m = UZBEK_WORD.matcher(clause[0].toLowerCase(Locale.ROOT));
             while (m.find()) {
                 StringBuilder latin = new StringBuilder();
@@ -822,9 +897,9 @@ final class TinyText {
     /** eSpeak's own names of a Chinese text's sounds ("X_@214_n_X_'Au214__|") -> {syllable, tone}, a list a word. */
     private List<List<Object[]>> syllables(String names) {
         List<List<Object[]>> words = new ArrayList<>();
-        for (String w : names.replace('|', ' ').split("\\s+")) {
+        for (String w : RegexCache.of("\\s+").split(names.replace('|', ' '))) {
             List<String> units = new ArrayList<>();
-            for (String x : w.replaceAll("[',%=]", "").split("_")) {
+            for (String x : RegexCache.of("[',%=]").matcher(w).replaceAll("").split("_")) {
                 if (!x.isEmpty()) {
                     units.add(x);
                 }

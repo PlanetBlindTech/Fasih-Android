@@ -139,7 +139,7 @@ final class AddonText {
         }
         StringBuffer sb = new StringBuffer();
         do {
-            m.appendReplacement(sb, Matcher.quoteReplacement(waqfWord(m.group(1))));
+            m.appendReplacement(sb, Matcher.quoteReplacement(writerEnds(m.group(1)) ? m.group(1) : waqfWord(m.group(1))));
         } while (m.find());
         m.appendTail(sb);
         return sb.toString();
@@ -173,7 +173,7 @@ final class AddonText {
             boolean joined = nxt != null && !PHRASE_BREAK.matcher(text.substring(s[1], nxt[0])).find();
             boolean beforeWasl = joined && (text.charAt(nxt[0]) == ALEF || text.charAt(nxt[0]) == WASLA);
             String bare = MARKS_ONLY.matcher(w).replaceAll("");
-            if (joined && !beforeWasl && bare.length() > 2 && !bare.endsWith("\u0629") && !endsWithKafTaVowel(w)
+            if (joined && !beforeWasl && bare.length() > 2 && !writerEnds(w) && !bare.endsWith("\u0629") && !endsWithKafTaVowel(w)
                     && !NumberGrammar.isSpokenNumber(w)) {
                 char last = w.charAt(w.length() - 1);
                 if (last == '\u064C' || last == '\u064D') {
@@ -221,7 +221,7 @@ final class AddonText {
             boolean joined = nxt != null && !PHRASE_BREAK.matcher(text.substring(s[1], nxt[0])).find();
             boolean beforeWasl = joined && (text.charAt(nxt[0]) == ALEF || text.charAt(nxt[0]) == WASLA);
             String bare = MARKS_ONLY.matcher(w).replaceAll("");
-            if ((joined || nxt == null && last) && !beforeWasl && bare.length() > 2 && !endsWithKafTaVowel(w) && !NumberGrammar.isSpokenNumber(w)) {
+            if ((joined || nxt == null && last) && !beforeWasl && bare.length() > 2 && !writerEnds(w) && !endsWithKafTaVowel(w) && !NumberGrammar.isSpokenNumber(w)) {
                 w = keepTa && joined && TA_WITH_VOWEL.matcher(w).find() ? oneVowel(w) : waqfWord(w);
             }
             out.append(text, pos, s[0]).append(w);
@@ -457,12 +457,39 @@ final class AddonText {
     }
 
     static String markWasl(String text) {
+        return markWasl(text, true);
+    }
+
+    /** Before hamzat al-wasl the noon of a tanween takes a kasra: رَجُلُنِ ٱسْتَقَالَ. */
+    private static final Pattern TANWEEN_END = Pattern.compile("(\u0629?)(\u0651?)([\u064B-\u064D])(\u0651?)[\u0627\u0649]?$|([\u0627\u0649])\u064B$");
+    /** The ta of a tanween already written out (خَبِيثَةِنِ ٱجتثت). */
+    private static final Pattern OPEN_TA = Pattern.compile("\u0629(?=[\u064E-\u0650]\u0646\u0650 )");
+    /** Names of signs, counted points and the «جارٍ» of a label: what follows them starts on its own. */
+    private static final Set<String> NO_NOON = new HashSet<>(java.util.Arrays.asList(("جار زائد ناقص ضرب قسمة على فاصلة نقطة شرطة مائلة سفلية نجمة "
+            + "أولا ثانيا ثالثا رابعا خامسا سادسا سابعا ثامنا تاسعا عاشرا أخيرا صفر واحد ثلاثة أربعة خمسة ستة سبعة ثمانية تسعة عشرة").split(" ")));
+
+    /** {@code word} with its tanween as it is said before a wasla, or null. */
+    private static String noonBeforeWasl(String word) {
+        Matcher m = TANWEEN_END.matcher(word);
+        if (!m.find() || NO_NOON.contains(bareWord(word))) {
+            return null;
+        }
+        String head = word.substring(0, m.start());
+        if (m.group(5) != null) {
+            return (head.endsWith("\u064E") ? head : head + "\u064E") + "\u0646\u0650";
+        }
+        String vowel = String.valueOf((char) (m.group(3).charAt(0) + 3));               // ً ٌ ٍ to َ ُ ِ
+        return head + (m.group(1).isEmpty() ? "" : "\u062A") + (m.group(2).isEmpty() && m.group(4).isEmpty() ? "" : "\u0651") + vowel + "\u0646\u0650";
+    }
+
+    static String markWasl(String text, boolean noon) {
         if (text == null || text.isEmpty()) {
             return text;
         }
         // "Connecting hamza" can be turned off on the pronunciation rules screen.
         boolean wasl = PronunciationRules.on(PronunciationRules.WASL);
         text = normalizePrep(text);
+        text = OPEN_TA.matcher(text).replaceAll("\u062A");
         List<String> out = new ArrayList<>();
         boolean prevWord = false;
         int last = -1;
@@ -491,6 +518,10 @@ final class AddonText {
                 if (last >= 0) {
                     out.set(last, shortBeforeWasl(helpingVowel(out.get(last))));
                 }
+            } else if (noon && wasl && prevWord && (w.charAt(0) == ALEF || w.charAt(0) == WASLA) && last >= 0 && gap.trim().isEmpty()
+                    && w.length() > 2 && "أإآا".indexOf(w.charAt(1)) < 0 && noonBeforeWasl(out.get(last)) != null) {
+                out.set(last, noonBeforeWasl(out.get(last)));
+                w = WASLA + LEADING_MARKS.matcher(w.substring(1)).replaceAll("");
             } else if (w.charAt(0) == ALEF) {
                 w = startDamma(w);
             } else if (w.charAt(0) == WASLA) {
@@ -634,13 +665,28 @@ final class AddonText {
         return m.replaceAll(PronunciationRules.on(PronunciationRules.OTHER_SCRIPT) ? OTHER_SAID : " ");
     }
 
+    /** Whether {@code c} is of the letters that are announced as «text in another language» where no voice reads them. */
+    static boolean isAnnounced(char c) {
+        return c >= '\u0370' && PronunciationRules.on(PronunciationRules.OTHER_SCRIPT) && OTHER_SCRIPT.matcher(String.valueOf(c)).matches();
+    }
+
     /** The same in a text that the foreign voice reads, with its own words for it; a Greek letter alone is a sign (Ω). */
     static String announceOther(String s, String said) {
+        return announceOther(s, said, null);
+    }
+
+    /** With {@code own}, the script code of the one voice that reads the whole text ("" for Latin letters), instead of the secondary voice. */
+    static String announceOther(String s, String said, String own) {
+        if (s == null) {
+            return null;
+        }
         Matcher m = OTHER_SCRIPT.matcher(s);
         StringBuffer out = null;
         while (m.find()) {
             char first = m.group().charAt(0);
-            if (BilingualSegmenter.isOfSecondaryVoice(first) || first < '\u0400' && m.group().length() == 1) {
+            boolean read = own == null ? BilingualSegmenter.isOfSecondaryVoice(first)
+                    : !Character.isLetter(first) || ScriptVoices.isCode(own) && BilingualSegmenter.isOfScript(own, first);
+            if (read || first < '\u0400' && m.group().length() == 1) {
                 continue;
             }
             if (out == null) {
@@ -771,9 +817,8 @@ final class AddonText {
     private static final Pattern MARK_ALONE = Pattern.compile("(?<![\u0621-\u065F\u0670\u0671\u06D6-\u06ED])[\u0640\u25CC][\u064B-\u065F\u0670\u06D6-\u06ED]+(?![\u0621-\u064A\u0671])"
             + "|^\\s*[\u064B-\u065F\u0670\u06DF-\u06E8\u06EA-\u06ED]+\\s*[,\u060C]");
 
-    /** The mushaf's pause signs are pauses, and a verse number is read apart. */
+    /** A verse number is read apart (the pause signs: {@link QuranPrep}: never a pause at صلى لا ∴). */
     private static final Pattern PROOF_VERSE_END = Pattern.compile("\u06DD\\s*([0-9\u0660-\u0669\u06F0-\u06F9]+)");
-    private static final Pattern PROOF_PAUSE_SIGNS = Pattern.compile("[\u06D6\u06D9\u06DB\u06DC]");
 
     static final Pattern MUSHAF_MARKS = Pattern.compile("[\u0653\u0654\u0670\u06D6-\u06ED\u08F0-\u08F2\u0656\u0657\u065E]");
 
@@ -782,13 +827,32 @@ final class AddonText {
         if (text == null || text.isEmpty() || !TWO_LETTERS.matcher(text).find() || MARK_ALONE.matcher(text).find()) {
             return text;            // a mark being typed or looked at (ـٰ، «ٓ, تم حذف») keeps its own name
         }
+        Matcher named = PausePunctuationHelper.quranNamed(text);
+        if (named == null || !named.find()) {
+            return uthmaniPart(text);
+        }
+        // the signs that are named stay in the text, each on its own; what is between them is written plainly
+        StringBuilder out = new StringBuilder(text.length() + 16);
+        int from = 0;
+        do {
+            char sign = named.group(1).charAt(0);
+            out.append(uthmaniPart(text.substring(from, named.start(1)))).append(PausePunctuationHelper.quranName(sign));
+            from = named.end(1);
+        } while (named.find());
+        return PausePunctuationHelper.oneComma(out.append(uthmaniPart(text.substring(from))).toString());
+    }
+
+    private static String uthmaniPart(String text) {
+        if (!TWO_LETTERS.matcher(text).find()) {
+            return text;
+        }
         boolean proofing = PronunciationRules.on(PronunciationRules.PROOFREADING);
         if (proofing) {
             text = PROOF_VERSE_END.matcher(text).replaceAll("\u060C $1\u060C");
-            text = PROOF_PAUSE_SIGNS.matcher(text).replaceAll("\u060C");
         }
         try {
-            return QuranPrep.toPlain(text, !proofing && PronunciationRules.on(PronunciationRules.PAUSE_SUKOON), !proofing);
+            return QuranPrep.toPlain(text, !proofing && PronunciationRules.on(PronunciationRules.PAUSE_SUKOON), !proofing,
+                    proofing || PronunciationRules.on(PronunciationRules.QURAN_PAUSE));
         } catch (RuntimeException | StackOverflowError e) {
             return text;
         }
@@ -799,11 +863,14 @@ final class AddonText {
      * 3.1. A word its writer vowelled in full stays as written (ثُمَّ and ثَمَّ are not made ثُمّ).
      */
     static String defaultRules(String text) {
-        text = SignForms.plain(text);
+        text = SafeStep.apply("signs", text, SignForms::plain);
+        text = SafeStep.apply("months", text, MonthNames::apply);
+        text = SafeStep.apply("Arabic signs", text, ArabicSigns::plain);
+        text = SafeStep.apply("numbers in context", text, NumberContext::prepare);
         if (text != null && text.trim().length() > 1) {
-            text = AddonNumbers.listLines(uthmani(text));
+            text = SafeStep.apply("lists", text, t -> AddonNumbers.listLines(uthmani(t)));
         }
-        return keepWritten(text, DictionaryManager.applyDefaultRulesProtected(text));
+        return SafeStep.apply("dictionary", text, t -> keepWritten(t, DictionaryManager.applyDefaultRulesProtected(t)));
     }
 
     /** {@link QuranPrep#keepWritten}: the words the writer vowelled in full stay as written; never fails. */
@@ -902,6 +969,22 @@ final class AddonText {
         init(context);
         fixedTable();
         pauseModel();
+        // Each prepares its expressions when it is first used, which made the first sentence wait. None of them needs,
+        // while it is prepared, another that needs it in turn, so a sentence that comes meanwhile cannot lock with this.
+        Class<?>[] rules = {CountedNouns.class, NumberContext.class, AddonNumbers.class, ArabicTextNormalizer.class, ArabicTextNormalizer.ArNorm.class,
+                ArabicCurrencyHelper.class, ArabicCountHelper.class, NumberGrammar.class, NumberRoutingHelper.class,
+                RepeatedCount.class, PhoneNumberHelper.class, OrdinaryNumbers.class, FinalYa.class, LatinTextNormalizer.class,
+                BilingualHelper.class, BilingualSegmenter.class, FasihPrepHelper.class, ArabicSymbolHelper.class,
+                SymbolReadingHelper.class, EmojiPipelineHelper.class, KeyboardDiacriticHelper.class,
+                PausePunctuationHelper.class, QuranPrep.class, ArabicSpelling.class, ArabicSigns.class};
+        ArabicSpelling.preload();
+        for (Class<?> rule : rules) {
+            try {
+                Class.forName(rule.getName(), true, rule.getClassLoader());
+            } catch (Throwable t) {
+                Log.w(TAG, "Not prepared ahead: " + rule.getSimpleName(), t);
+            }
+        }
     }
 
     // words with fixed vowels (2.1)
@@ -989,6 +1072,19 @@ final class AddonText {
 
     /** The start of the request as sent, letters only: a label is known by standing at it. */
     private static volatile String writerStart = "";
+    /** The same before its spelling was put right. */
+    private static volatile String writerTyped = "";
+
+    /** Whether {@code text} is the start of the request, not a later piece of it. */
+    static boolean startsRequest(String text) {
+        String typed = writerTyped;
+        String bare = MARKS_ONLY.matcher(text).replaceAll("").trim();
+        int end = 0;
+        while (end < bare.length() && bare.charAt(end) >= '\u0621' && bare.charAt(end) <= '\u064A') {
+            end++;
+        }
+        return end > 0 && typed.startsWith(bare.substring(0, end));
+    }
 
     /** Words of buttons and labels: alone, or before one word with «ال», they are nouns, and were read as verbs. */
     private static final Map<String, String> LABELS = new HashMap<>();
@@ -997,7 +1093,9 @@ final class AddonText {
             {"(?<!فِي|إِلَى|إِلَ|عَلَى|كُلِّ|مِنْ|عَنْ|أَيِّ)( +)وَاحِدٍ(?= مِن[َْ] [\u0621-\u0671]+$)", "$1وَاحِدٌ"},
             {"^زِر[َّ]+ (?=\\S)", "زِرُّ "}, {"^(زِرُّ [ا\u0671]ل[\u0621-\u0652]*[\u0621-\u0648\u064A]\u0651?)[\u064E\u064F](?= |$)", "$1\u0650"}, {"^جَار[ُِ]? (?=[ا\u0671]ل)", "جَارٍ "},
             {"(?<=\u0644\u0652|\u0650|\u064E|^| )مَلَف(?=[\u064B-\u0650]?\u0651)", "مِلَف"}, {"مِيجَابَايِتْ", "مِيجَابَايْت"},
-            {"مَيِكْرُوفُون", "مِيكْرُوفُون"}, {"لِلِ(?=[\u0621-\u0626\u0628-\u064A])", "لِلْ"}, {"لْمَلْء(?=[\u064B-\u0650]? [ا\u0671]لتِّلْق)", "لْمِلْء"},
+            {"مَيِكْرُوفُون", "مِيكْرُوفُون"}, {"لِلِ(?=[\u0621-\u0626\u0628-\u064A])(?!(?:قَاء|وَاء|بَاس|سَان|جَان|قَاح|حَاف|ثَام|صّ|صَّ|حْي|يبِي))", "لِلْ"},
+            {"(?<![\u0621-\u0652])((?:[وف]َ)?مِنْ )ثُم", "$1ثَم"}, {"(?<![\u0621-\u0652])مِن[\u064B-\u0652]*[يى][\u064B-\u0652]*(?= زَك)", "مُنَى"},
+            {"(?<=[ا\u0671])لِ(?=[إأآ])", "لْ"}, {"لِلْقَا(?=[ءئ])", "لِلِقَا"}, {"^(زِر)\u0651?\u0650\u0651?(?= [ا\u0671]ل)", "$1\u0651\u064F"}, {"(?<![\u0621-\u0652])(ال|)بَدُّو(?= [ا\u0671]ل)", "$1بَدْوُ"}, {"لْمَلْء(?=[\u064B-\u0650]? [ا\u0671]لتِّلْق)", "لْمِلْء"},
             {"سِمَاعَ(?=[ةت])", "سَمَّاعَ"}, {"مُقْبِض", "مِقْبَض"}, {"(?<![\u0621-\u064A\u064B-\u0652])بِزْرِ (?=[ا\u0671]ل)", "بِزِرِّ "},
             {"(?<![\u0644\u0651])لُقَ?\u0652?طَ(?=[ةت])", "لَقْطَ"}, {"لَقْطَةً(?= شَاشَة)", "لَقْطَةَ"},
             {"لَقْطَةٌ(?= شَاشَة)", "لَقْطَةُ"}, {"لَقْطَةٍ(?= شَاشَة)", "لَقْطَةِ"}, {"^أَخَذَ لَقْطَة[\u064E\u064B]?(?= )", "أَخْذُ لَقْطَةِ"},
@@ -1029,7 +1127,8 @@ final class AddonText {
     private static final String[][] LONE_WORDS = {{"أم", "أُمّ"}, {"جو", "جَوّ"}, {"ال", "أَل"}, {"مساعدة", "مُسَاعَدَة"}, {"سنة", "سَنَة"}, {"عمل", "عَمَل"},
             {"أعد المحاولة", "أَعِدِ الْمُحَاوَلَةَ"}, {"أعد التشغيل", "أَعِدِ التَّشْغِيلَ"}, {"ارسم نقشك", "اُرْسُمْ نَقْشَكَ"}};
     private static final Set<String> START_ACC = new HashSet<>(java.util.Arrays.asList(("عادة خاصة فجأة مباشرة حقيقة بداية نهاية إضافة نتيجة مقارنة رغبة "
-            + "خشية سنة دقيقة ساعة لحظة مرة تارة غالبا عامة كافة صراحة ثانية جملة استجابة مراعاة محاولة وقاية حماية زيادة").split(" ")));
+            + "خشية سنة دقيقة ساعة لحظة مرة تارة غالبا عامة كافة صراحة ثانية جملة استجابة مراعاة محاولة وقاية حماية زيادة "
+            + "علاوة إشارة تلبية تكملة تتمة استعاضة بغية مسايرة مواكبة").split(" ")));
     /** Nouns whose first letter only looks like a joined ب، ل، ك. */
     private static final Pattern OWN_FIRST = Pattern.compile("^(?:بطاق|بصم|بداي|بواب|بيان|برمج|كتاب|كلم|كمي|كامير|لوح|لجن|لحظ|لائح|لقط)");
     /** Said of when something happens, so with a fatha at the start of a sentence too. */
@@ -1037,6 +1136,12 @@ final class AddonText {
             "اليوم الليلة الساعة البارحة السنة العام الأسبوع الشهر الصباح المساء الظهر".split(" ")));
     private static final Pattern VERBAL_NOUN = Pattern.compile("إ[\u0621-\u064A]{2}ا[\u0621-\u064A]|ت[\u0621-\u064A]{2}ي[\u0621-\u064A]");
     private static final Pattern AGREEING = Pattern.compile("^( +[" + LET + "\u064B-\u0652]+\u0629)[\u064B\u064D]");
+    private static final Pattern START_GENITIVE = Pattern.compile("\u0651?\u0650\u0651?$");
+    private static final Pattern AL_NEXT = Pattern.compile(" [\u0627\u0671]\u0644");
+    /** Nouns that labels start with; any other word there may be a verb with its helping kasra (اُكْتُبِ الرسالة). */
+    private static final Set<String> LABEL_NOUNS = new HashSet<>(java.util.Arrays.asList(("زر سجل ملف قسم شريط مربع رمز مدير محرر متجر معرض "
+            + "تقويم مشغل مفتاح عنوان اسم رقم نوع حجم لون خط صوت مستوى موقع مركز مجلد مستند تاريخ وقت حساب جهاز مؤشر مؤقت متصفح "
+            + "محتوى جدول نص وضع نظام تطبيق برنامج معدل مصدر سعر عدد باب كتاب درس").split(" ")));
     private static final Pattern FIRST_TOKEN = Pattern.compile("^(\\s*)([" + LET + "\u0671][" + LET + "\u0671\u064B-\u0652\u0670]*)");
 
     /**
@@ -1053,7 +1158,7 @@ final class AddonText {
         }
         String word = m.group(2);
         String bare = bareWord(word);
-        String whole = MARKS_ONLY.matcher(text).replaceAll("").replace('\u0671', '\u0627').replaceAll("[^\u0621-\u064A ]", "").trim();
+        String whole = RegexCache.of("[^\u0621-\u064A ]").matcher(MARKS_ONLY.matcher(text).replaceAll("").replace('\u0671', '\u0627')).replaceAll("").trim();
         String rest = text.substring(m.end());
         for (String[] w : LONE_WORDS) {
             if (w[0].equals(whole)) {
@@ -1071,25 +1176,35 @@ final class AddonText {
         if (start.isEmpty() || !(start.equals(bare) || start.startsWith(bare + " "))) {
             return text;
         }
-        int words = whole.split(" +").length;
+        int words = RegexCache.of(" +").split(whole).length;
         String label = LABELS.get(bare);
         if (label != null && start.equals(whole) && (words == 1 || words <= 6 && whole.startsWith("ال", bare.length() + 1)
                 && (words == 2 || LABEL_REST.matcher(whole).find()))) {
             return m.group(1) + label + (words == 1 ? "" : "\u064F" + SECOND.matcher(rest).replaceFirst("$1\u0650")) ;
         }
+        // «سِجِلِّ المكالمات»: a noun before «ال» at the start of a label is no genitive either
+        Matcher genitive = START_GENITIVE.matcher(word);
+        if (genitive.find() && rest.length() > 3 && AL_NEXT.matcher(rest).lookingAt() && LABEL_NOUNS.contains(bare)
+                && !word.startsWith("سَ")) {
+            return m.group(1) + word.substring(0, genitive.start()) + genitive.group().replace('\u0650', '\u064F') + rest;
+        }
         if (bare.length() < 4 || rest.trim().isEmpty()) {
             return text;
         }
+        // «وبالإضافة»: the preposition may stand after a و or ف of its own
+        int own = word.length() > 3 && "وف".indexOf(word.charAt(0)) >= 0 && word.charAt(1) == '\u064E' ? 2 : 0;
+        String noun1 = own > 0 ? bare.substring(1) : bare;
         char last = word.charAt(word.length() - 1);
         boolean al = bare.startsWith("ال") && !START_ILT.matcher(word).find() && !bare.endsWith("ي") && !bare.equals("الآن") && !bare.equals("اللاتي");
         boolean noun = bare.endsWith("ة") || bare.endsWith("ات") && bare.length() > 4;
-        boolean joined = word.length() > 1 && !OWN_FIRST.matcher(bare).find() && ("بلك".indexOf(word.charAt(0)) >= 0 && (word.charAt(1) == '\u0650' || word.startsWith("كَ")));
+        boolean joined = word.length() > own + 1 && !OWN_FIRST.matcher(noun1).find() && "بلك".indexOf(word.charAt(own)) >= 0
+                && (word.charAt(own + 1) == '\u0650' || word.startsWith("كَ", own));
         String end = null;
         if (last == '\u0650' && (al || noun && !joined) || last == '\u064E' && al && !bare.endsWith("ن") && !TIME_ACC.contains(bare)) {
             end = "\u064F";
         } else if (last == '\u064D' && (noun && !joined || VERBAL_NOUN.matcher(bare).matches())) {
             end = "\u064C";
-        } else if (last == '\u064B' && bare.endsWith("ة") && !START_ACC.contains(bare)) {
+        } else if (last == '\u064B' && bare.endsWith("ة") && !START_ACC.contains(bare) && !START_ACC.contains(noun1)) {
             end = "\u064C";
         }
         if (end != null && end.equals("\u064C")) {
@@ -1105,23 +1220,175 @@ final class AddonText {
     private static volatile boolean writerFirstEnding;
     private static final Pattern FIRST_ENDING = Pattern.compile("^[^\u0621-\u064A]*[\u0621-\u0652\u0670]*[\u064B-\u0650\u0652](?![\u0621-\u0652])");
 
+    /** The words whose last letter the writer gave a vowel or tanween, each with it: "كتاب\u064C". */
+    private static volatile Set<String> writerEndings = Collections.emptySet();
+    /** The request is in the spelling of the mushaf. */
+    private static volatile boolean mushafText;
+    private static final Pattern MUSHAF_TEXT = Pattern.compile("[\u0671\u06D6-\u06ED\u08F0-\u08F2]");
+    private static final Pattern WORD_ENDING = Pattern.compile("([\u064B-\u0650])\u0651?(?:(?<=\u064B\u0651?)[\u0627\u0649])?$|(?<=[\u0627\u0649])\u064B$");
+
+    /** A word, whatever is done to its other marks and hamzas, and the vowel it ends in; null when it ends in none. */
+    static String endingOf(String word) {
+        Matcher m = WORD_ENDING.matcher(word);
+        if (!m.find()) {
+            return null;
+        }
+        return TinyArabic.skeleton(word) + (m.group(1) != null ? m.group(1) : "\u064B");
+    }
+
+    /**
+     * True when the writer typed the vowel this word ends in: it is then said, at a pause too, whatever the choices for
+     * the ends of words are. Those are for the vowels that the diacritizer adds.
+     */
+    static boolean writerEnds(String word) {
+        Set<String> typed = writerEndings;
+        return !typed.isEmpty() && word != null && typed.contains(endingOf(word));
+    }
+
+    /** A short vowel at a pause, after a consonant without voice: the word up to that consonant, the consonant, the vowel. */
+    private static final Pattern WHISPERED = Pattern.compile("([\u0621-\u064A\u0671][\u0621-\u064A\u0671\u064B-\u0652\u0670]*)"
+            + "([\u0629\u062A\u062B\u062D\u062E\u0633\u0634\u0635\u0637\u0641\u0642\u0643\u0647]\u0651?)([\u064E-\u0650])\u0651?"
+            + "(?=[\\s)\\]}\"\u00BB\u201D']*(?:[.!?\u061F\u06D4,\u060C\u061B;:\u2026]|$))");
+
+    /** A د with a sukun (or left bare by a writer who put the shadda on the ت) before the ت of the same word. */
+    private static final Pattern DAL_BEFORE_TA = Pattern.compile("(?<=[\u0621-\u064A\u0671][\u064B-\u0651\u0670]{0,2})"
+            + "\u062F(?:\u0652\u062A\u0651?\u0652?|\u062A(?=[\u064B-\u0650]?\u0651)\u0651?)");
+
+    /**
+     * «أردتُ» is said أَرَتُّ, by every reader of Arabic: a د with no vowel goes into the ت after it. The voices said the two one
+     * after the other. When proofreading, the letters are heard as they are written.
+     */
+    static String dalIntoTa(String text) {
+        text = noonWords(text);
+        if (text == null || text.indexOf('\u062F') < 0 || PronunciationRules.on(PronunciationRules.PROOFREADING)
+                || !PronunciationRules.on(PronunciationRules.IDGHAM)) {
+            return text;
+        }
+        return DAL_BEFORE_TA.matcher(text).replaceAll("\u062A\u0651");
+    }
+
+    /** أَنْ لَا، مِنْ مَا، مِنْ مَنْ، عَنْ مَا، عَنْ مَنْ, with و ف ب ل before them, and nothing but a blank between the two. */
+    private static final Pattern NOON_WORDS = Pattern.compile("(?<![\u0621-\u0652\u0670\u0671])"
+            + "((?:[\u0648\u0641]\u064E)?(?:(?:[\u0628\u0644]\u0650)?\u0623\u064E(?=\u0646\u0652? +\u0644)"
+            + "|(?:\u0645\u0650|\u0639\u064E)(?=\u0646\u0652? +\u0645)))\u0646\u0652? +"
+            + "(?:(\u0644)\u064E(?=\u0627? +[\u0621-\u064A\u0671])"
+            + "|(\u0645)\u064E(?=(?:\u0646\u0652?|\u0627(?! +\u0632\u064E?\u0627\u0644))?(?![\u0621-\u0652\u0670\u0671])))");   // «من ما زال هنا؟» asks who
+
+    /** Nothing before {@code at}, or the end of a sentence. */
+    private static boolean opens(String text, int at) {
+        int i = at - 1;
+        while (i >= 0 && (Character.isWhitespace(text.charAt(i)) || "\"\u00AB\u201C(".indexOf(text.charAt(i)) >= 0)) {
+            i--;
+        }
+        return i < 0 || ".!?\u061F:\u061B;\u060C,".indexOf(text.charAt(i)) >= 0;
+    }
+
+    /** «أن لا» is said ألّا, «من من» ممّن, «عن ما» عمّا: these five only; any other n is left to be heard. */
+    static String noonWords(String text) {
+        if (text == null || text.indexOf('\u0646') < 0 || PronunciationRules.on(PronunciationRules.PROOFREADING)
+                || !PronunciationRules.on(PronunciationRules.IDGHAM)) {
+            return text;
+        }
+        Matcher m = NOON_WORDS.matcher(text);
+        StringBuffer sb = null;
+        while (m.find()) {
+            if (m.group(1).equals("\u0645\u0650") && !text.startsWith("\u0646", m.end()) && opens(text, m.start())) {
+                continue;                                           // «من ما أعجبك؟», «من ما نام بعد؟»: who
+            }
+            sb = sb == null ? new StringBuffer(text.length()) : sb;
+            m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + (m.group(2) != null ? m.group(2) : m.group(3)) + "\u0651\u064E"));
+        }
+        return sb == null ? text : m.appendTail(sb).toString();
+    }
+
+    /**
+     * «كيف حالُكِ؟», «حالُكَ»: at a pause the voices only breathe a short vowel that follows ك ت س ه and the like (they learned
+     * from speakers who stop on the consonant), so the two were heard alike. Where the writer typed that vowel it is written
+     * as its letter, which they do say. After the other consonants the vowel is heard as it is.
+     */
+    static String typedVowelHeard(String text) {
+        if (writerEndings.isEmpty() || mushafText || text == null) {
+            return text;                                            // a verse of the Qur'an is given no letter of ours
+        }
+        Matcher m = WHISPERED.matcher(text);
+        StringBuffer sb = null;
+        while (m.find()) {
+            if (!writerEnds(m.group()) || bareWord(m.group()).endsWith("\u0644\u0644\u0647")) {   // the name of God stays itself
+                continue;
+            }
+            char v = m.group(3).charAt(0);
+            sb = sb == null ? new StringBuffer(text.length() + 4) : sb;
+            m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + m.group(2).replace('\u0629', '\u062A') + v
+                    + (v == '\u064E' ? '\u0627' : v == '\u064F' ? '\u0648' : '\u064A')));
+        }
+        return sb == null ? text : m.appendTail(sb).toString();
+    }
+
+    /** Each word the writer gave some marks, by its letters, as typed; null for one typed in two ways, or without marks elsewhere. */
+    private static volatile Map<String, String> writerForms = Collections.emptyMap();
+
+    /**
+     * The last word on the vowels: where a step (the default dictionary, a fixed word, a label, the diacritizer) gave a
+     * letter another mark than the writer's, or left it out, the writer's is put back («كيف حالُكِ» lost its kasra).
+     */
+    static String writersOwn(String text) {
+        Map<String, String> forms = writerForms;
+        if (forms.isEmpty() || text == null) {
+            return text;
+        }
+        Matcher m = FIXED_WORD.matcher(text);
+        StringBuffer sb = null;
+        while (m.find()) {
+            String typed = forms.get(TinyArabic.skeleton(m.group()));
+            String own = typed == null ? m.group() : TinyArabic.own(typed, m.group());
+            if (!own.equals(m.group())) {
+                sb = sb == null ? new StringBuffer(text.length() + 8) : sb;
+                m.appendReplacement(sb, Matcher.quoteReplacement(own));
+            }
+        }
+        return sb == null ? text : m.appendTail(sb).toString();
+    }
+
     static void setWriterText(String text) {
+        mushafText = text != null && MUSHAF_TEXT.matcher(text).find();
         text = uthmani(text);           // counted in ordinary spelling: a mushaf has its own sukun and tanween characters
-        writerStart = text == null || text.length() > 200 ? "" : text.replaceAll("[^\u0621-\u064A ]", "").trim();
+        writerStart = text == null || text.length() > 200 ? "" : RegexCache.of("[^\u0621-\u064A ]").matcher(text).replaceAll("").trim();
+        writerTyped = writerStart;
+        if (!writerStart.isEmpty() && !PronunciationRules.on(PronunciationRules.PROOFREADING)) {
+            writerStart = SafeStep.apply("start of the text", text, t -> ArabicSpelling.fix(
+                    RegexCache.of("[^\u0621-\u064A ]").matcher(ArabicSigns.plain(t)).replaceAll("").trim(), true));
+        }
         writerWholeVowelled = text != null && isVowelled(text);
         writerFirstEnding = text != null && FIRST_ENDING.matcher(text).find();
         if (text == null || !AUTHORED_MARK.matcher(text).find()) {
             writerAuthored = Collections.emptySet();
+            writerEndings = Collections.emptySet();
+            writerForms = Collections.emptyMap();
             return;
         }
         Set<String> out = new HashSet<>();
+        Set<String> endings = new HashSet<>();
+        Map<String, String> forms = new HashMap<>();
         Matcher m = FIXED_WORD.matcher(text);
         while (m.find()) {
+            String key = TinyArabic.skeleton(m.group());
+            boolean marked = AUTHORED_MARK.matcher(m.group()).find();
+            if (!forms.containsKey(key)) {
+                forms.put(key, marked ? m.group() : null);
+            } else if (!m.group().equals(forms.get(key))) {
+                forms.put(key, null);
+            }
+            String ending = endingOf(m.group());
+            if (ending != null) {
+                endings.add(ending);
+            }
             if (AUTHORED_MARK.matcher(m.group()).find()) {
                 out.add(bareWord(m.group()));
             }
         }
         writerAuthored = out;
+        writerEndings = endings;
+        writerForms = forms;
     }
 
     /**
@@ -1216,11 +1483,32 @@ final class AddonText {
             String said = fixedWord(tok, table);
             if (mine != null && mine.equals(bareWord(tok)) && vowelsDisagree(tok, said)) {
                 said = tok;
+            } else if (!said.equals(tok) && otherWord(tok, text, m.start(), m.end())) {
+                said = tok;                         // سَلْطَنَةُ عُمَانَ، حُسْنُ الظَّنِّ
             }
             m.appendReplacement(sb, Matcher.quoteReplacement(said));
         } while (m.find());
         m.appendTail(sb);
         return sb.toString();
+    }
+
+    /**
+     * Words with a second reading that the diacritizer gives only where it is meant: عُمَان (not after مدينة or جامعة),
+     * حُسْن, سَارَّة, عَتَبَة, the verb تَسَلَّمَ, البَدْو. The fixed form is for the name or the dialect word.
+     */
+    private static final Pattern OTHER_WORD = Pattern.compile("^(?:[وفبلك][\u064E\u0650])*(?:عُمَان|حُسْن|سَارَّة|عَتَبَة|تَسَلَّم|تَسْلَم|الْمُلْك)[\u064B-\u0652]*$");
+    private static final Pattern AMMAN_BEFORE = Pattern.compile("(?:مدينة|جامعة|العاصمة|مطار|بلدية|أمانة|الأردنية) $");
+
+    private static boolean otherWord(String tok, String text, int start, int end) {
+        String bare = bareWord(tok);
+        if (bare.endsWith("تسلم")) {
+            String next = bareWord(text.substring(end, Math.min(text.length(), end + 14))).trim();
+            return !(next.isEmpty() || next.startsWith("إيد") || next.startsWith("ايد") || next.startsWith("يا "));
+        }
+        if (!OTHER_WORD.matcher(tok).matches() || bare.endsWith("الملك") && !bareWord(text.substring(end)).startsWith(" لله")) {
+            return false;
+        }
+        return !bare.endsWith("عمان") || !AMMAN_BEFORE.matcher(bareWord(text.substring(Math.max(0, start - 40), start))).find();
     }
 
     private static String fixedWord(String tok, Map<String, String[]> table) {
@@ -1246,6 +1534,9 @@ final class AddonText {
             String[] hit = table.get(core);
             if (hit == null) {
                 continue;
+            }
+            if (cut > 0 && ownFirstLetter(tok, cut, hit[0])) {
+                continue;     // كَسَّارَة is not ك + سارة, nor وَلِيّ و + ليه
             }
             String vowelled = hit[0];
             boolean exact = "=".equals(hit[1]);
@@ -1278,13 +1569,32 @@ final class AddonText {
         return tok;
     }
 
+    /** Whether the first {@code cut} letters belong to the word itself: the letter after them is doubled, and is not in {@code hit}. */
+    private static boolean ownFirstLetter(String tok, int cut, String hit) {
+        int i = 0;
+        for (int seen = 0; seen < cut && i < tok.length(); i++) {
+            if (!isMark(tok.charAt(i))) {
+                seen++;
+            }
+        }
+        while (i < tok.length() && isMark(tok.charAt(i))) {
+            i++;
+        }
+        return doubled(tok, i) && !doubled(hit, 0) || hit.equals("لِيه") && tok.indexOf('\u0651') >= 0;
+    }
+
+    private static boolean doubled(String s, int at) {
+        return at + 1 < s.length() && (s.charAt(at + 1) == '\u0651' || at + 2 < s.length() && isMark(s.charAt(at + 1)) && s.charAt(at + 2) == '\u0651');
+    }
+
     private static boolean isMark(char c) {
         return c >= '\u064B' && c <= '\u0652';
     }
 
     // the learned pause model (2.1)
 
-    private static volatile Object[] pauses;      // {Double bias, Map<String, Double> weights} or {} when missing
+    private static volatile PauseModel pauses;
+    private static volatile boolean pausesRead;   // also when the model is missing
     private static final int PAUSE_MIN_WORDS = 3;
     private static final int MAX_RUN = 14;
     private static final Pattern SPACES_SPLIT = Pattern.compile("(\\s+)", UnicodeRegex.FLAG);
@@ -1293,40 +1603,24 @@ final class AddonText {
     private static final Pattern PAUSE_NORM_ALIF = Pattern.compile("[\u0625\u0623\u0622\u0671]");
     private static final Pattern PAUSE_NORM_OTHER = Pattern.compile("[^\u0621-\u064A0-9]");
 
-    @SuppressWarnings("unchecked")
-    private static Object[] pauseModel() {
-        Object[] p = pauses;
-        if (p != null) {
-            return p;
+    /** The model, or null when it is missing. */
+    private static PauseModel pauseModel() {
+        if (pausesRead) {
+            return pauses;
         }
         synchronized (AddonText.class) {
-            if (pauses != null) {
-                return pauses;
-            }
-            Object[] loaded = new Object[0];
-            AssetManager am = assets;
-            if (am != null) {
-                try (InputStream in = am.open("arabic/ar_pauses.tsv");
-                     BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 65536)) {
-                    String first = r.readLine();
-                    if (first != null && first.startsWith("bias\t")) {
-                        double bias = Double.parseDouble(first.substring(5));
-                        Map<String, Double> w = new HashMap<>(90000);
-                        String line;
-                        while ((line = r.readLine()) != null) {
-                            int tab = line.lastIndexOf('\t');
-                            if (tab > 0) {
-                                w.put(line.substring(0, tab), Double.parseDouble(line.substring(tab + 1)));
-                            }
-                        }
-                        loaded = new Object[]{bias, w};
+            if (!pausesRead) {
+                AssetManager am = assets;
+                if (am != null) {
+                    try {
+                        pauses = PauseModel.read(am.open("arabic/ar_pauses.bin"));
+                    } catch (Throwable t) {
+                        Log.e(TAG, "Pause model not loaded", t);
                     }
-                } catch (Throwable t) {
-                    Log.e(TAG, "Pause model not loaded", t);
                 }
+                pausesRead = true;
             }
-            pauses = loaded;
-            return loaded;
+            return pauses;
         }
     }
 
@@ -1359,7 +1653,7 @@ final class AddonText {
     }
 
     /** How well a pause stands after word {@code i}, the higher the better; {@code since}: words since the last pause. */
-    private static double pauseWeight(Map<String, Double> weights, List<String> words, int i, int since) {
+    private static double pauseWeight(PauseModel model, List<String> words, int i, int since) {
         String w = words.get(i);
         String n = words.get(i + 1);
         String p = i > 0 ? words.get(i - 1) : "<s>";
@@ -1369,8 +1663,7 @@ final class AddonText {
                 "r=" + Math.min(words.size() - 1 - i, 6), "nlen=" + Math.min(n.length(), 8)};
         double sum = 0.0;
         for (String f : feats) {
-            Double v = weights.get(f);
-            sum += v != null ? v : 0.0;
+            sum += model.weight(f);
         }
         return sum;
     }
@@ -1381,13 +1674,11 @@ final class AddonText {
      * Where a text without marks that has to be cut is best cut: the end of the word, from {@code from} to {@code to},
      * after which a reader would soonest take a breath; -1 when there is none or the model is missing.
      */
-    @SuppressWarnings("unchecked")
     static int bestBreak(String text, int from, int to) {
-        Object[] model = pauseModel();
-        if (model.length < 2) {
+        PauseModel model = pauseModel();
+        if (model == null) {
             return -1;
         }
-        Map<String, Double> weights = (Map<String, Double>) model[1];
         List<String> words = new ArrayList<>();
         List<Integer> ends = new ArrayList<>();
         Matcher m = NOT_SPACE.matcher(text);
@@ -1403,7 +1694,7 @@ final class AddonText {
             if (end < from || end > to || NO_BREAK_AROUND.contains(words.get(i)) || NO_BREAK_AROUND.contains(words.get(i + 1))) {
                 continue;
             }
-            double z = pauseWeight(weights, words, i, 15);
+            double z = pauseWeight(model, words, i, 15);
             if (best < 0 || z > bestZ) {
                 best = end;
                 bestZ = z;
@@ -1417,19 +1708,16 @@ final class AddonText {
      * punctuation, by the learned model; with {@code longRunBreaks} (bilingual voices) also in any stretch still
      * longer than 14 words.
      */
-    @SuppressWarnings("unchecked")
     private static final java.util.Set<String> NO_BREAK_AROUND = new java.util.HashSet<>(java.util.Arrays.asList("فاصلة", "نقطة"));
 
     static String phraseBreaks(String text, boolean longRunBreaks) {
         if (text == null || text.isEmpty() || !PronunciationRules.on(PronunciationRules.PHRASE_BREAKS)) {
             return text;
         }
-        Object[] model = pauseModel();
-        if (model.length < 2) {
+        PauseModel model = pauseModel();
+        if (model == null) {
             return text;
         }
-        double bias = (Double) model[0];
-        Map<String, Double> weights = (Map<String, Double>) model[1];
         List<String> tokens = splitKeepingSpaces(text);
         List<Integer> idx = new ArrayList<>();
         for (int k = 0; k < tokens.size(); k++) {
@@ -1461,7 +1749,7 @@ final class AddonText {
                 since++;
                 continue;
             }
-            double z = bias + pauseWeight(weights, words, i, since);
+            double z = model.bias + pauseWeight(model, words, i, since);
             zs.put(i, z);
             if (z > threshold && since >= PAUSE_MIN_WORDS && words.size() - 1 - i >= 2) {
                 tokens.set(idx.get(i), pausedAt(tok));

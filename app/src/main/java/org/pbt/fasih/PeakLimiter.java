@@ -17,6 +17,8 @@ public final class PeakLimiter {
     private final double[] needed;     // gain each delayed sample needs
     private int pos;
     private int filled;
+    /** How many of {@link #needed} are below 1: with none, as in nearly all speech, there is nothing to look for. */
+    private int low;
     private double envelope = 1.0;
     private double gain = 1.0;
     /** The gain asked for; {@link #gain} moves to it over about 20 ms instead of jumping. */
@@ -31,6 +33,7 @@ public final class PeakLimiter {
         gainCoeff = 1.0 - Math.exp(-1.0 / (rate * 0.020));
         delay = new double[lookahead];
         needed = new double[lookahead];
+        java.util.Arrays.fill(needed, 1.0);         // a segment shorter than the look-ahead needs nothing: it was muted
     }
 
     /** Linear gain applied before limiting (normalization, boost and volume together). */
@@ -60,6 +63,9 @@ public final class PeakLimiter {
             if (filled < lookahead) {
                 delay[pos] = x;
                 needed[pos] = require;
+                if (require < 1.0) {
+                    low++;
+                }
                 pos = (pos + 1) % lookahead;
                 filled++;
                 continue;
@@ -68,7 +74,13 @@ public final class PeakLimiter {
             double yNeeds = needed[pos];
             delay[pos] = x;
             needed[pos] = require;
-            pos = (pos + 1) % lookahead;
+            if (yNeeds < 1.0) {
+                low--;
+            }
+            if (require < 1.0) {
+                low++;
+            }
+            pos = pos + 1 == lookahead ? 0 : pos + 1;
             out[outCount++] = toShort(y * nextGain(yNeeds));
         }
         if (outCount == out.length) {
@@ -82,9 +94,11 @@ public final class PeakLimiter {
     /** The smallest gain any sample in the window needs; reached instantly, released slowly. */
     private double nextGain(double outgoing) {
         double min = outgoing;
-        for (double n : needed) {
-            if (n < min) {
-                min = n;
+        if (low > 0) {
+            for (double n : needed) {
+                if (n < min) {
+                    min = n;
+                }
             }
         }
         envelope = min < envelope ? min : min + releaseCoeff * (envelope - min);
@@ -99,6 +113,9 @@ public final class PeakLimiter {
             int idx = (start + i) % lookahead;
             double own = needed[idx];
             needed[idx] = 1.0;
+            if (own < 1.0) {
+                low--;
+            }
             out[i] = toShort(delay[idx] * nextGain(own));
         }
         filled = 0;

@@ -956,11 +956,13 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
 	int charix_top = 0;
 
 	short charix[N_TR_SOURCE+4];
-	WORD_TAB words[N_CLAUSE_WORDS];
+	WORD_TAB words[N_CLAUSE_WORDS+32]; // Fasih: room for entries of several words looked up at the end
 	static char voice_change_name[40];
 	int word_count = 0; // index into words
 
-	char sbuf[N_TR_SOURCE];
+	// Fasih: 0s before the clause for the rules that look backwards, and room after it for what its last character adds
+	char sbuf_all[16+N_TR_SOURCE+64];
+	char *const sbuf = sbuf_all + 16;
 
 	int terminator;
 	int tone;
@@ -1053,6 +1055,7 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
 	word_flags = 0;
 	next_word_flags = 0;
 
+	memset(sbuf_all, 0, 16);
 	sbuf[0] = 0;
 	sbuf[1] = ' ';
 	sbuf[2] = ' ';
@@ -1065,7 +1068,7 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
 	words[0].length = CalcWordLength(source_index, charix_top, charix, words, 0);
 
 	int prev_out2;
-	while (!finished && (ix < (int)sizeof(sbuf) - 1)) {
+	while (!finished && (ix < N_TR_SOURCE - 1)) {
 		prev_out2 = prev_out;
 		utf8_in2(&prev_out, &sbuf[ix-1], 1);
 
@@ -1473,9 +1476,10 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
 	}
 
 	tr->clause_end = &sbuf[ix-1];
-	sbuf[ix] = 0;
+	memset(&sbuf[ix], 0, sizeof(sbuf_all) - 16 - ix);
 	words[0].pre_pause = 0; // don't add extra pause at beginning of clause
 	words[word_count].pre_pause = 8;
+	memset(&words[word_count+1], 0, sizeof(words) - (word_count+1)*sizeof(words[0]));
 	if (word_count > 0) {
 		ix = word_count-1;
 		while ((ix > 0) && (IsBracket(sbuf[words[ix].start])))
@@ -1590,7 +1594,7 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
 			for (pw = &number_buf[3]; pw < pn;) {
 				// keep wflags for each part, for FLAG_HYPHEN_AFTER
 				dict_flags = TranslateWord2(tr, pw, &num_wtab[nw++], words[ix].pre_pause);
-				while (*pw++ != ' ')
+				while (*pw != 0 && *pw++ != ' ') // Fasih: a word after the number that is not whole here has no space
 					;
 				words[ix].pre_pause = 0;
 			}
@@ -1627,7 +1631,8 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
 		if (dict_flags & FLAG_SKIPWORDS) {
 			// dictionary indicates skip next word(s)
 			while (dictionary_skipwords > 0) {
-				words[ix+dictionary_skipwords].flags |= FLAG_DELETE_WORD;
+				if (ix+dictionary_skipwords < N_CLAUSE_WORDS) // Fasih: an abbreviation at the end of a very long clause
+					words[ix+dictionary_skipwords].flags |= FLAG_DELETE_WORD;
 				dictionary_skipwords--;
 			}
 		}

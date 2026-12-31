@@ -96,7 +96,8 @@ public class DiacritizeResultActivity extends AppCompatActivity {
             String text = null;
             try (FileInputStream in = new FileInputStream(resultFile(app))) {
                 text = DictionaryManager.readUtf8(in);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.DiacritizeResultActivity", "The result could not be read", t);
             }
             final String loaded = text;
             final List<String> parts = loaded == null ? new ArrayList<>() : split(loaded);

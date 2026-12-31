@@ -7,4 +7,7 @@ public interface SegmentFinishable {
     }
 
     void finishSegment();
+
+    /** The request has more than this piece: a piece that gave no sound would be passed over unnoticed. */
+    boolean isPartOfMore();
 }

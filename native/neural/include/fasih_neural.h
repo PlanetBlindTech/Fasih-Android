@@ -93,6 +93,10 @@ FN_API int fn_text_ids(const fn_engine* e, const char* utf8, int32_t* ids, int m
  * "_" between them and a space between words; names: eSpeak's own names of them, not IPA. How long it is, or a fn_status;
  * what does not fit in `size` bytes is left out. From any thread. */
 FN_API int fn_sounds(const fn_engine* e, const char* language, const char* utf8, int names, char* out, size_t size);
+/* Tiny Voca voices that bring a reader of letters (Hebrew): what each letter is, by its numbers in the file's "letters.alphabet"; the
+ * scores of the consonants, the vowels and the stress, one letter after the other. How many scores a letter has, whether they
+ * fitted in max or not; 0 when fn_cancel stopped it; or an fn_status. */
+FN_API int fn_letters(fn_engine* e, const int32_t* ids, int count, float* out, int max);
 /* Fills p for this voice: its own measured speed, level and pitch are taken into account. */
 FN_API fn_status fn_plan(const fn_engine* e, const fn_wish* w, fn_params* p);
 
@@ -105,6 +109,9 @@ FN_API int fn_text_words(fn_engine* e, const char* utf8, char* out, size_t size)
 /* Phonon voices: takes in the voice's recorded frames ahead of time, so that the first text does not wait for it.
  * Tiny Voca voices: reads the weights in. */
 FN_API fn_status fn_ready(fn_engine* e, int speaker);
+/* A voice that reads letters (Khaled Neural): one letter is held `times` as long, and at least so many frames of the model
+ * at its own pace; from the next text on, until it is called again. utf8 NULL: none, as at first. */
+FN_API fn_status fn_hold_letter(fn_engine* e, const char* utf8, float times, float frames);
 
 /* Phonon voices: a voice from outside the file, as Gradium gives a cloned or designed one ("speaker_wavs"): rows of numbers,
  * one row for each step of its recording, values: how many in all, rows * fn_guest_width. It takes the place of the guest

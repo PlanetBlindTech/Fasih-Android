@@ -99,6 +99,16 @@
                 app:cornerRadius="14dp"
                 style="@style/Widget.Material3.Button.TonalButton" />
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/vp_update"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="52dp"
+                android:layout_marginTop="12dp"
+                android:text="@string/package_update"
+                android:visibility="gone"
+                app:cornerRadius="14dp"
+                style="@style/Widget.Material3.Button" />
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/vp_action"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

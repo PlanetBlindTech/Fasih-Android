@@ -1394,6 +1394,12 @@ namespace fasih_us
       d+=w.spec*std::sqrt(e/std::max(n,1));
       d+=w.quality*x.quality/20.0;
       if(w.melody>0&&x.lf0l>0&&x.lf0r>0) d+=w.melody*std::fabs(0.5*(x.lf0l+x.lf0r)-t.plf0)/T[1].sd[0];   // 3.1
+      if(t.full_voice>0)
+        {
+          const float mid=half_to_float(t.half==1?x.jl[0]:xr[0]), edge=half_to_float(t.half==1?xr[0]:x.jl[0]);
+          d+=14.0*std::max(0.0f,t.full_voice-0.2f-mid)+5.0*std::max(0.0f,t.full_voice-0.8f-edge)+12.0*std::max(0.0f,t.pdur-0.3f-x.logdur);
+        }
+      if(t.whole) d+=12.0*std::max(0.0f,t.pdur-0.2f-x.logdur);
       // A consonant that is both stretched (over 1.4 times the predicted length) and flagged as poor is a sound held
       // and devoiced before a pause; mid-phrase it is heard as an extra vowel (Khaled's مَرْحَبًا as مَرِ... حَبًا): a last resort
       { bool vow=t.phone>=0&&t.phone<int(v.is_vowel.size())&&v.is_vowel[t.phone];
@@ -1499,8 +1505,76 @@ namespace fasih_us
     }
   }
 
-  select_result select_units(const voice& v,const std::vector<target>& T,int64_t exclude_utt,int64_t prev_unit,const std::function<void()>& meanwhile)
+  namespace
   {
+    // Fasih Android 1.3: a short vowel said last (الصبرُ with "sukoon at a pause" off). Speakers hardly say it before a pause,
+    // and the recordings are labelled with it all the same: three in four of Khaled's are nearly silent, and none is in
+    // full voice. It is taken from inside the sentences instead, as long and as loud as there, and dies away at its end.
+    bool last_vowels(const voice& v,std::vector<target>& T)
+    {
+      if(!v.improvements()) return false;
+      for(const char* p: {"aa","ii","uu"}) if(v.phone_id(p)<0) return false;      // an Arabic voice
+      const int pau=v.phone_id("pau"), s[3]={v.phone_id("a"),v.phone_id("i"),v.phone_id("u")}, n=v.phone_id("n");
+      const auto vowel=[&](int p){ return p==s[0]||p==s[1]||p==s[2]; };
+      const auto after=[](const target& t){ return t.half==1?t.neighbour:t.far; };
+      bool any=false;
+      for(size_t k=0;k<T.size();++k)
+        {
+          target& t=T[k];
+          if(t.phone<0) continue;
+          const int next=after(t);
+          bool last=vowel(t.phone)&&next==pau;
+          if(!last&&vowel(t.phone)&&next==n)            // tanween said last (lawEatun, ajalin): its vowel
+            {
+              size_t j=k+1; while(j<T.size()&&T[j].phone==t.phone) ++j;
+              last=j<T.size()&&T[j].phone==n&&after(T[j])==pau;
+            }
+          if(!last&&t.phone==n&&next==pau)              // and its n
+            {
+              size_t j=k; while(j>0&&T[j].phone==n) --j;
+              last=vowel(T[j].phone);
+            }
+          if(!last) continue;
+          const auto& pool=v.candidates(t.phone,t.half,-1);
+          std::vector<float> d,e;
+          for(size_t q=0;q<pool.size();q+=1+pool.size()/2000)
+            {
+              const unit& x=v.units()[pool[q]];
+              if(!v.usable(pool[q])||v.recorded_before_pause(pool[q])) continue;
+              d.push_back(x.logdur); e.push_back(half_to_float(t.half==1?x.jl[0]:v.end_features(x)[0]));
+            }
+          if(d.size()<50) continue;
+          const auto mid=[](std::vector<float>& a){ std::nth_element(a.begin(),a.begin()+a.size()/2,a.end()); return a[a.size()/2]; };
+          const float level=mid(e);
+          t.full_voice=level; t.pdur=std::max(t.pdur,mid(d)+0.2f); t.pspec[0]=std::max(t.pspec[0],level);
+          if(t.half==1&&next==pau) t.neighbour=-1;
+          for(int c=0;c<v.nctx();++c) if(v.ctx_side[c]>0) t.known[c]=false;
+          any=true;
+        }
+      return any;
+    }
+
+    // Fasih Android 1.3: j and ch said last (message, storage; the j of Arabic at a pause): marked, so that a recording in
+    // which they were cut short is not taken for them
+    bool last_affricates(const voice& v,std::vector<target>& T)
+    {
+      if(!v.improvements()) return false;
+      const int pau=v.phone_id("pau"), jh=v.phone_id("jh"), ch=v.phone_id("ch");
+      bool any=false;
+      for(target& t: T)
+        {
+          if(t.phone<0||(t.phone!=jh&&t.phone!=ch)||!t.pred||(t.half==1?t.neighbour:t.far)!=pau) continue;
+          if(size_t(t.phone)<v.is_stop.size()&&v.is_stop[t.phone]) t.whole=any=true;
+        }
+      return any;
+    }
+  }
+
+  select_result select_units(const voice& v,const std::vector<target>& T0,int64_t exclude_utt,int64_t prev_unit,const std::function<void()>& meanwhile)
+  {
+    std::vector<target> with_last(T0);
+    const bool vowels_last=last_vowels(v,with_last), affricates_last=last_affricates(v,with_last);
+    const std::vector<target>& T=vowels_last||affricates_last?with_last:T0;
     const auto& U=v.units();
     const weights& w=v.get_weights();
     select_result res;
@@ -2304,6 +2378,18 @@ namespace fasih_us
         s.buf.resize(B-s.A);
         v.read(s.utt,s.A,B,s.buf.data());
         soften_puffs(v,s,sr);
+        if(v.improvements())
+          for(const auto& e: s.us)
+            {
+              // Fasih Android 1.2: the first of a doubled stop (على الطّاولة) taken from a single one lets go too, with the start
+              // of a vowel behind it: a click in the middle of the stop. Closed, it is silent until the second lets go.
+              const unit& x=U[e.second];
+              if(x.half!=1||v.place[e.second]==PLACE_DOUBLED||x.phone>=v.is_closure.size()||!v.is_closure[x.phone]) continue;
+              const int64_t next=e.first+1<sel.units.size()?sel.units[e.first+1]:-1;
+              if(next<0||U[next].phone!=x.phone||U[next].half!=0) continue;
+              const size_t from=size_t(x.start-s.A), fade=size_t(sr*3/1000);
+              for(size_t j=from;j<s.buf.size();++j) s.buf[j]*=j-from<fade?float(0.5+0.5*std::cos(M_PI*double(j-from)/double(fade))):0.0f;
+            }
         if(!v.has_marks()) continue;
         int64_t la=int64_t(s.a-s.A), lb=int64_t(s.b-s.A), nb=int64_t(s.buf.size());
         int64_t r=std::min<int64_t>(R,(lb-la)/2);
@@ -2619,7 +2705,19 @@ namespace fasih_us
                   const size_t keep=o0+q*fr, die=size_t(sr*ms/1000);
                   for(size_t j=keep;j<out.size();++j){ const double g=j-keep<die?0.5+0.5*std::cos(PI*double(j-keep)/double(die)):0.0; out[j]*=float(g); } };
                 const bool noisy=v.is_noise[last_ph], shut=v.is_stop[last_ph]||v.is_closure[last_ph];
-                if(!noisy&&shut&&nf>=8)
+                const std::string& name=v.phone_name(last_ph);
+                const bool affricate=shut&&(name=="jh"||name=="ch"||name=="j");
+                if(affricate&&nf>=8)
+                  {
+                    // Fasih Android 1.3: j and ch are a stop and then a hiss, and it is by the hiss that they are heard: taken
+                    // for a stop they lost it (message, الحجاج). The hiss is kept until it has faded by itself
+                    const auto e=levels(true);
+                    size_t hi=nf/4; for(size_t q=nf/4;q<nf;++q) if(e[q]>e[hi]) hi=q;
+                    size_t r=nf; for(size_t q=hi+1;q+1<nf&&r==nf;++q) if(e[q]<0.4*e[hi]&&e[q+1]<0.4*e[hi]) r=q;
+                    if(r+8<=nf) let_go(r,15);
+                    else f=std::max<int64_t>(f,std::min<int64_t>(sr*30/1000,int64_t(len)/3));
+                  }
+                else if(!noisy&&shut&&nf>=8)
                   {
                     // a voiced stop: closed, then let go. The release is kept, the vowel after it is not
                     const auto e=levels(true);
@@ -2673,11 +2771,43 @@ namespace fasih_us
                 if(P)
                   {
                     const double L=double(sr*70/1000)+double(S0-S);
-                    const size_t X=P/3; const std::vector<float> period(out.begin()+(S-P),out.begin()+S);
-                    for(size_t j=0;S+j<out.size();++j)
+                    // One period said ten times over is a buzz (الطاولة): the last few of the a take turns, back and forth,
+                    // each laid over the next, and the sound darkens as it dies away.
+                    std::vector<size_t> at{S};
+                    std::vector<double> loud;
+                    while(at.size()<6)
                       {
-                        const float g=j<L?float(0.5+0.5*std::cos(PI*double(j)/L)):0.0f, w=j<X?float(j)/float(X):1.0f;
-                        out[S+j]=(out[S+j]*(1-w)+period[j%P]*w)*g;
+                        const size_t e=at.back(); size_t p=0; double most=0.6;
+                        for(size_t q=P*7/8;q<=P*9/8&&e>=2*q;++q)
+                          {
+                            double xy=0,xx=1e-9,yy=1e-9;
+                            for(size_t j=e-q;j<e;++j) { xy+=double(out[j])*out[j-q]; xx+=double(out[j])*out[j]; yy+=double(out[j-q])*out[j-q]; }
+                            const double c=xy/std::sqrt(xx*yy); if(c>most) { most=c; p=q; }
+                          }
+                        if(!p) break;
+                        double l=1e-9; for(size_t j=e-p;j<e;++j) l+=double(out[j])*out[j];
+                        l=std::sqrt(l/double(p));
+                        if(!loud.empty()&&(l>2.5*loud[0]||l<0.4*loud[0])) break;
+                        loud.push_back(l); at.push_back(e-p);
+                      }
+                    if(at.size()<2) { at.push_back(S-P); loud.assign(1,1.0); }
+                    // at[k], k>0: a mark with a whole period of the a after it, and one before it
+                    std::vector<float> tail(out.size()-S,0.0f);
+                    const int K=int(at.size())-1; int k=1, d=1;
+                    for(size_t t=0;t<tail.size();t+=P)
+                      {
+                        const size_t m=at[k]; const double e=loud[0]/loud[k-1];
+                        for(size_t j=0;j<P&&t+j<tail.size()&&m+j<S;++j) tail[t+j]+=float(out[m+j]*e*(0.5+0.5*std::cos(PI*double(j)/double(P))));
+                        if(t>0) for(size_t j=1;j<P&&j<=m;++j) if(t-j<tail.size()) tail[t-j]+=float(out[m-j]*e*(0.5+0.5*std::cos(PI*double(j)/double(P))));
+                        if(K>1) { if(k+d>K||k+d<1) d=-d; k+=d; }
+                      }
+                    const size_t X=P/3; double y=out[S-1];
+                    for(size_t j=0;j<tail.size();++j)
+                      {
+                        const double part=std::min(1.0,double(j)/L), g=0.5+0.5*std::cos(PI*part), w=j<X?double(j)/double(X):1.0;
+                        const double x=out[S+j]*(1-w)+tail[j]*w;
+                        y+=(x-y)*(1-std::exp(-2*PI*8000.0*std::pow(0.15,part)/sr));
+                        out[S+j]=float((x*(1-part)+y*part)*(part<1?g:0.0));
                       }
                   }
                 else // a creaky or whispered a has no period to go on with
@@ -2685,6 +2815,45 @@ namespace fasih_us
                     const double D=double(sr*40/1000);
                     for(size_t j=0;j<H;++j)
                       out[out.size()-H+j]*=j<D?float(0.5+0.5*std::cos(PI*double(j)/D)):0.0f;
+                  }
+                ext=0; f=1;
+              }
+            // 1.3: after a long a (الصلاة، الحياة) the a is said as it is, and the h is only a trace of breath: it falls to
+            // under half in 30 ms and is gone after 150. A whole h was heavy to the ear, and none left the word open.
+            else if(std::find(sm.long_ta_marbuta.begin(),sm.long_ta_marbuta.end(),lastk)!=sm.long_ta_marbuta.end()&&lastk>=1)
+              {
+                const auto len=[&](size_t k){ const int64_t id=sel.units[k]; return id<0?size_t(0):size_t(v.units()[id].end-v.units()[id].start); };
+                int64_t moved=0;
+                for(size_t m=1;m<=i;++m)
+                  if(mid[m]&&segs[m].us.front().first==lastk)
+                    moved=int64_t(segs[m-1].b)-int64_t(U[last_u[m-1]].end)-int64_t(segs[m].a)+int64_t(U[first_u[m]].start);
+                const size_t H=std::min(out.size(),size_t(std::max<int64_t>(0,int64_t(len(lastk)+len(lastk-1))+moved)));
+                size_t S=out.size()-H;
+                // how much the sound around e repeats itself: near 1 in a vowel, low in a breath
+                const size_t win=size_t(sr*15/1000);
+                const auto voiced=[&](size_t e){
+                  double most=0;
+                  for(size_t p=size_t(sr/250);p<=size_t(sr/70)&&e>=win+p&&e+win<=out.size();++p)
+                    {
+                      double xy=0,xx=1e-9,yy=1e-9;
+                      for(size_t q=e-win;q<e+win;++q) { xy+=double(out[q])*out[q-p]; xx+=double(out[q])*out[q]; yy+=double(out[q-p])*out[q-p]; }
+                      most=std::max(most,xy/std::sqrt(xx*yy));
+                    }
+                  return most; };
+                // an h said with the voice goes on sounding like a vowel, so less of it is left
+                const bool sung=voiced(S+H/2)>0.7&&voiced(S+H*2/3)>0.7;
+                // the breath is heard before the h is marked: the end of the a is breathy already, up to 90 ms of it
+                size_t back=lastk>=3?std::min(size_t(sr*90/1000),(len(lastk-2)+len(lastk-3))*4/10):0;
+                back=std::min(back,S);
+                if(sung) back=std::min(back,size_t(sr*60/1000));
+                else for(size_t j=0;j<=back;j+=size_t(sr*5/1000)) if(voiced(S-j)>0.55) { back=j; break; }
+                S-=back;
+                const size_t all=H+back;
+                const double left=sung?0.3:0.45, D=std::min(double(all),double(sr*150/1000)), R=std::max(1.0,std::min(D/3,double(sr*30/1000)));
+                for(size_t j=0;j<all;++j)
+                  {
+                    const double c=double(j)<D?left*(0.5+0.5*std::cos(PI*double(j)/D)):0.0, r=std::min(1.0,double(j)/R);
+                    out[S+j]*=float((1.0-r)+r*c);
                   }
                 ext=0; f=1;
               }

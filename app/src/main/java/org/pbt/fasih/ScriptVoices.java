@@ -10,7 +10,7 @@ import java.util.Locale;
 
 /**
  * The voices chosen for writing systems that neither the main voice nor the secondary one reads: Cyrillic, Devanagari,
- * Korean, Japanese, Georgian, Greek, Sinhala and Chinese. With such a voice installed its letters are read by it; without one (or with
+ * Korean, Japanese, Georgian, Greek, Sinhala, Chinese, Hebrew, and the others of {@link BilingualSegmenter#BLOCKS}. With such a voice installed its letters are read by it; without one (or with
  * "none") they are announced as text in another language, as always. A writing system has no choice of its own while the
  * secondary voice reads it.
  *
@@ -19,10 +19,28 @@ import java.util.Locale;
  */
 final class ScriptVoices {
     /** The writing systems, by the language that stands for each in {@link BilingualSegmenter#isOfScript}. */
-    private static final String[] SYSTEMS = {"ru", "hi", "ko", "ja", "ka", "el", "si", "zh"};
+    private static final String[] SYSTEMS;
     /** Where the choice for each is kept. */
-    static final String[] KEYS = {"voice_for_cyrillic", "voice_for_devanagari", "voice_for_korean", "voice_for_japanese",
-            "voice_for_georgian", "voice_for_greek", "voice_for_sinhala", "voice_for_chinese"};
+    static final String[] KEYS;
+    private static final String[] OWN_KEYS = {"voice_for_cyrillic", "voice_for_devanagari", "voice_for_korean", "voice_for_japanese",
+            "voice_for_georgian", "voice_for_greek", "voice_for_sinhala", "voice_for_chinese", "voice_for_hebrew"};
+
+    static {
+        String[] own = {"ru", "hi", "ko", "ja", "ka", "el", "si", "zh", "he"};
+        int more = BilingualSegmenter.BLOCKS.length;
+        SYSTEMS = java.util.Arrays.copyOf(own, own.length + more);
+        KEYS = java.util.Arrays.copyOf(OWN_KEYS, own.length + more);
+        for (int i = 0; i < more; i++) {
+            SYSTEMS[own.length + i] = BilingualSegmenter.BLOCKS[i][0];
+            KEYS[own.length + i] = "voice_for_script_" + BilingualSegmenter.BLOCKS[i][0];
+        }
+    }
+
+    /** The language that stands for writing system {@code k}. */
+    static String system(int k) {
+        return SYSTEMS[k];
+    }
+
     private static final int JAPANESE = 3;
     private static final int GREEK = 5;
     private static final int CHINESE = 7;
@@ -40,7 +58,7 @@ final class ScriptVoices {
 
     /** The writing system of a letter, or -1. */
     static int systemOf(char c) {
-        if (c < '\u0370') {
+        if (c < '\u0370' || c >= '\u0600' && c < '\u0900') {      // Latin, and the letters of Arabic
             return -1;
         }
         for (int k = 0; k < SYSTEMS.length; k++) {
@@ -154,6 +172,7 @@ final class ScriptVoices {
 
     /** After an installation: the first voice of a writing system becomes the one that reads it. */
     static void settle(Context context) {
+        SymbolNames.forget();
         if (context == null) {
             return;
         }
@@ -167,6 +186,7 @@ final class ScriptVoices {
 
     /** After {@code deleted} is gone: another voice of the same letters takes its place, if there is one. */
     static void afterDelete(Context context, String deleted) {
+        SymbolNames.forget();
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         for (int k = 0; k < KEYS.length; k++) {
             String saved = prefs.getString(KEYS[k], null);
@@ -338,8 +358,9 @@ final class ScriptVoices {
             }
             return slot(text, voices[k]);
         }
-        // as in English text: a voice chosen for numbers takes them from a sentence that is Arabic
-        boolean digits = !BilingualHelper.numbersHaveVoice(context) || !BilingualSegmenter.hasArabic(text);
+        // a voice chosen for numbers takes them, whatever the language around them; its own sentences stay whole
+        final boolean free = !BilingualHelper.numbersHaveVoice(context);
+        final String numbers = free ? null : VoiceCatalog.resolveEngineVoiceName(context, prefs.getString("voice_for_numbers", AUTO));
         StringBuilder out = new StringBuilder(text.length());
         int done = 0;
         for (int i = 0; i < text.length(); i++) {
@@ -348,6 +369,7 @@ final class ScriptVoices {
                 continue;
             }
             final boolean emoji = anyEmoji && (AUTO.equalsIgnoreCase(emojiVoice) || emojiVoice.equalsIgnoreCase(voices[k]));
+            final boolean digits = free || voices[k].equalsIgnoreCase(numbers) && !BilingualSegmenter.hasArabic(text);
             int from = digits ? numberBefore(text, i, done) : i;
             int end = i;
             while (end < text.length()) {
@@ -367,7 +389,7 @@ final class ScriptVoices {
                         continue;
                     }
                 }
-                if (stops(c, voices, k) || !digits && BilingualSegmenter.isDigit(c) || c == '\u0964' && k != 1) {
+                if (stops(c, voices, k) || !digits && BilingualSegmenter.isDigit(c) || c == '\u0964' && k != 1 && k <= CHINESE + 1) {
                     break;
                 }
                 if (systemOf(c, voices) == k && isDisguisedLatin(text, end, k)) {

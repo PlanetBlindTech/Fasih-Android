@@ -1,4 +1,5 @@
 #include "tashkeel/diacritizer.hpp"
+#include "tashkeel/tash_columns.hpp"
 #include "tashkeel/tash_prefilter.hpp"
 #include "tashkeel/tiny_inflate.hpp"
 
@@ -7,9 +8,22 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
+#include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <limits>
+#include <new>
+#include <shared_mutex>
+#include <system_error>
+#include <utility>
+#include <fstream>
 #include <thread>
+#ifdef TASH_LOAD_TIMING
+#include <chrono>
+#include <cstdio>
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -20,7 +34,13 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
+#endif
+
+#ifdef BARQ_LAB
+#include "tashkeel/lab.hpp"
+namespace tashkeel { thread_local std::vector<LabTok>* g_lab = nullptr; thread_local const float* g_feed = nullptr; thread_local size_t g_feed_left = 0; }
 #endif
 
 namespace tashkeel {
@@ -78,6 +98,55 @@ inline bool is_boundary_cp(uint32_t cp) {
         default:
             return false;
     }
+}
+
+#include "tashkeel/spelling_table.inc"
+#include "tashkeel/quran_table.inc"
+
+// Letters of a word as the Quran table counts them: the hamzas, ى/ي and ة/ه are often written otherwise in quotations.
+inline uint32_t quran_word_hash(const uint8_t* s, size_t n) {
+    uint32_t h = 0x811C9DC5u;
+    for (size_t i = 0; i < n; ++i) {
+        uint8_t c = s[i];
+        switch (c) {
+            case S_ALEF_MADDA: case S_ALEF_HAMZA_A: case S_ALEF_HAMZA_B: case S_ALEF_WASLA: c = S_ALEF; break;
+            case S_ALEF_MAKSURA: case S_YEH_HAMZA: c = S_YEH; break;
+            case S_TEH_MARBUTA: c = S_HEH; break;
+            case S_WAW_HAMZA: c = S_WAW; break;
+            default: break;
+        }
+        h = (h ^ c) * 0x01000193u;
+    }
+    return h;
+}
+
+// Common misspellings that are no other word: فى، التى، الاول، ايضا، الحياه. Returns the change as in SPELLING_ENTRIES,
+// 0 for a word that is left alone. وفى، وهى، يعنى، واحده are words of their own and are not in the table.
+inline uint32_t spelling_repair(const uint8_t* s, size_t n) {
+    if (n < 2 || n > 14) return 0;
+    uint32_t h = 0x811C9DC5u;
+    bool alef = false;
+    for (size_t i = 0; i < n; ++i) {
+        h = (h ^ s[i]) * 0x01000193u;
+        alef |= s[i] == S_ALEF;
+    }
+    const uint8_t last = s[n - 1];
+    if (!alef && last != S_HEH && last != S_ALEF_MAKSURA) return 0;
+    constexpr uint32_t LAST = 64u;
+    if (last == S_ALEF_MAKSURA) {
+        // في، هي، التي، الذي with the letters that may stand before them
+        if (n <= 3 && (n == 2 || s[0] == S_FEH) && (s[n - 2] == S_FEH || s[n - 2] == S_HEH)) return LAST;
+        if ((n == 4 || n == 5) && (s[n - 2] == S_TEH || s[n - 2] == S_THAL) && s[n - 3] == S_LAM &&
+            (n == 4 ? (s[0] == S_ALEF || s[0] == S_LAM)
+                    : (s[1] == S_ALEF && (s[0] == S_WAW || s[0] == S_FEH || s[0] == S_BEH || s[0] == S_KAF)))) return LAST;
+    }
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    const uint32_t b = h >> 24;
+    for (uint32_t i = SPELLING_BUCKETS[b]; i < SPELLING_BUCKETS[b + 1u]; ++i) {
+        if (((SPELLING_ENTRIES[i] ^ h) & 0xFFFFFFu) == 0u) return SPELLING_ENTRIES[i] >> 24;
+    }
+    return 0;
 }
 
 inline bool is_imperf_prefix(uint8_t s) {
@@ -649,10 +718,6 @@ inline uint8_t classify_diptote_surface_with_pre(const uint8_t* s, size_t n, siz
     return 0;
 }
 
-inline bool is_diptote_surface(const uint8_t* s, size_t n, size_t st) {
-    return classify_diptote_surface_with_pre(s, n, st) != 0;
-}
-
 inline uint8_t classify_diptote_stem(const uint8_t* s, size_t n, size_t st, const uint8_t* d) {
     if (n <= st + 2) return 0;
     const size_t sn = n - st;
@@ -1134,23 +1199,49 @@ struct BeamNode {
 
 } // namespace
 
+// Scratch buffers of the calling thread, reachable from outside diacritize_internal(). Both variables are trivially
+// destructible, so an engine that is destroyed after the thread's other thread_locals may still look at them.
+enum class ScratchOp { Destroy, Trim };
+static thread_local void* tls_scratch = nullptr;
+static thread_local void (*tls_scratch_op)(void*, ScratchOp) = nullptr;
+struct ScratchOwner {
+    bool used = false;
+    ~ScratchOwner() { drop(); }
+    static void drop() {
+        void* const p = tls_scratch;
+        tls_scratch = nullptr;
+        if (p) tls_scratch_op(p, ScratchOp::Destroy);
+    }
+};
+static thread_local ScratchOwner tls_scratch_owner;
+static std::atomic<int> g_live_engines{0};
+
+// Threads shared by all batches of one engine. Every batch is a job on the stack of its caller, who works on it too;
+// idle threads join the job that has the fewest helpers.
 struct Diacritizer::WorkerPool {
-    std::mutex busy_mtx;
+    struct Job {
+        const Diacritizer* eng;
+        const std::string* in_lines;
+        std::string* out_lines;
+        size_t count;
+        size_t chunk;
+        const RunOptions* opts;
+        size_t slots;                        // helpers still wanted
+        size_t active = 0;                   // helpers at work
+        std::exception_ptr error = nullptr;
+        std::atomic<size_t> next_idx{0};
+    };
     std::mutex mtx;
     std::condition_variable cv_work;
     std::condition_variable cv_done;
     std::vector<std::thread> workers;
+    std::vector<Job*> jobs;
+    size_t busy = 0;
+    std::atomic<bool> crowded{false};        // more than one batch at the moment
     bool stop = false;
-    uint64_t gen = 0;
-    size_t active_workers = 0;
-    size_t done_workers = 0;
-    const Diacritizer* eng = nullptr;
-    const std::string* in_lines = nullptr;
-    std::string* out_lines = nullptr;
-    size_t count = 0;
-    size_t chunk = 1;
-    RunOptions opts{};
-    std::atomic<size_t> next_idx{0};
+#ifndef _WIN32
+    const pid_t owner = getpid();            // fork() copies this object, but not its threads
+#endif
 
     ~WorkerPool() {
         {
@@ -1163,73 +1254,108 @@ struct Diacritizer::WorkerPool {
         }
     }
 
-    void spawn_one_locked(size_t tid, uint64_t init_gen) {
-        workers.emplace_back([this, tid, init_gen]() {
-            uint64_t my_gen = init_gen;
-            while (true) {
-                {
-                    std::unique_lock<std::mutex> lk(mtx);
-                    cv_work.wait(lk, [&]() { return stop || (gen != my_gen && tid < active_workers); });
-                    if (stop) return;
-                    my_gen = gen;
-                }
-                while (true) {
-                    const size_t s = next_idx.fetch_add(chunk, std::memory_order_relaxed);
-                    if (s >= count) break;
-                    const size_t e = std::min<size_t>(count, s + chunk);
-                    for (size_t i = s; i < e; ++i) {
-                        out_lines[i] = eng->diacritize(in_lines[i].data(), in_lines[i].size(), opts);
-                    }
-                }
-                {
-                    std::lock_guard<std::mutex> lk(mtx);
-                    if (++done_workers == active_workers) {
-                        cv_done.notify_one();
-                    }
-                }
-            }
-        });
+    bool usable() const {
+#ifndef _WIN32
+        return owner == getpid();
+#else
+        return true;
+#endif
     }
 
-    bool run(const Diacritizer* e, const std::string* in_l, std::string* out_l,
+    // Returns early (true) when a helper is needed more by another batch.
+    bool work(Job& j, bool helper) {
+        try {
+            while (true) {
+                if (helper && crowded.load(std::memory_order_relaxed)) {
+                    std::lock_guard<std::mutex> lk(mtx);
+                    const Job* const o = wanted();
+                    if (o && o->active + 2u <= j.active) return true;
+                }
+                const size_t s = j.next_idx.fetch_add(j.chunk, std::memory_order_relaxed);
+                if (s >= j.count) break;
+                const size_t e = std::min<size_t>(j.count, s + j.chunk);
+                for (size_t i = s; i < e; ++i) {
+                    j.out_lines[i] = j.eng->diacritize(j.in_lines[i].data(), j.in_lines[i].size(), *j.opts);
+                }
+            }
+        } catch (...) {
+            j.next_idx.store(j.count, std::memory_order_relaxed);       // nobody starts another line
+            std::lock_guard<std::mutex> lk(mtx);
+            if (!j.error) j.error = std::current_exception();
+        }
+        return false;
+    }
+
+    // The batch with the fewest helpers among those that want more.
+    Job* wanted() const {
+        Job* best = nullptr;
+        for (Job* j : jobs) if (j->slots > 0 && (!best || j->active < best->active)) best = j;
+        return best;
+    }
+
+    void loop() {
+        std::unique_lock<std::mutex> lk(mtx);
+        while (true) {
+            Job* j = nullptr;
+            cv_work.wait(lk, [&]() { return stop || (j = wanted()) != nullptr; });
+            if (stop) return;
+            --j->slots;
+            ++j->active;
+            ++busy;
+            lk.unlock();
+            const bool left = work(*j, true);
+            lk.lock();
+            --busy;
+            if (left && j->next_idx.load(std::memory_order_relaxed) < j->count) ++j->slots;
+            if (--j->active == 0) cv_done.notify_all();
+        }
+    }
+
+    void run(const Diacritizer* e, const std::string* in_l, std::string* out_l,
              size_t n, int nt, size_t chunk_sz, const RunOptions& o) {
-        std::unique_lock<std::mutex> blk(busy_mtx, std::try_to_lock);
-        if (!blk.owns_lock()) return false;
-        const size_t needed_bg = static_cast<size_t>(nt - 1);
+        Job job{e, in_l, out_l, n, chunk_sz, &o, static_cast<size_t>(nt - 1)};
+        const size_t limit = std::max<size_t>(job.slots, std::max(1u, std::thread::hardware_concurrency()) - 1u);
         {
             std::lock_guard<std::mutex> lk(mtx);
-            eng = e;
-            in_lines = in_l;
-            out_lines = out_l;
-            count = n;
-            chunk = chunk_sz;
-            opts = o;
-            next_idx.store(0, std::memory_order_relaxed);
-            done_workers = 0;
-            active_workers = needed_bg;
-            while (workers.size() < needed_bg) {
-                spawn_one_locked(workers.size(), gen);
+            jobs.push_back(&job);
+            crowded.store(jobs.size() > 1u, std::memory_order_relaxed);
+            try {
+                const size_t want = std::min(limit, busy + job.slots);
+                while (workers.size() < want) workers.emplace_back([this]() { loop(); });
+            } catch (...) {
+                // No more threads or memory: the ones that exist, or the caller alone, do the job.
             }
-            ++gen;
         }
         cv_work.notify_all();
-        while (true) {
-            const size_t s = next_idx.fetch_add(chunk_sz, std::memory_order_relaxed);
-            if (s >= n) break;
-            const size_t ed = std::min<size_t>(n, s + chunk_sz);
-            for (size_t i = s; i < ed; ++i) {
-                out_l[i] = e->diacritize(in_l[i].data(), in_l[i].size(), o);
-            }
-        }
+        work(job, false);
         {
             std::unique_lock<std::mutex> lk(mtx);
-            cv_done.wait(lk, [&]() { return done_workers == active_workers; });
+            job.slots = 0;
+            jobs.erase(std::find(jobs.begin(), jobs.end(), &job));
+            crowded.store(jobs.size() > 1u, std::memory_order_relaxed);
+            cv_done.wait(lk, [&]() { return job.active == 0; });
         }
-        return true;
+        if (job.error) std::rethrow_exception(job.error);
     }
 };
 
+Diacritizer::WorkerPool* Diacritizer::worker_pool() const {
+    WorkerPool* cur = pool_.load(std::memory_order_acquire);
+    while (!cur || !cur->usable()) {
+        // After fork() the parent's pool is left alone: its threads do not exist here and cannot be joined.
+        std::unique_ptr<WorkerPool> fresh(new WorkerPool());
+        if (pool_.compare_exchange_strong(cur, fresh.get(), std::memory_order_acq_rel, std::memory_order_acquire)) return fresh.release();
+    }
+    return cur;
+}
+
+void Diacritizer::drop_pool() {
+    WorkerPool* const p = pool_.exchange(nullptr, std::memory_order_acq_rel);
+    if (p && p->usable()) delete p;
+}
+
 Diacritizer::Diacritizer() {
+    g_live_engines.fetch_add(1, std::memory_order_relaxed);
     for (uint32_t i = 0; i < NUM_WEIGHTS; ++i) weights_[i] = DEFAULT_WEIGHTS[i];
     for (uint32_t i = 0; i < NUM_V7_WEIGHTS; ++i) v7_weights_[i] = DEFAULT_V7_WEIGHTS[i];
     for (uint32_t i = 0; i < NUM_V8_WEIGHTS; ++i) v8_weights_[i] = DEFAULT_V8_WEIGHTS[i];
@@ -1237,18 +1363,103 @@ Diacritizer::Diacritizer() {
 }
 
 Diacritizer::~Diacritizer() {
-    {
-        std::lock_guard<std::mutex> lk(pool_mu_);
-        pool_.reset();
-    }
-    unload();
+    drop_pool();
+    unload_model();
+    // The last engine also takes the buffers of this thread with it.
+    if (g_live_engines.fetch_sub(1, std::memory_order_acq_rel) == 1) ScratchOwner::drop();
 }
 
-void Diacritizer::unload() {
-    {
-        std::lock_guard<std::mutex> lk(pool_mu_);
-        pool_.reset();
+namespace {
+// Threads that are always joined. A system that has no thread to give is not an error: the caller does the work itself.
+struct ThreadGroup {
+    std::vector<std::thread> t;
+    ~ThreadGroup() { for (auto& w : t) w.join(); }
+    template <class F> bool spawn(F&& f) {
+        try {
+            t.reserve(t.size() + 1u);
+            t.emplace_back(std::forward<F>(f));
+            return true;
+        } catch (const std::system_error&) {
+        } catch (const std::bad_alloc&) {
+        }
+        return false;
     }
+};
+}
+
+Diacritizer::ImageBuf Diacritizer::alloc_image(size_t bytes, bool huge) {
+#ifdef _WIN32
+    (void)huge;
+    void* p = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!p) throw std::bad_alloc();
+    return ImageBuf(static_cast<uint8_t*>(p), ImageDeleter{bytes});
+#else
+    // 2 MiB alignment lets the kernel back the image with huge pages (fewer faults, fewer TLB misses).
+    constexpr size_t HP = size_t(2) << 20;
+    const size_t len = (bytes + HP - 1u) & ~(HP - 1u);
+    void* raw = mmap(nullptr, len + HP, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) throw std::bad_alloc();
+    const uintptr_t a = reinterpret_cast<uintptr_t>(raw), b = (a + HP - 1u) & ~static_cast<uintptr_t>(HP - 1u);
+    if (b != a) munmap(raw, b - a);
+    if (b + len != a + len + HP) munmap(reinterpret_cast<void*>(b + len), a + HP - b);
+#if defined(MADV_HUGEPAGE) && defined(MADV_NOHUGEPAGE)
+    (void)madvise(reinterpret_cast<void*>(b), len, huge ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
+#endif
+    return ImageBuf(reinterpret_cast<uint8_t*>(b), ImageDeleter{len});
+#endif
+}
+
+void ImageDeleter::operator()(uint8_t* p) const {
+    if (!p) return;
+#ifdef _WIN32
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, bytes);
+#endif
+}
+
+bool Diacritizer::save_unpacked(const std::string& path, std::string* err_msg) const {
+    std::shared_lock<std::shared_mutex> lk(state_mu_);
+    const uint8_t* p = owned_buf_ ? owned_buf_.get() : static_cast<const uint8_t*>(mapped_ptr_);
+    const size_t n = owned_buf_ ? owned_size_ : image_size_;
+    if (!p) {
+        if (err_msg) *err_msg = "No model loaded";
+        return false;
+    }
+    // Written under a temporary name: a full disk must not leave a truncated model, and the target may be the
+    // very file this engine has mapped.
+    const std::string part = path + ".part";
+    const RawImageTrailer tr{TASH_RAW_TRAILER_MAGIC, crc32_ieee(p, n)};
+#ifdef _WIN32
+    auto wide = [](const std::string& u) {
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0);
+        std::vector<wchar_t> w(static_cast<size_t>(std::max(wlen, 0)) + 1u, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, w.data(), wlen);
+        return w;
+    };
+    std::ofstream f(wide(part).data(), std::ios::binary | std::ios::trunc);
+#else
+    std::ofstream f(part, std::ios::binary | std::ios::trunc);
+#endif
+    if (f) f.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n));
+    if (f) f.write(reinterpret_cast<const char*>(&tr), sizeof(tr));
+    if (f) f.close();
+    bool ok = static_cast<bool>(f);
+#ifdef _WIN32
+    ok = ok && MoveFileExW(wide(part).data(), wide(path).data(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if (!ok) (void)DeleteFileW(wide(part).data());
+#else
+    ok = ok && std::rename(part.c_str(), path.c_str()) == 0;
+    if (!ok) (void)::unlink(part.c_str());
+#endif
+    if (!ok) {
+        if (err_msg) *err_msg = "Failed to write " + path;
+        return false;
+    }
+    return true;
+}
+
+void Diacritizer::release_mapping() {
 #ifdef _WIN32
     if (mapped_ptr_) {
         UnmapViewOfFile(mapped_ptr_);
@@ -1270,6 +1481,16 @@ void Diacritizer::unload() {
         mapped_size_ = 0;
     }
 #endif
+}
+
+void Diacritizer::unload() {
+    drop_pool();
+    std::unique_lock<std::shared_mutex> lk(state_mu_);
+    unload_model();
+}
+
+void Diacritizer::unload_model() {
+    release_mapping();
     owned_buf_.reset();
     owned_size_ = 0;
     is_v3_ = false;
@@ -1318,8 +1539,32 @@ void Diacritizer::unload() {
     bump_cache_epoch();
 }
 
+#ifdef TASH_LOAD_TIMING
+#define TASH_T(name) do { const auto t1_ = std::chrono::steady_clock::now(); std::fprintf(stderr, "T %-10s %.2f\n", name, std::chrono::duration<double, std::milli>(t1_ - t0_).count()); t0_ = std::chrono::steady_clock::now(); } while (0)
+#else
+#define TASH_T(name) ((void)0)
+#endif
+
 bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
-    unload();
+    drop_pool();
+    std::unique_lock<std::shared_mutex> lk(state_mu_);
+    try {
+        return load_model(model_path, err_msg);
+    } catch (const std::bad_alloc&) {
+        unload_model();
+        if (err_msg) *err_msg = "Out of memory while loading the model";
+    } catch (const std::exception& e) {
+        unload_model();
+        if (err_msg) *err_msg = std::string("Failed to load the model: ") + e.what();
+    }
+    return false;
+}
+
+bool Diacritizer::load_model(const std::string& model_path, std::string* err_msg) {
+#ifdef TASH_LOAD_TIMING
+    auto t0_ = std::chrono::steady_clock::now();
+#endif
+    unload_model();
 #ifdef _WIN32
     // UTF-8 path -> UTF-16, so folders with non-ASCII names (an Arabic Windows user name) open too.
     int wlen = MultiByteToWideChar(CP_UTF8, 0, model_path.c_str(), -1, nullptr, 0);
@@ -1383,6 +1628,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
     mapped_size_ = fsize;
     const auto* base = static_cast<const uint8_t*>(ptr);
     bool verify_crc = false;
+    bool core2_ready = false;
     uint32_t expected_crc = 0;
     std::atomic<uint32_t> computed_crc{0};
     std::thread crc_thread;
@@ -1395,7 +1641,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
     } crc_guard{crc_thread};
     auto fail_load = [&](const char* msg) -> bool {
         join_crc();
-        unload();
+        unload_model();
         if (err_msg) *err_msg = msg;
         return false;
     };
@@ -1405,16 +1651,18 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         if ((ch->method != TASH_COMP_DEFLATE &&
              ch->method != TASH_COMP_DEFLATE_PF &&
              ch->method != TASH_COMP_DEFLATE_PF_MT &&
-             ch->method != TASH_COMP_DEFLATE_PF_PAR) ||
+             ch->method != TASH_COMP_DEFLATE_PF_PAR &&
+             ch->method != TASH_COMP_COLUMNS) ||
             ch->uncompressed_size < sizeof(FileHeader) ||
             ch->uncompressed_size > (512u << 20)) {
             return fail_load("Invalid compressed model header");
         }
         const size_t decomp_sz = ch->uncompressed_size;
+        bool file_verified = false;
         expected_crc = ch->crc32;
-        std::unique_ptr<uint8_t[]> decomp;
+        ImageBuf decomp;
         if (ch->method == TASH_COMP_DEFLATE) {
-            decomp.reset(new uint8_t[decomp_sz]);
+            decomp = alloc_image(decomp_sz);
             size_t written = 0;
             bool ok = tiny_inflate_raw(
                 base + sizeof(CompressedFileHeader),
@@ -1423,7 +1671,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             if (!ok || written != decomp_sz) {
                 return fail_load("Failed to decompress model payload");
             }
-            unload();
+            unload_model();
         } else if (ch->method == TASH_COMP_DEFLATE_PF) {
             const size_t pf_cap = decomp_sz + 65536u;
             std::unique_ptr<uint8_t[]> pf_buf(new uint8_t[pf_cap]);
@@ -1435,8 +1683,8 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             if (!ok || written == 0) {
                 return fail_load("Failed to decompress model payload");
             }
-            unload();
-            decomp.reset(new uint8_t[decomp_sz]);
+            unload_model();
+            decomp = alloc_image(decomp_sz);
             if (!unfilter_tash_image(pf_buf.get(), written, decomp.get(), decomp_sz)) {
                 return fail_load("Failed to unfilter model payload");
             }
@@ -1486,26 +1734,195 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
                     all_ok.store(false, std::memory_order_relaxed);
                 }
             };
-            if (num_chunks > 1u) {
-                std::vector<std::thread> workers;
-                workers.reserve(num_chunks - 1u);
+            {
+                ThreadGroup workers;
                 for (uint32_t c = 1u; c < num_chunks; ++c) {
-                    workers.emplace_back(inflate_chunk, c);
+                    if (!workers.spawn([&inflate_chunk, c]() { inflate_chunk(c); })) inflate_chunk(c);
                 }
-                inflate_chunk(0u);
-                for (auto& w : workers) w.join();
-            } else {
                 inflate_chunk(0u);
             }
             if (!all_ok.load(std::memory_order_relaxed)) {
                 return fail_load("Failed to parallel-decompress model payload");
             }
-            unload();
-            decomp.reset(new uint8_t[decomp_sz]);
+            unload_model();
+            decomp = alloc_image(decomp_sz);
             if (!unfilter_tash_image(pf_buf.get(), static_cast<size_t>(total_pf), decomp.get(), decomp_sz)) {
                 return fail_load("Failed to unfilter model payload");
             }
             pf_buf.reset();
+        } else if (ch->method == TASH_COMP_COLUMNS) {
+            // Section 0 restores the headers; the others are decoded in place by a small pool, in file order
+            // (shared models first, then the largest sections).
+            const uint32_t n_sec = ch->flags;
+            const size_t hdr_bytes = sizeof(CompressedFileHeader) + static_cast<size_t>(n_sec) * sizeof(CompressedChunkEntry);
+            if (n_sec < 3u || n_sec > 128u || hdr_bytes + 4u > fsize) {
+                return fail_load("Invalid section table in compact model");
+            }
+            CompressedChunkEntry sec[128]{};     // uncomp_size holds the section kind
+            std::memcpy(sec, base + sizeof(CompressedFileHeader), static_cast<size_t>(n_sec) * sizeof(CompressedChunkEntry));
+            size_t sec_off[128]{};
+            uint64_t pos = hdr_bytes;
+            uint32_t seen = 0;
+            for (uint32_t c = 0; c < n_sec; ++c) {
+                sec_off[c] = static_cast<size_t>(pos);
+                pos += sec[c].comp_size;
+                seen |= 1u << (sec[c].uncomp_size & 31u);
+                // A task may only wait for sections before it: words for the tries, tries for both models.
+                const uint32_t kind = sec[c].uncomp_size;
+                auto before = [&](uint32_t k) { return (seen & (1u << k)) != 0u; };
+                const bool order_ok = (kind != tc::SK_WORDS || before(tc::SK_FST)) &&
+                                      (kind != tc::SK_CBG || before(tc::SK_CMODEL)) &&
+                                      (kind != tc::SK_FMODEL || before(tc::SK_WMODEL)) &&
+                                      (kind != tc::SK_FST || (before(tc::SK_FMODEL) && !before(tc::SK_WORDS)));
+                if (sec[c].comp_size == 0u || pos + 4u > fsize || sec[c].uncomp_size > tc::SK_READ || !order_ok) {
+                    return fail_load("Compact model sections exceed file bounds");
+                }
+            }
+            if (pos + 4u != fsize || sec[0].uncomp_size != tc::SK_TPF ) {
+                return fail_load("Invalid section layout in compact model");
+            }
+            uint8_t* img = nullptr;
+            tc::SharedModels shared;
+            for (uint32_t c = 1; c < n_sec; ++c) {
+                shared.streams += static_cast<uint32_t>(sec[c].uncomp_size == tc::SK_CBG);
+                shared.val_left += static_cast<uint32_t>(sec[c].uncomp_size == tc::SK_WORDS);
+                shared.fst_parts += static_cast<uint32_t>(sec[c].uncomp_size == tc::SK_FST);
+            }
+            std::atomic<uint32_t> next_sec{1u};
+            // Every task checks its own section just before decoding it: the bytes are read from memory only once.
+            // crc(A||B) = shift(crc(A), |B|) ^ crc(B), so the parts can be added up in any order.
+            std::atomic<uint32_t> crc_sum{0u};
+            auto add_crc = [&](size_t from, size_t to) { crc_sum.fetch_xor(crc32_combine(crc32_ieee(base + from, to - from), 0u, fsize - 4u - to), std::memory_order_relaxed); };
+            // Pages of the file that nobody reads any more leave the working set at once.
+            auto forget = [&](size_t from, size_t to) {
+                const uintptr_t P = 16384u, a = (reinterpret_cast<uintptr_t>(base + from) + P - 1u) & ~(P - 1u), b = reinterpret_cast<uintptr_t>(base + to) & ~(P - 1u);
+                if (b < a + 2u * P) return;
+#ifdef _WIN32
+                (void)VirtualUnlock(reinterpret_cast<void*>(a), b - a);      // on pages that are not locked: removes them from the working set
+#else
+                (void)madvise(reinterpret_cast<void*>(a), b - a, MADV_DONTNEED);
+#endif
+            };
+            // The evaluation layout of the core2 trees is built here as well, next to the other tasks.
+            auto prepare_core2 = [&](const uint8_t* src, const uint8_t* image) -> bool {
+                uint32_t which = 0;
+                std::memcpy(&which, src, 4);
+                if (which != 2u) return true;
+                FileHeaderV9 h{};
+                std::memcpy(&h, image, sizeof(h));
+                if (h.base.v8_flags & V8F_CORE2_V5_4B) core2_ready = core2_trees_.init(image + h.base.core2_trees_offset, h.base.core2_trees_size, 2, false);
+                return true;
+            };
+#ifdef TASH_LOAD_TIMING
+            const char* const tv = std::getenv("TASH_TOUCH");
+            const int touch_mode = tv ? std::atoi(tv) : 15;
+#else
+            constexpr int touch_mode = 15;
+#endif
+            constexpr size_t SCRATCH = size_t(1) << 20, SCRATCH_KEEP = size_t(256) << 10;
+            uint32_t stored = 0;
+            std::memcpy(&stored, base + fsize - 4u, 4);
+            // The file is unmapped and most of the scratch returned while the last tasks run, not after them.
+            std::atomic<uint32_t> src_left{n_sec - 1u};
+            auto drop_scratch = [&](uint8_t* own) {
+                tc::arena().adopt(own, SCRATCH_KEEP);
+#ifdef _WIN32
+                VirtualFree(own + SCRATCH_KEEP, SCRATCH - SCRATCH_KEEP, MEM_DECOMMIT);
+#endif
+            };
+            // Tasks: the sections in file order, then the layout of the core bigram table.
+            const uint32_t n_merge = shared.streams ? tc::CBG_PARTS : 0u;
+            auto worker_fn = [&](uint8_t* own) noexcept {
+                try { for (;;) {
+                    const uint32_t c = next_sec.fetch_add(1u, std::memory_order_relaxed);
+                    if (c >= n_sec + n_merge || shared.failed.load(std::memory_order_relaxed)) break;
+                    bool ok = true;
+                    if (c >= n_sec && own && (touch_mode & 4)) { drop_scratch(own); own = nullptr; }
+#ifdef TASH_LOAD_TIMING
+                    struct Trace { std::chrono::steady_clock::time_point t0, a; uint32_t c, k; ~Trace() { const auto b = std::chrono::steady_clock::now(); auto ms = [&](std::chrono::steady_clock::time_point x) { return std::chrono::duration<double, std::milli>(x - t0).count(); }; std::fprintf(stderr, "K %5zu task %2u kind %2u  %6.2f .. %6.2f  (%5.2f) scratch %5zu KB\n", std::hash<std::thread::id>()(std::this_thread::get_id()) % 100000u, c, k, ms(a), ms(b), ms(b) - ms(a), tc::arena().high >> 10); tc::arena().high = 0; } } trace{t0_, std::chrono::steady_clock::now(), c, c < n_sec ? sec[c].uncomp_size : 99u};
+#endif
+                    if (c < n_sec) {
+                        add_crc(sec_off[c], sec_off[c] + sec[c].comp_size);
+                        ok = tc::decode_section(sec[c].uncomp_size, base + sec_off[c], sec[c].comp_size, img, decomp_sz, &shared);
+                        if (ok && sec[c].uncomp_size == tc::SK_TREES) ok = prepare_core2(base + sec_off[c], img);
+                        if (touch_mode & 8) forget(sec_off[c], sec_off[c] + sec[c].comp_size);
+                    } else {
+                        ok = shared.cbg_merge(c - n_sec);
+                    }
+                    if (!ok) shared.failed.store(true, std::memory_order_relaxed);
+                    else if (c < n_sec && src_left.fetch_sub(1u, std::memory_order_acq_rel) == 1u && (touch_mode & 4)) release_mapping();
+                } } catch (...) { shared.failed.store(true, std::memory_order_relaxed); }
+            };
+            const uint32_t hc = std::max(2u, std::thread::hardware_concurrency());
+            uint32_t n_workers = std::min<uint32_t>(std::min<uint32_t>(8u, hc), n_sec - 1u);
+#ifdef TASH_LOAD_TIMING
+            if (const char* const v = std::getenv("TASH_THREADS")) n_workers = std::min(n_workers, static_cast<uint32_t>(std::max(1, std::atoi(v))));
+#endif
+            // The threads start first: waking them takes longer than decoding the header.
+            struct Pool {
+                std::atomic<int> go{0};              // 1 = work, -1 = leave
+                std::vector<std::thread> t;
+                ~Pool() { int z = 0; go.compare_exchange_strong(z, -1); for (auto& w : t) w.join(); }
+            };
+            {
+                Pool pool;
+                pool.t.reserve(n_workers);
+                // Scratch of all workers in one block, followed by room for the bucket numbers of the bigrams.
+                ImageBuf scratch;
+                try {
+                    for (uint32_t wi = 1u; wi < n_workers; ++wi) pool.t.emplace_back([&, wi]() noexcept {
+                        int g = 0;
+                        tc::Backoff pause;
+                        while ((g = pool.go.load(std::memory_order_acquire)) == 0) pause();
+                        if (g < 0) return;
+                        tc::arena().adopt(scratch.get() + SCRATCH * wi, SCRATCH);
+                        worker_fn(scratch.get() + SCRATCH * wi);
+                        tc::arena().free_all();
+                    });
+                } catch (const std::system_error&) {
+                    n_workers = static_cast<uint32_t>(pool.t.size()) + 1u;      // the system gives no more threads
+                }
+                decomp = alloc_image(decomp_sz);
+                img = decomp.get();
+                const size_t pool_b = std::min<size_t>(decomp_sz / 16u, size_t(4) << 20);
+                scratch = alloc_image(SCRATCH * n_workers + pool_b, false);
+                shared.pool = reinterpret_cast<uint16_t*>(scratch.get() + SCRATCH * n_workers);
+                shared.pool_n = TASH_TC_ARENA_BLOCK > 1u ? pool_b / sizeof(uint16_t) : 0u;
+                tc::arena().adopt(scratch.get(), SCRATCH);
+                if (!tc::decode_section(tc::SK_TPF, base + sec_off[0], sec[0].comp_size, img, decomp_sz, nullptr)) {
+                    shared.failed.store(true, std::memory_order_relaxed);
+                }
+                add_crc(0u, sec_off[1]);
+                pool.go.store(1, std::memory_order_release);
+#ifdef _WIN32
+                // First touches are serialised by a lock of the process; one thread doing them all in a row is far
+                // cheaper than eight threads queueing. The pages may be in use already, hence the atomic no-op.
+                // (compare-exchange, because compilers drop a fetch_or(0))
+                auto touch = [](uint8_t* p, size_t n) {
+                    for (size_t i = 0; i < n; i += 4096u) { uint8_t z = 0; reinterpret_cast<std::atomic<uint8_t>*>(p + i)->compare_exchange_strong(z, 0, std::memory_order_relaxed); }
+                };
+                if (touch_mode & 1) touch(img, decomp_sz);
+                if (touch_mode & 2) for (uint32_t wi = 0; wi < n_workers; ++wi) touch(scratch.get() + SCRATCH * wi, size_t(256) << 10);
+                TASH_T("touch");
+#endif
+                worker_fn(scratch.get());
+                TASH_T("tasks");
+                for (auto& w : pool.t) w.join();
+                pool.t.clear();
+                tc::arena().free_all();
+                TASH_T("workers");
+            }
+            TASH_T("join");
+            if (shared.failed.load(std::memory_order_relaxed)) {
+                return fail_load("Failed to decode compact model");
+            }
+            const uint32_t crc = crc_sum.load(std::memory_order_relaxed);
+            if (crc != stored) {
+                return fail_load("Failed to verify model checksum");
+            }
+            file_verified = true;
+            release_mapping();
+            TASH_T("unmap");
         } else {
             const uint32_t num_chunks = ch->flags;
             if (num_chunks == 0 || num_chunks > 32u) {
@@ -1537,7 +1954,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             if (hdr_bytes + total_comp != fsize) {
                 return fail_load("Parallel-stream payload size mismatch");
             }
-            decomp.reset(new uint8_t[decomp_sz]());
+            decomp = alloc_image(decomp_sz);
             {
                 std::unique_ptr<uint8_t[]> c0_buf(new uint8_t[chunks[0].uncomp_size]);
                 size_t w0 = 0;
@@ -1553,7 +1970,8 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
                 std::atomic<bool> all_ok{true};
                 const uint32_t n_workers = std::min<uint32_t>(4u, num_chunks - 1u);
                 auto worker_fn = [&]() {
-                    std::unique_ptr<uint8_t[]> scratch(new uint8_t[max_worker_uncomp]);
+                    std::unique_ptr<uint8_t[]> scratch(new (std::nothrow) uint8_t[max_worker_uncomp]);
+                    if (!scratch) all_ok.store(false, std::memory_order_relaxed);
                     while (all_ok.load(std::memory_order_relaxed)) {
                         const uint32_t c = next_chunk.fetch_add(1u, std::memory_order_relaxed);
                         if (c >= num_chunks) break;
@@ -1571,31 +1989,57 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
                         }
                     }
                 };
-                if (n_workers > 1u) {
-                    std::vector<std::thread> workers;
-                    workers.reserve(n_workers - 1u);
-                    for (uint32_t wi = 1u; wi < n_workers; ++wi) {
-                        workers.emplace_back(worker_fn);
-                    }
-                    worker_fn();
-                    for (auto& w : workers) w.join();
-                } else {
+                {
+                    ThreadGroup workers;
+                    for (uint32_t wi = 1u; wi < n_workers && workers.spawn(worker_fn); ++wi) {}
                     worker_fn();
                 }
                 if (!all_ok.load(std::memory_order_relaxed)) {
                     return fail_load("Failed to parallel-decode parallel-stream model");
                 }
             }
-            unload();
+            unload_model();
         }
+        TASH_T("decode");
         owned_buf_ = std::move(decomp);
         owned_size_ = decomp_sz;
         base = owned_buf_.get();
         fsize = owned_size_;
-        verify_crc = true;
-        crc_thread = std::thread([base, fsize, &computed_crc]() {
-            computed_crc.store(crc32_ieee(base, fsize), std::memory_order_release);
-        });
+#ifdef TASH_VERIFY_IMAGE
+        file_verified = false;       // test builds also check the CRC of the reconstructed image
+#endif
+        verify_crc = !file_verified;
+    } else if (fsize >= sizeof(FileHeader) + sizeof(RawImageTrailer)) {
+        // An unpacked image written by save_unpacked() ends with its checksum.
+        RawImageTrailer tr;
+        std::memcpy(&tr, base + fsize - sizeof(tr), sizeof(tr));
+        if (tr.magic == TASH_RAW_TRAILER_MAGIC) {
+            fsize -= sizeof(tr);
+            expected_crc = tr.crc32;
+            verify_crc = true;
+        }
+    }
+    image_size_ = fsize;
+    if (verify_crc) {
+        auto check = [base, fsize, &computed_crc]() {
+            const uint32_t NP = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+            const size_t part = (fsize / NP) & ~size_t(63);
+            uint32_t c[8] = {};
+            auto run = [&](uint32_t i) { c[i] = crc32_ieee(base + part * i, i + 1u == NP ? fsize - part * i : part); };
+            {
+                ThreadGroup th;
+                for (uint32_t i = 1; i < NP; ++i) if (!th.spawn([&run, i]() { run(i); })) run(i);
+                run(0);
+            }
+            uint32_t r = c[0];
+            for (uint32_t i = 1; i < NP; ++i) r = crc32_combine(r, c[i], i + 1u == NP ? fsize - part * i : part);
+            computed_crc.store(r, std::memory_order_release);
+        };
+        try {
+            crc_thread = std::thread(check);
+        } catch (const std::system_error&) {
+            check();
+        }
     }
     const auto* hdr2 = reinterpret_cast<const FileHeader*>(base);
     if (hdr2->magic != TASH_MAGIC ||
@@ -1817,7 +2261,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             }
             if (hdr8->core2_trees_size > 0) {
                 uint8_t c2_mode = (hdr8->v8_flags & V8F_CORE2_V5_4B) ? 2 : 0;
-                core2_trees_.init(base + hdr8->core2_trees_offset, hdr8->core2_trees_size, c2_mode, false);
+                if (!core2_ready) core2_trees_.init(base + hdr8->core2_trees_offset, hdr8->core2_trees_size, c2_mode, false);
                 core2_feat_count_ = static_cast<uint8_t>(hdr8->core2_feat_count ? hdr8->core2_feat_count : CORE2_NUM_FEATURES);
             }
             if (hdr8->v8_weights_count > 0) {
@@ -1825,6 +2269,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
                 for (uint32_t i = 0; i < hdr8->v8_weights_count && i < NUM_V8_WEIGHTS; ++i) v8_weights_[i] = w8[i];
             }
         }
+        TASH_T("bind");
         for (uint32_t i = 0; i < NUM_V9_WEIGHTS; ++i) v9_weights_[i] = DEFAULT_V9_WEIGHTS[i];
         if (hdr9) {
             v9_flags_ = hdr9->v9_flags;
@@ -1838,7 +2283,9 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         rebuild_trans_scaled();
         rebuild_trans3_scaled();
         (void)particle_map();
+        TASH_T("tables");
         join_crc();
+        TASH_T("crc");
         if (verify_crc && computed_crc.load(std::memory_order_acquire) != expected_crc) {
             return fail_load("Failed to verify model checksum");
         }
@@ -3143,6 +3590,171 @@ bool Diacritizer::analyze_morph(Ctx& ctx, Token& tok, bool restore_spelling) con
     return tok.cand_count > start_count;
 }
 
+// A word outside the lexicon that is made of known ones: two words written together (مايجري، عبدالملك), or another person
+// or number of a known verb (سيتوغلون from يتوغل، استقبلتا from استقبل). The marks come from the known word.
+bool Diacritizer::derive_unknown(Ctx& ctx, Token& tok) const {
+    const uint8_t* s = &ctx.syms[tok.off];
+    const size_t n = tok.n;
+    if (n < 5 || n >= MAX_WORD_LEN) return false;
+    const uint32_t first = tok.cand_count;
+    auto known = [&](const uint8_t* w, size_t len) -> uint32_t {
+        const uint32_t id = len >= 2 ? fst_lookup(w, len) : UINT32_MAX;
+        return id < vocab_count_ && meta_word_len(id) == len ? id : UINT32_MAX;
+    };
+    // f(marks, score) for every reading of a word, the marks without its last letter's in d[0..len-2] and that one in d[len-1]
+    auto readings = [&](uint32_t id, size_t len, auto&& f) {
+        uint8_t d[MAX_WORD_LEN];
+        const uint32_t cs = meta_cand_start(id);
+        const uint32_t cnt = std::min<uint32_t>(meta_cand_count(id), MAX_STEM_CANDS);
+        for (uint32_t i = 0; i < cnt; ++i) {
+            const WordCandidate wc = read_cand(cs + i);
+            for (size_t k = 0; k + 1 < len; ++k) d[k] = read_core_diac(wc.core_offset, k);
+            d[len - 1] = wc.ending_id;
+            f(d, wc.log_prob);
+        }
+    };
+    auto add = [&](const uint8_t* d, int32_t log_prob, int32_t pen, uint8_t noun, size_t before_pronoun) {
+        if (tok.cand_count - first >= MAX_CANDS) return;
+        for (uint32_t k = first; k < tok.cand_count; ++k) {
+            const uint8_t* e = ctx.cands[tok.cand_begin + k].diac;      // the same but for a written or unwritten sukun
+            size_t i = 0;
+            while (i < n && (e[i] == DIAC_SUKUN ? DIAC_NONE : e[i]) == (d[i] == DIAC_SUKUN ? DIAC_NONE : d[i])) ++i;
+            if (i == n) return;
+        }
+        Cand c;
+        std::memset(c.diac, 0, sizeof(c.diac));
+        std::memcpy(c.diac, d, n);
+        c.flags = before_pronoun ? CF_SUFFIX : 0;
+        c.case_pos = static_cast<uint8_t>(before_pronoun ? before_pronoun - 1 : n - 1);
+        c.repl_pos = 255;
+        c.repl_sym = 0;
+        c.emis = static_cast<int32_t>((static_cast<int64_t>(log_prob) * weights_[W_LEX]) / 1000) - weights_[W_SUFFIX_PEN] - pen;
+        finalize_cand(c, s, n, tok.si, noun);
+        ctx.cands.push_back(c);
+        ++tok.cand_count;
+    };
+    uint8_t d[MAX_WORD_LEN];
+
+    // two words without the space
+    const size_t w0 = (s[0] == S_WAW || s[0] == S_FEH) ? 1 : 0;
+    for (size_t k = 2; k + 2 <= n && tok.cand_count == first; ++k) {
+        const uint8_t* b = s + k;
+        const size_t bl = n - k;
+        const bool closed = s[k - 1] == S_TEH_MARBUTA || s[k - 1] == S_ALEF_MAKSURA;   // these end a word
+        const bool article = bl >= 4 && b[0] == S_ALEF && b[1] == S_LAM && k >= 3;
+        const bool no_verb = k == w0 + 2 && (s[w0] == S_MEEM || s[w0] == S_LAM) && s[w0 + 1] == S_ALEF && bl >= 4 && is_imperf_prefix(b[0]);
+        if (!closed && !article && !no_verb) continue;
+        const uint32_t ia = known(s, k), ib = known(b, bl);
+        if (ia == UINT32_MAX || ib == UINT32_MAX) continue;
+        bool done = false;
+        readings(ia, k, [&](const uint8_t* m, int32_t) { if (!done) { std::memcpy(d, m, k); done = true; } });
+        if (!done) continue;
+        if (k == 3 && article && s[0] == S_AIN && s[1] == S_BEH && s[2] == S_DAL) {        // عبدالملك
+            d[0] = DIAC_FATHA; d[1] = DIAC_SUKUN; d[2] = DIAC_KASRA;
+        } else if (b[0] == S_ALEF && d[k - 1] == DIAC_SUKUN) {
+            d[k - 1] = DIAC_KASRA;
+        }
+        readings(ib, bl, [&](const uint8_t* m, int32_t lp) { std::memcpy(d + k, m, bl); add(d, lp, 0, 1, 0); });
+    }
+    if (tok.cand_count > first) return true;
+
+    struct End { uint8_t len, sym[3], diac[3]; };
+    static const End PRON[] = {
+        {0, {0, 0, 0}, {0, 0, 0}},
+        {3, {S_HEH, S_MEEM, S_ALEF}, {DIAC_DAMMA, DIAC_FATHA, DIAC_NONE}},
+        {2, {S_HEH, S_ALEF, 0}, {DIAC_FATHA, DIAC_NONE, 0}},
+        {2, {S_HEH, S_MEEM, 0}, {DIAC_DAMMA, DIAC_SUKUN, 0}},
+        {2, {S_HEH, S_NOON, 0}, {DIAC_DAMMA, DIAC_SHADDA_FATHA, 0}},
+        {2, {S_KAF, S_MEEM, 0}, {DIAC_DAMMA, DIAC_SUKUN, 0}},
+        {2, {S_NOON, S_ALEF, 0}, {DIAC_FATHA, DIAC_NONE, 0}},
+        {2, {S_NOON, S_YEH, 0}, {DIAC_KASRA, DIAC_NONE, 0}},
+        {1, {S_HEH, 0, 0}, {DIAC_DAMMA, 0, 0}},
+        {1, {S_KAF, 0, 0}, {DIAC_FATHA, 0, 0}},
+    };
+    // before: the vowel of the verb's last letter; pron: 0 only at the end of the word, 1 only before a pronoun, 2 both
+    struct Subject { uint8_t len, sym[3], diac[3], before, pron; int16_t pen; };
+    static const Subject PRESENT[] = {
+        {0, {0, 0, 0}, {0, 0, 0}, 0, 2, 0},
+        {2, {S_WAW, S_NOON, 0}, {DIAC_NONE, DIAC_FATHA, 0}, DIAC_DAMMA, 2, 100},
+        {2, {S_WAW, S_ALEF, 0}, {DIAC_NONE, DIAC_NONE, 0}, DIAC_DAMMA, 0, 100},
+        {1, {S_WAW, 0, 0}, {DIAC_NONE, 0, 0}, DIAC_DAMMA, 1, 100},
+        {2, {S_ALEF, S_NOON, 0}, {DIAC_NONE, DIAC_KASRA, 0}, DIAC_FATHA, 2, 100},
+        {1, {S_ALEF, 0, 0}, {DIAC_NONE, 0, 0}, DIAC_FATHA, 2, 100},
+        {2, {S_YEH, S_NOON, 0}, {DIAC_NONE, DIAC_FATHA, 0}, DIAC_KASRA, 2, 100},
+        {1, {S_YEH, 0, 0}, {DIAC_NONE, 0, 0}, DIAC_KASRA, 2, 100},
+        {1, {S_NOON, 0, 0}, {DIAC_FATHA, 0, 0}, DIAC_SUKUN, 0, 200},
+    };
+    static const Subject PAST[] = {
+        {0, {0, 0, 0}, {0, 0, 0}, DIAC_FATHA, 2, 0},
+        {1, {S_TEH, 0, 0}, {DIAC_SUKUN, 0, 0}, DIAC_FATHA, 0, 0},
+        {1, {S_TEH, 0, 0}, {DIAC_FATHA, 0, 0}, DIAC_FATHA, 1, 0},
+        {1, {S_TEH, 0, 0}, {DIAC_DAMMA, 0, 0}, DIAC_SUKUN, 2, 600},
+        {2, {S_NOON, S_ALEF, 0}, {DIAC_FATHA, DIAC_NONE, 0}, DIAC_SUKUN, 2, 100},
+        {2, {S_WAW, S_ALEF, 0}, {DIAC_NONE, DIAC_NONE, 0}, DIAC_DAMMA, 0, 0},
+        {1, {S_WAW, 0, 0}, {DIAC_NONE, 0, 0}, DIAC_DAMMA, 1, 0},
+        {2, {S_TEH, S_ALEF, 0}, {DIAC_FATHA, DIAC_NONE, 0}, DIAC_FATHA, 2, 0},
+        {1, {S_ALEF, 0, 0}, {DIAC_NONE, 0, 0}, DIAC_FATHA, 2, 200},
+        {2, {S_TEH, S_MEEM, 0}, {DIAC_DAMMA, DIAC_SUKUN, 0}, DIAC_SUKUN, 0, 100},
+        {3, {S_TEH, S_MEEM, S_WAW}, {DIAC_DAMMA, DIAC_DAMMA, DIAC_NONE}, DIAC_SUKUN, 1, 100},
+        {1, {S_NOON, 0, 0}, {DIAC_FATHA, 0, 0}, DIAC_SUKUN, 0, 300},
+    };
+    static const uint8_t PERSON[4] = {S_YEH, S_TEH, S_NOON, S_ALEF_HAMZA_A};
+    auto weak = [](uint8_t c) { return c == S_ALEF || c == S_ALEF_MADDA || c == S_WAW || c == S_YEH || c == S_ALEF_MAKSURA; };
+    auto conjugate = [&](size_t pre, const Subject* tab, size_t count, bool present, bool other) {
+        uint8_t base[MAX_WORD_LEN];
+        for (const End& pr : PRON) {
+            if (n < pre + 3 + pr.len || std::memcmp(s + n - pr.len, pr.sym, pr.len) != 0) continue;
+            const size_t e1 = n - pr.len;
+            for (size_t t = 0; t < count; ++t) {
+                const Subject& su = tab[t];
+                if ((su.pron == 0 && pr.len) || (su.pron == 1 && !pr.len) || e1 < pre + 3 + su.len) continue;
+                if (std::memcmp(s + e1 - su.len, su.sym, su.len) != 0) continue;
+                const size_t bl = e1 - su.len - pre;
+                const bool ending = su.len + pr.len > 0;
+                if ((ending && weak(s[pre + bl - 1])) || (present && bl < 4)) continue;
+                std::memcpy(base, s + pre, bl);
+                for (int q = 0; q < 4; ++q) {
+                    if (!other) { if (q) break; }
+                    else if (PERSON[q] == s[pre]) continue;
+                    else base[0] = PERSON[q];
+                    const uint32_t id = known(base, bl);
+                    if (id == UINT32_MAX) continue;
+                    int left = 3;
+                    readings(id, bl, [&](const uint8_t* m, int32_t lp) {
+                        const uint8_t end = m[bl - 1], fam = diac_family(end);
+                        if (left <= 0 || diac_is_tanween(end) || fam == FAM_KASRA) return;
+                        if (!present && (fam != FAM_FATHA || (m[0] == DIAC_KASRA && base[0] != S_ALEF) ||
+                                         (su.before == DIAC_SUKUN && diac_has_shadda(end)))) return;
+                        if (present && ending && fam == FAM_NONE) return;
+                        --left;
+                        for (size_t j = 0; j < pre; ++j) d[j] = s[j] == S_LAM ? DIAC_KASRA : DIAC_FATHA;
+                        std::memcpy(d + pre, m, bl);
+                        if (su.len || !present) d[pre + bl - 1] = diac_has_shadda(end) ? add_shadda(su.before) : su.before;
+                        for (size_t j = 0; j < su.len; ++j) d[pre + bl + j] = su.diac[j];
+                        for (size_t j = 0; j < pr.len; ++j) d[e1 + j] = pr.diac[j];
+                        add(d, lp, su.pen + (other ? 300 : 0), 0, pr.len ? e1 : 0);
+                    });
+                }
+            }
+        }
+    };
+    for (int other = 0; other < 2; ++other) {
+        for (size_t pre = 0; pre <= 2 && pre + 4 <= n; ++pre) {
+            if (pre >= 1) {
+                const bool conj = s[0] == S_WAW || s[0] == S_FEH, mid = s[pre - 1] == S_SEEN || s[pre - 1] == S_LAM;
+                if (pre == 1 ? !(conj || mid) : !(conj && mid)) break;
+            }
+            if (is_imperf_prefix(s[pre])) conjugate(pre, PRESENT, sizeof(PRESENT) / sizeof(PRESENT[0]), true, other != 0);
+        }
+        if (other == 0) {                   // تمهلت is the past of تمهل before it is a form of يمهل
+            conjugate(0, PAST, sizeof(PAST) / sizeof(PAST[0]), false, false);
+            if (w0) conjugate(1, PAST, sizeof(PAST) / sizeof(PAST[0]), false, false);
+        }
+        if (tok.cand_count > first) return true;
+    }
+    return false;
+}
+
 void Diacritizer::build_oov(Ctx& ctx, Token& tok) const {
     const uint8_t* s = &ctx.syms[tok.off];
     const size_t n = tok.n;
@@ -3510,6 +4122,31 @@ void Diacritizer::expand_cases(Ctx& ctx, Token& tok) const {
     const uint8_t* s = &ctx.syms[tok.off];
     const size_t n = tok.n;
     if (n < 1) return;
+    // Some entries lack the vowel of the pronoun (يُمْكِنُك), which made its letter look like the case ending.
+#ifdef BARQ_LAB
+    const bool fill = core_fill_;      // the records are made with models that have no reading head yet
+#else
+    const bool fill = core_fill_ && neural_irab_.has_core();
+#endif
+    if (fill && n >= 4 && s[n - 1] == S_KAF) {
+        const uint32_t from = tok.cand_begin;
+        auto same = [&](const Cand& c) { return std::any_of(ctx.cands.begin() + from, ctx.cands.begin() + from + tok.cand_count, [&](const Cand& o) { return std::memcmp(o.diac, c.diac, n) == 0; }); };
+        const bool has_pron = std::any_of(ctx.cands.begin() + from, ctx.cands.begin() + from + tok.cand_count, [](const Cand& c) { return (c.flags & CF_SUFFIX) != 0; });
+        for (uint32_t k = 0; has_pron && k < tok.cand_count; ++k) {
+            Cand c = ctx.cands[from + k];
+            const uint8_t v = diac_family(c.diac[n - 2]);
+            if ((c.flags & CF_SUFFIX) || c.diac[n - 1] != DIAC_NONE || diac_is_tanween(c.diac[n - 2]) || v == FAM_NONE || v == FAM_SUKUN) continue;
+            c.diac[n - 1] = DIAC_FATHA;
+            finalize_cand(c, s, n, tok.si, tok.has_noun_lex, false);
+            if (!(c.flags & CF_SUFFIX)) continue;
+            if (!same(c)) ctx.cands[from + k] = c;
+            else if (from + tok.cand_count == ctx.cands.size()) {       // only the last word of the list can shrink
+                ctx.cands.erase(ctx.cands.begin() + from + k);
+                --tok.cand_count;
+                --k;
+            }
+        }
+    }
 
     const bool declinable_part = (tok.si.particle == PART_IDAFA_NOUN || tok.si.particle == PART_NUM_IDAFA ||
                                   tok.si.particle == PART_AY || ((tok.surf_flags & SF_ALI) && !(tok.surf_flags & SF_ALA)));
@@ -3719,6 +4356,67 @@ void Diacritizer::expand_cases(Ctx& ctx, Token& tok) const {
     }
 }
 
+// The lexicon lists a reading with the endings it was seen with. If the network expects another one that the grammar
+// allows, the best reading of the word gets it as well. Only few words need this, so the others cost next to nothing.
+void Diacritizer::add_likely_ending(Ctx& ctx, size_t i, const float* end_lp) const {
+    Token& t = ctx.toks[i];
+    if (t.cand_count == 0 || t.cand_count >= MAX_CANDS + 4) return;
+    uint8_t e = 1;
+    for (uint8_t q = 2; q < NUM_DIACRITICS; ++q) if (end_lp[q] > end_lp[e]) e = q;
+    if (e == DIAC_SHADDA || end_lp[e] * 1000.0f < static_cast<float>(end_min_)) return;
+    uint32_t b = 0;
+    bool offered = false;
+    for (uint32_t k = 0; k < t.cand_count; ++k) {
+        const Cand& c = ctx.cands[t.cand_begin + k];
+        if (c.emis > ctx.cands[t.cand_begin + b].emis) b = k;
+        offered = offered || c.diac[c.case_pos] == e;
+    }
+    const Cand src = ctx.cands[t.cand_begin + b];
+    const uint8_t* s = &ctx.syms[t.off];
+    const size_t n = t.n, cp = src.case_pos;
+    const uint8_t d = src.diac[cp];
+    if (d == e || n < 3 || cp + 1 != n || (src.flags & (CF_SUFFIX | CF_OOV)) || t.si.particle != PART_NONE) return;
+    if (diac_has_shadda(d) != diac_has_shadda(e) || d == DIAC_NONE) return;
+    if (offered) {      // by this very reading?
+        for (uint32_t k = 0; k < t.cand_count; ++k) {
+            const Cand& c = ctx.cands[t.cand_begin + k];
+            if (c.case_pos == cp && c.diac[cp] == e && std::memcmp(c.diac, src.diac, cp) == 0) return;
+        }
+    }
+    const uint8_t last = s[cp], fam = diac_family(e);
+    const bool wasl = i + 1 < ctx.toks.size() && !ctx.toks[i + 1].boundary_before && is_alef_or_wasla(ctx.syms[ctx.toks[i + 1].off]);
+    if (last == S_ALEF || last == S_ALEF_MAKSURA || last == S_WAW || last == S_YEH) return;
+    if (src.verb_pattern == 1) {
+        if (diac_is_tanween(e) || last == S_TEH_MARBUTA) return;
+        const bool imperf = src.pos_tag == POS_VERB_IMPERF_12 || src.pos_tag == POS_VERB_IMPERF_3 ||
+                            (src.pos_tag == POS_VERB_PASS && starts_like_imperf(s, n) && d != DIAC_FATHA);
+        const bool subject = last == S_TEH && src.diac[n - 2] == DIAC_SUKUN && d != DIAC_SUKUN && !imperf;     // كَتَبْتُ / كَتَبْتَ / كَتَبْتِ
+        if (subject ? fam == FAM_SUKUN : (fam == FAM_KASRA ? !wasl : (fam == FAM_DAMMA && !imperf))) return;
+    } else {
+        if (fam == FAM_SUKUN || diac_family(d) == FAM_SUKUN) return;
+        if (src.ext_flags & (EF_DUAL_NOON | EF_MASC_PL_NOON)) return;
+        if ((src.ext_flags & EF_FEM_PL_AT) && fam == FAM_FATHA) return;
+        if (diac_is_tanween(e)) {
+            if ((src.flags & CF_HAS_AL) || t.si.al_len != 0 || (src.ext_flags & EF_DIPTOTE)) return;
+            if (fam == FAM_FATHA && last != S_TEH_MARBUTA && last != S_HAMZA) return;
+        }
+    }
+    Cand c = src;
+    c.diac[cp] = e;
+    c.flags = static_cast<uint8_t>(c.flags & ~CF_EXPANDED);
+    finalize_cand(c, s, n, t.si, t.has_noun_lex, false);
+    if (c.case_pos != cp || c.verb_pattern != src.verb_pattern) return;
+    c.flags |= CF_EXPANDED;
+    c.emis = src.emis - end_pen_;
+    // the candidates of a word lie side by side: they move to the end of the list
+    const uint32_t at = static_cast<uint32_t>(ctx.cands.size());
+    ctx.cands.resize(at + t.cand_count + 1u);
+    std::copy(ctx.cands.begin() + t.cand_begin, ctx.cands.begin() + t.cand_begin + t.cand_count, ctx.cands.begin() + at);
+    ctx.cands.back() = c;
+    t.cand_begin = at;
+    ++t.cand_count;
+}
+
 void Diacritizer::build_candidates(Ctx& ctx, Token& tok, bool restore_spelling) const {
     tok.cand_begin = static_cast<uint32_t>(ctx.cands.size());
     tok.cand_count = 0;
@@ -3860,7 +4558,7 @@ void Diacritizer::build_candidates(Ctx& ctx, Token& tok, bool restore_spelling) 
         }
     }
 
-    if (analyze_morph(ctx, tok, restore_spelling)) {
+    if (analyze_morph(ctx, tok, restore_spelling) || (derive_ && derive_unknown(ctx, tok))) {
         tok.role = morph_to_role((tok.si.al_len ? MORPH_HAS_AL : 0) | (tok.si.verb_like == 2 ? MORPH_VERB_LIKE : 0));
         tok.lex_top_end = ctx.cands[tok.cand_begin].diac[ctx.cands[tok.cand_begin].case_pos];
         expand_cases(ctx, tok);
@@ -6072,8 +6770,84 @@ std::string Diacritizer::diacritize(const char* text, size_t len) const {
     return diacritize(text, len, default_run_options());
 }
 
+// Texts longer than BARQ_LONG_TEXT bytes are worked on in parts of about BARQ_TEXT_PART bytes, so that the working
+// memory does not grow with the text.
+#ifndef BARQ_TEXT_PART
+#define BARQ_TEXT_PART 49152
+#endif
+#ifndef BARQ_LONG_TEXT
+#define BARQ_LONG_TEXT 98304
+#endif
+
 std::string Diacritizer::diacritize(const char* text, size_t len, const RunOptions& opts) const {
+    std::shared_lock<std::shared_mutex> lk(state_mu_);
+    if (len > BARQ_LONG_TEXT && text && is_loaded()) return diacritize_long(text, len, opts);
     return diacritize_internal(text, len, opts, nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+
+// A part ends behind a hard sentence mark, and the sentences around it are read along with it: no rule looks further
+// than that. The one thing that is counted over the whole text, whether the lam of the article usually carries a
+// sukun, is settled at the end; parts that were written under another majority are then done again.
+std::string Diacritizer::diacritize_long(const char* text, size_t len, const RunOptions& opts) const {
+    auto hard_end = [&](size_t p) -> bool {              // does a sentence end right before p?
+        const uint8_t c = static_cast<uint8_t>(text[p - 1]);
+        if (c == '\n') return true;
+        if (p < len && text[p] != ' ' && text[p] != '\n' && text[p] != '\r') return false;
+        if (c == '.' || c == '!' || c == '?' || c == ':' || c == ';') return true;
+        return (c == 0x9Fu || c == 0x9Bu) && p >= 2u && static_cast<uint8_t>(text[p - 2]) == 0xD8u;       // ؟ ؛
+    };
+    constexpr size_t CONTEXT_BYTES = 768u;
+    constexpr int CONTEXT_ENDS = 4;
+    struct Done { size_t from, to, ctx_from, ctx_to, out_from, out_to; TextPart tp; };
+    std::vector<Done> done;
+    std::string out;
+    out.reserve(len * 2u + 16u);
+    auto run = [&](Done& d) {
+        d.tp.from = d.from - d.ctx_from;
+        d.tp.to = d.to - d.ctx_from;
+        return diacritize_internal(text + d.ctx_from, d.ctx_to - d.ctx_from, opts, nullptr, nullptr, nullptr, nullptr, nullptr, &d.tp);
+    };
+    int votes = 0;
+    for (size_t from = 0; from < len;) {
+        Done d{};
+        d.from = from;
+        size_t to = from + BARQ_TEXT_PART;
+        while (to < len && !hard_end(to)) ++to;
+        if (to >= len || len - to < BARQ_TEXT_PART / 8u) to = len;
+        d.to = to;
+        size_t a = from;
+        for (int ends = 0; a > 0 && (ends < CONTEXT_ENDS || from - a < CONTEXT_BYTES);) {
+            --a;
+            while (a > 0 && !hard_end(a)) --a;
+            ++ends;
+        }
+        size_t b = to;
+        for (int ends = 0; b < len && (ends < CONTEXT_ENDS || b - to < CONTEXT_BYTES);) {
+            ++b;
+            while (b < len && !hard_end(b)) ++b;
+            ++ends;
+        }
+        d.ctx_from = a;
+        d.ctx_to = b;
+        d.tp = TextPart{};
+        d.tp.votes_before = votes;
+        d.out_from = out.size();
+        out += run(d);
+        d.out_to = out.size();
+        votes += d.tp.votes;
+        done.push_back(d);
+        from = to;
+    }
+    const int sign = votes > 0 ? 1 : (votes < 0 ? -1 : 0);
+    for (size_t i = done.size(); i-- > 0;) {             // backwards: offsets of the parts before stay valid
+        Done& d = done[i];
+        const int used = d.tp.used_sign;
+        if (used == sign || !((used != 0 && d.tp.touched[used > 0]) || (sign != 0 && d.tp.touched[sign > 0]))) continue;
+        d.tp.fixed_sign = sign;
+        const std::string again = run(d);
+        out.replace(d.out_from, d.out_to - d.out_from, again);
+    }
+    return out;
 }
 
 void Diacritizer::diacritize_lines(const std::string* in_lines, std::string* out_lines, size_t count, int num_threads) const {
@@ -6093,14 +6867,59 @@ void Diacritizer::diacritize_lines(const std::string* in_lines, std::string* out
     }
     nt = static_cast<int>(std::min<size_t>(std::min<size_t>(static_cast<size_t>(nt), count), 32u));
     const size_t chunk = std::max<size_t>(1u, std::min<size_t>(16u, count / (static_cast<size_t>(nt) * 4u)));
-    WorkerPool* wp = nullptr;
-    {
-        std::lock_guard<std::mutex> lk(pool_mu_);
-        if (!pool_) pool_.reset(new WorkerPool());
-        wp = pool_.get();
-    }
-    if (!wp->run(this, in_lines, out_lines, count, nt, chunk, opts)) {
-        for (size_t i = 0; i < count; ++i) out_lines[i] = diacritize(in_lines[i].data(), in_lines[i].size(), opts);
+    worker_pool()->run(this, in_lines, out_lines, count, nt, chunk, opts);
+}
+
+// The distinct readings of every word that has more than one, for the reading head of the network.
+template <class Ctx, class Buf>
+static void gather_cores(const Ctx& ctx, Buf& b) {
+    const size_t W = ctx.toks.size();
+    b.v9_core.resize(W * 8);
+    b.v9_core_n.assign(W, 0);
+    b.v9_core_of.resize(ctx.cands.size());
+    for (size_t i = 0; i < W; ++i) {
+        const auto& t = ctx.toks[i];
+        b.v9_in[i].need_core = 0;
+        if (t.cand_count < 2) continue;
+        const uint8_t* ts = &ctx.syms[t.off];
+        const uint8_t lam_skip = (t.si.al_len >= 2) ? t.si.al_lam_pos : 255;
+        CoreCand* g = &b.v9_core[i * 8];
+        int32_t pr[8], lx[8], mx = NEG_INF, ml = NEG_INF;
+        int n = 0;
+        for (uint32_t k = 0; k < t.cand_count; ++k) {
+            const auto& c = ctx.cands[t.cand_begin + k];
+            const uint16_t h = compute_core_hash(ts, c.diac, c.case_pos, lam_skip);
+            int q = 0;
+            while (q < n && g[q].core_h != h) ++q;
+            if (q == n) {
+                if (n == 8) { b.v9_core_of[t.cand_begin + k] = 7; continue; }
+                ++n;
+                uint32_t ph = 2166136261u;
+                for (uint8_t p = static_cast<uint8_t>(std::min<size_t>(t.si.al_len, t.n)); p < c.case_pos; ++p) { ph ^= c.diac[p]; ph *= 16777619u; }
+                ph ^= (c.diac[c.case_pos] >= 8u) ? 99u : 98u;
+                ph *= 16777619u;
+                g[q].core_h = h;
+                g[q].pat = static_cast<uint16_t>(ph ^ (ph >> 16));
+                g[q].pos = c.pos_tag;
+                g[q].vf = static_cast<uint8_t>((c.verb_pattern & 3u) | ((c.ext_flags & EF_PASSIVE) ? 4u : 0u) | ((c.flags & CF_GEN) ? 8u : 0u) |
+                                               ((c.flags & CF_SUFFIX) ? 16u : 0u) | ((c.flags & CF_EXPANDED) ? 32u : 0u) | ((c.morph_class & 3u) << 6));
+                pr[q] = c.emis;
+                lx[q] = c.lex_emis;
+            } else {
+                pr[q] = std::max(pr[q], c.emis);
+                lx[q] = std::max<int32_t>(lx[q], c.lex_emis);
+            }
+            b.v9_core_of[t.cand_begin + k] = static_cast<uint8_t>(q);
+            mx = std::max(mx, c.emis);
+            ml = std::max<int32_t>(ml, c.lex_emis);
+        }
+        if (n < 2) continue;
+        for (int q = 0; q < n; ++q) {
+            g[q].prior = static_cast<float>(std::max<int32_t>(pr[q] - mx, -8000)) * 0.001f;
+            g[q].lex = static_cast<float>(std::max<int32_t>(lx[q] - ml, -8000)) * 0.001f;
+        }
+        b.v9_core_n[i] = static_cast<uint8_t>(n);
+        b.v9_in[i].need_core = 1;
     }
 }
 
@@ -6111,7 +6930,8 @@ std::string Diacritizer::diacritize_internal(
     const std::vector<std::array<uint8_t, MAX_WORD_LEN>>* gold_diacs,
     std::vector<Core2DumpSample>* core2_dump_out,
     uint32_t* core2_group_id,
-    std::vector<V9DumpToken>* v9_dump_out) const {
+    std::vector<V9DumpToken>* v9_dump_out,
+    TextPart* part) const {
     if (!is_loaded() || !text || len == 0) return text ? std::string(text, len) : std::string();
     const uint64_t eff_epoch = (cache_epoch_.load(std::memory_order_relaxed) << 1) |
                                (opts.restore_spelling ? 1ull : 0ull);
@@ -6125,10 +6945,11 @@ std::string Diacritizer::diacritize_internal(
     constexpr size_t CAND_CACHE_WAYS = 2u;
     constexpr size_t CAND_CACHE_MAX_LEN = 20u;
     constexpr size_t CAND_POOL_CAP = 65536u;
+    static_assert(offsetof(Cand, diac) == 0u && offsetof(Cand, emis) == MAX_WORD_LEN, "marks first, everything else behind them");
+    constexpr size_t CAND_TAIL = sizeof(Cand) - MAX_WORD_LEN;
     struct CandCacheEntry {
-        const Diacritizer* owner = nullptr;
-        uint64_t epoch = 0;
-        uint64_t gen = 0;
+        uint64_t epoch = 0;                  // unique per engine and setting
+        uint32_t gen = 0;
         uint32_t hash = 0;
         uint32_t pool_off = 0;
         uint32_t word_id = UINT32_MAX;
@@ -6176,19 +6997,22 @@ std::string Diacritizer::diacritize_internal(
         std::vector<int32_t> dp_bg;
         std::vector<int32_t> back;
         std::vector<uint32_t> chosen;
-        std::vector<uint32_t> chosen_pre;
         std::vector<BeamHyp> beam_cur;
         std::vector<BeamHyp> beam_nxt;
         std::vector<BeamNode> beam_bp;
         std::vector<uint32_t> beam_opts;
         std::vector<int32_t> override_idx;
         std::vector<Cand> override_cands;
+        std::vector<uint32_t> first_choice;
         // Compact 2-way 4096-set lazy-grown candidate cache (single bulk memcpy on hit)
-        std::vector<CandCacheEntry> cand_cache;
-        std::vector<uint8_t> cand_cache_lru;
-        std::vector<Cand> cand_pool;
-        uint32_t cand_pool_head = 0;
-        uint64_t cand_pool_gen = 1;
+        struct CandCache {
+            std::vector<CandCacheEntry> entries;
+            std::vector<uint8_t> lru;
+            std::vector<uint8_t> pool;       // per candidate: the marks of its letters (8, 16 or 24 bytes) + CAND_TAIL
+            uint32_t pool_count = 0;
+            uint32_t pool_head = 0;
+            uint32_t pool_gen = 1;
+        } cc;
         // Precomputed per-token valency, per-candidate meta, and cached binary rule scores
         std::vector<ValencyInfo> tok_val;
         std::vector<CandMeta> cmeta;
@@ -6255,15 +7079,32 @@ std::string Diacritizer::diacritize_internal(
         std::vector<uint32_t> i2_cls_words[NUM_DIACRITICS];
         std::vector<int32_t> i2_scores_flat;
         std::vector<NeuralIrabTokInput> v9_in;
+        std::vector<CoreCand> v9_core;       // up to 8 readings per word
+        std::vector<uint8_t> v9_core_n;      // readings per word, 0 when there is one
+        std::vector<uint8_t> v9_core_of;     // reading of each candidate
         NeuralIrabWorkspace v9_ws;
     };
-    thread_local Scratch sc_buf;
-    if (sc_buf.cand_cache.size() != CAND_CACHE_SETS * CAND_CACHE_WAYS) {
-        sc_buf.cand_cache.resize(CAND_CACHE_SETS * CAND_CACHE_WAYS);
-        sc_buf.cand_cache_lru.assign(CAND_CACHE_SETS, 0);
-        sc_buf.cand_pool.clear();
-        sc_buf.cand_pool_head = 0;
-        sc_buf.cand_pool_gen = 1;
+    if (!tls_scratch) {
+        tls_scratch_owner.used = true;       // registers the destructor of this thread
+        tls_scratch_op = [](void* p, ScratchOp op) {
+            Scratch* const sp = static_cast<Scratch*>(p);
+            if (op == ScratchOp::Destroy) { delete sp; return; }
+            typename Scratch::CandCache keep = std::move(sp->cc);
+            sp->~Scratch();
+            new (sp) Scratch();
+            sp->cc = std::move(keep);
+        };
+        tls_scratch = new Scratch();
+    }
+    Scratch& sc_buf = *static_cast<Scratch*>(tls_scratch);
+    struct TrimAfter {                       // buffers of an exceptionally long text are not kept
+        Scratch& sc;
+        ~TrimAfter() { if (sc.ctx.toks.capacity() > 32768u) tls_scratch_op(&sc, ScratchOp::Trim); }
+    } trim_after{sc_buf};
+    auto& cc = sc_buf.cc;
+    if (cc.entries.size() != CAND_CACHE_SETS * CAND_CACHE_WAYS) {
+        cc.lru.assign(CAND_CACHE_SETS, 0);
+        cc.entries.resize(CAND_CACHE_SETS * CAND_CACHE_WAYS);
     }
     auto& spans = sc_buf.spans;
     auto& raw_pool = sc_buf.raw_pool;
@@ -6326,9 +7167,30 @@ std::string Diacritizer::diacritize_internal(
     bool num_dec = false;
     uint8_t num_digits = 0;
     size_t raw_start = raw_pool.size();
+    size_t next_mark = part ? part->from : SIZE_MAX;
+    size_t span_from = 0;
+    size_t span_to = SIZE_MAX;
+    auto pass_mark = [&]() {                 // the text before `pos` belongs to another part than the text behind it
+        if (raw_pool.size() > raw_start) {
+            spans.push_back({false, static_cast<uint32_t>(raw_start), static_cast<uint32_t>(raw_pool.size())});
+            raw_start = raw_pool.size();
+        }
+        if (span_to == SIZE_MAX && next_mark == part->from) {
+            span_from = spans.size();
+            span_to = SIZE_MAX - 1u;
+            part->tok_from = static_cast<uint32_t>(ctx.toks.size());
+            next_mark = part->to;
+        } else {
+            span_to = spans.size();
+            part->tok_to = static_cast<uint32_t>(ctx.toks.size());
+            next_mark = SIZE_MAX;
+        }
+    };
     while (pos < len) {
+        if (pos == next_mark) pass_mark();
         size_t save = pos;
-        uint32_t cp = utf8_next(text, len, pos);
+        uint32_t cp2 = 0;
+        uint32_t cp = unshape(utf8_next(text, len, pos), cp2);
         if (is_arabic_letter(cp)) {
             if (in_num && !pending_boundary && !ctx.toks.empty()) {
                 Token& prev_t = ctx.toks.back();
@@ -6354,9 +7216,17 @@ std::string Diacritizer::diacritize_internal(
             ctx.cps.push_back(cp);
             if (opts.preserve_input_diac) ctx.user_diac.push_back(DIAC_NONE);
             size_t cnt = 1;
+            auto add_letter = [&](uint32_t c) {
+                ctx.syms.push_back(char_to_sym(c));
+                ctx.cps.push_back(c);
+                if (opts.preserve_input_diac) ctx.user_diac.push_back(DIAC_NONE);
+                ++cnt;
+            };
+            if (cp2 != 0u) add_letter(cp2);
             while (pos < len) {
                 size_t ns = pos;
-                uint32_t ncp = utf8_next(text, len, pos);
+                cp2 = 0;
+                uint32_t ncp = unshape(utf8_next(text, len, pos), cp2);
                 if (is_arabic_diacritic(ncp)) {
                     if (opts.preserve_input_diac && cnt <= MAX_WORD_LEN) {
                         uint8_t nd = combine_user_diac(ctx.user_diac.back(), ncp);
@@ -6369,10 +7239,11 @@ std::string Diacritizer::diacritize_internal(
                 }
                 if (is_tatweel(ncp)) continue;
                 if (is_arabic_letter(ncp)) {
-                    ctx.syms.push_back(char_to_sym(ncp));
-                    ctx.cps.push_back(ncp);
-                    if (opts.preserve_input_diac) ctx.user_diac.push_back(DIAC_NONE);
-                    ++cnt;
+                    add_letter(ncp);
+                    if (cp2 != 0u) add_letter(cp2);
+                } else if (const uint32_t one = compose_letter(ctx.cps.back(), ncp)) {
+                    ctx.cps.back() = one;
+                    ctx.syms.back() = char_to_sym(one);
                 } else {
                     pos = ns;
                     break;
@@ -6391,6 +7262,18 @@ std::string Diacritizer::diacritize_internal(
                 pending_boundary = 1;
                 pending_bmask |= BK_OTHER;
                 continue;
+            }
+            if (const uint32_t fix = spelling_repair(&ctx.syms[tok.off], cnt)) {
+                if (fix & 64u) {
+                    ctx.syms.back() = ctx.syms.back() == S_HEH ? S_TEH_MARBUTA : S_YEH;
+                    if (opts.restore_spelling) ctx.cps.back() = sym_to_cp(ctx.syms.back());
+                }
+                if ((fix & 15u) != 0u && (fix & 15u) <= cnt && opts.restore_spelling) {
+                    static constexpr uint8_t HAMZA[4] = {S_ALEF_HAMZA_A, S_ALEF_HAMZA_B, S_ALEF_MADDA, S_ALEF};
+                    const size_t at = tok.off + (fix & 15u) - 1u;
+                    ctx.syms[at] = HAMZA[(fix >> 4) & 3u];
+                    ctx.cps[at] = sym_to_cp(ctx.syms[at]);
+                }
             }
             tok.boundary_before = pending_boundary;
             tok.bkind_mask = pending_bmask;
@@ -6431,13 +7314,15 @@ std::string Diacritizer::diacritize_internal(
                     in_num = false;
                 }
             }
-            if (!is_arabic_diacritic(cp)) raw_pool.append(text + save, pos - save);
+            raw_pool.append(text + save, pos - save);
         }
     }
     if (raw_pool.size() > raw_start) {
         spans.push_back({false, static_cast<uint32_t>(raw_start), static_cast<uint32_t>(raw_pool.size())});
+        raw_start = raw_pool.size();
     }
-    if (ctx.toks.empty()) return std::string(text, len);
+    if (part && pos == next_mark) pass_mark();
+    if (ctx.toks.empty()) return part ? std::string(text + part->from, part->to - part->from) : std::string(text, len);
 
     for (auto& t : ctx.toks) {
         const uint8_t* ts = &ctx.syms[t.off];
@@ -6456,8 +7341,8 @@ std::string Diacritizer::diacritize_internal(
         CandCacheEntry* hit = nullptr;
         uint8_t hit_way = 0;
         for (uint8_t w = 0; w < CAND_CACHE_WAYS; ++w) {
-            CandCacheEntry& e = sc_buf.cand_cache[base_slot + w];
-            if (e.owner == this && e.epoch == eff_epoch && e.gen == sc_buf.cand_pool_gen &&
+            CandCacheEntry& e = cc.entries[base_slot + w];
+            if (e.epoch == eff_epoch && e.gen == cc.pool_gen &&
                 e.hash == h && e.n == t.n && std::memcmp(e.syms, ts, t.n) == 0) {
                 hit = &e;
                 hit_way = w;
@@ -6465,7 +7350,7 @@ std::string Diacritizer::diacritize_internal(
             }
         }
         if (hit) {
-            sc_buf.cand_cache_lru[set_idx] = static_cast<uint8_t>(1u - hit_way);
+            cc.lru[set_idx] = static_cast<uint8_t>(1u - hit_way);
             t.cand_begin = static_cast<uint32_t>(ctx.cands.size());
             t.cand_count = hit->cand_count;
             t.word_id = hit->word_id;
@@ -6484,8 +7369,18 @@ std::string Diacritizer::diacritize_internal(
             if (hit->cand_count > 0) {
                 const size_t old_sz = ctx.cands.size();
                 ctx.cands.resize(old_sz + hit->cand_count);
-                std::memcpy(&ctx.cands[old_sz], &sc_buf.cand_pool[hit->pool_off],
-                            static_cast<size_t>(hit->cand_count) * sizeof(Cand));
+                const uint8_t* src = &cc.pool[hit->pool_off];
+                Cand* dst = &ctx.cands[old_sz];
+                Cand* const dst_end = dst + hit->cand_count;
+                auto copy = [&](auto width) {
+                    for (; dst != dst_end; ++dst, src += width + CAND_TAIL) {
+                        std::memcpy(dst->diac, src, width);
+                        std::memcpy(&dst->emis, src + width, CAND_TAIL);
+                    }
+                };
+                if (t.n <= 8u) copy(std::integral_constant<size_t, 8>{});
+                else if (t.n <= 16u) copy(std::integral_constant<size_t, 16>{});
+                else copy(std::integral_constant<size_t, 24>{});
             }
         } else {
             build_candidates(ctx, t, opts.restore_spelling);
@@ -6495,25 +7390,24 @@ std::string Diacritizer::diacritize_internal(
             }
             t.xflags = compute_extra_surf_flags(ts, t.n, t.si, t.surf_flags);
             if (t.cand_count <= 32u) {
-                if (sc_buf.cand_pool_head + t.cand_count > CAND_POOL_CAP) {
-                    sc_buf.cand_pool_head = 0;
-                    ++sc_buf.cand_pool_gen;
+                if (cc.pool_count + t.cand_count > CAND_POOL_CAP) {
+                    cc.pool_count = 0;
+                    cc.pool_head = 0;
+                    ++cc.pool_gen;
                 }
-                if (sc_buf.cand_pool_head + t.cand_count > sc_buf.cand_pool.size()) {
-                    const size_t need = static_cast<size_t>(sc_buf.cand_pool_head) + t.cand_count;
-                    sc_buf.cand_pool.resize(std::min<size_t>(CAND_POOL_CAP, std::max<size_t>(2048u, need * 2u)));
-                }
-                CandCacheEntry& e0 = sc_buf.cand_cache[base_slot];
-                CandCacheEntry& e1 = sc_buf.cand_cache[base_slot + 1u];
-                uint8_t vic = sc_buf.cand_cache_lru[set_idx];
-                if (e0.owner != this || e0.epoch != eff_epoch || e0.gen != sc_buf.cand_pool_gen) vic = 0;
-                else if (e1.owner != this || e1.epoch != eff_epoch || e1.gen != sc_buf.cand_pool_gen) vic = 1;
-                CandCacheEntry& slot = sc_buf.cand_cache[base_slot + vic];
-                slot.owner = this;
+                const size_t width = (t.n <= 8u) ? 8u : ((t.n <= 16u) ? 16u : 24u);
+                const size_t need = cc.pool_head + t.cand_count * (width + CAND_TAIL);
+                if (need > cc.pool.size()) cc.pool.resize(std::max<size_t>(size_t(64) << 10, need + need / 2u));
+                CandCacheEntry& e0 = cc.entries[base_slot];
+                CandCacheEntry& e1 = cc.entries[base_slot + 1u];
+                uint8_t vic = cc.lru[set_idx];
+                if (e0.epoch != eff_epoch || e0.gen != cc.pool_gen) vic = 0;
+                else if (e1.epoch != eff_epoch || e1.gen != cc.pool_gen) vic = 1;
+                CandCacheEntry& slot = cc.entries[base_slot + vic];
                 slot.epoch = eff_epoch;
-                slot.gen = sc_buf.cand_pool_gen;
+                slot.gen = cc.pool_gen;
                 slot.hash = h;
-                slot.pool_off = sc_buf.cand_pool_head;
+                slot.pool_off = cc.pool_head;
                 slot.n = t.n;
                 std::memcpy(slot.syms, ts, t.n);
                 slot.word_id = t.word_id;
@@ -6531,11 +7425,16 @@ std::string Diacritizer::diacritize_internal(
                 slot.si = t.si;
                 slot.cand_count = static_cast<uint8_t>(t.cand_count);
                 if (t.cand_count > 0) {
-                    std::memcpy(&sc_buf.cand_pool[sc_buf.cand_pool_head], &ctx.cands[t.cand_begin],
-                                static_cast<size_t>(t.cand_count) * sizeof(Cand));
-                    sc_buf.cand_pool_head += t.cand_count;
+                    uint8_t* dst = &cc.pool[cc.pool_head];
+                    for (uint32_t k = 0; k < t.cand_count; ++k, dst += width + CAND_TAIL) {
+                        const Cand& c = ctx.cands[t.cand_begin + k];
+                        std::memcpy(dst, c.diac, width);
+                        std::memcpy(dst + width, &c.emis, CAND_TAIL);
+                    }
+                    cc.pool_head = static_cast<uint32_t>(need);
+                    cc.pool_count += t.cand_count;
                 }
-                sc_buf.cand_cache_lru[set_idx] = static_cast<uint8_t>(1u - vic);
+                cc.lru[set_idx] = static_cast<uint8_t>(1u - vic);
             }
         }
     }
@@ -6944,6 +7843,9 @@ std::string Diacritizer::diacritize_internal(
     }
 
     const bool use_v9_neural = is_v9_ && neural_irab_.valid() && (v9_flags_ & V9F_NEURAL_IRAB) != 0 && v9_dump_out == nullptr;
+#ifdef BARQ_LAB
+    const float* feed_now = nullptr;
+#endif
     if (v9_dump_out != nullptr || use_v9_neural) {
         sc_buf.v9_in.resize(W);
         std::vector<int32_t>& seg_end_dist = sc_buf.dp;
@@ -7107,7 +8009,92 @@ std::string Diacritizer::diacritize_internal(
             }
             return std::string();
         }
+#ifdef BARQ_LAB
+        if (g_lab && gold_diacs && gold_diacs->size() == W) {
+            g_lab->assign(W, LabTok{});
+            for (size_t i = 0; i < W; ++i) {
+                const Token& t = ctx.toks[i];
+                const NeuralIrabTokInput& vi = sc_buf.v9_in[i];
+                LabTok& r = (*g_lab)[i];
+                const auto& gd = (*gold_diacs)[i];
+                const uint8_t* ts = &ctx.syms[t.off];
+                r.wid = vi.word_id;
+                std::memcpy(r.hashes, vi.hashes, 8);
+                r.part = vi.part_id; r.pos = vi.pos_id; r.hb = vi.hard_boundary; r.need_pron = vi.need_pron;
+                for (int k = 0; k < 48; ++k) r.dense[k] = static_cast<uint8_t>(std::lrintf(vi.dense[k] * 255.0f));
+                r.n = t.n; r.gold_grp = 255; r.sel_grp = 255;
+                std::memcpy(r.syms, ts, std::min<size_t>(t.n, 24));
+                std::memcpy(r.gold, gd.data(), 24);
+                r.flags = static_cast<uint8_t>((t.boundary_before ? 1 : 0) | (t.cand_count == 0 ? 2 : 0));
+                if (t.cand_count == 0) continue;
+                const Cand& c0 = ctx.cands[t.cand_begin];
+                if (c0.flags & CF_OOV) r.flags |= 4;
+                if (c0.flags & CF_SUFFIX) r.flags |= 8;
+                r.case_pos = c0.case_pos;
+                const uint8_t lam_skip = (t.si.al_len >= 2) ? t.si.al_lam_pos : 255;
+                int32_t mx = NEG_INF;
+                for (uint32_t k = 0; k < t.cand_count; ++k) mx = std::max(mx, ctx.cands[t.cand_begin + k].emis);
+                for (uint32_t k = 0; k < t.cand_count; ++k) {
+                    const Cand& c = ctx.cands[t.cand_begin + k];
+                    const uint8_t ce = c.diac[c.case_pos];
+                    if (ce < NUM_DIACRITICS) r.cand_mask |= static_cast<uint16_t>(1u << ce);
+                    const uint16_t h = compute_core_hash(ts, c.diac, c.case_pos, lam_skip);
+                    int gi = -1;
+                    for (int q = 0; q < r.ngrp; ++q) if (r.g[q].core_h == h) { gi = q; break; }
+                    if (gi < 0) {
+                        if (r.ngrp >= 8) continue;
+                        gi = r.ngrp++;
+                        LabGrp& g = r.g[gi];
+                        g.core_h = h; g.prior = -32000; g.lex = -32000;
+                        uint32_t ph = 2166136261u;
+                        const uint8_t st = static_cast<uint8_t>(std::min<size_t>(t.si.al_len, t.n));
+                        for (uint8_t p = st; p < c.case_pos; ++p) { ph ^= c.diac[p]; ph *= 16777619u; }
+                        ph ^= (c.diac[c.case_pos] >= 8u) ? 99u : 98u; ph *= 16777619u;
+                        g.pat = static_cast<uint16_t>(ph ^ (ph >> 16));
+                        g.pos = c.pos_tag;
+                        g.vf = static_cast<uint8_t>((c.verb_pattern & 3u) | ((c.ext_flags & EF_PASSIVE) ? 4u : 0u) | ((c.flags & CF_GEN) ? 8u : 0u) | ((c.flags & CF_SUFFIX) ? 16u : 0u) | ((c.flags & CF_EXPANDED) ? 32u : 0u) | ((c.morph_class & 3u) << 6));
+                        if (r.gold_grp == 255 && compute_core_hash(ts, gd.data(), c.case_pos, lam_skip) == h) r.gold_grp = static_cast<uint8_t>(gi);
+                    }
+                    LabGrp& g = r.g[gi];
+                    g.prior = static_cast<int16_t>(std::max<int32_t>(g.prior, std::max<int32_t>(-32000, c.emis - mx)));
+                    g.lex = std::max(g.lex, c.lex_emis);
+                    if (ce < 8) g.ends_lo |= static_cast<uint8_t>(1u << ce); else if (ce < 15) g.ends_hi |= static_cast<uint8_t>(1u << (ce - 8));
+                    // two analyses can share the inner vowels: the one that spells the whole word right is meant
+                    if (r.in_cands == 0 && std::memcmp(gd.data(), c.diac, t.n) == 0) { r.in_cands = 1; r.gold_grp = static_cast<uint8_t>(gi); }
+                }
+                const uint8_t ge = gd[c0.case_pos];
+                r.gold_end = (ge < NUM_DIACRITICS) ? ge : 0;
+                if ((c0.flags & CF_SUFFIX) && t.n >= 2 && (ts[t.n - 1] == S_KAF || ts[t.n - 1] == S_HEH)) {
+                    const uint8_t pd = gd[t.n - 1];
+                    r.gold_pron = pd == DIAC_FATHA ? 1 : pd == DIAC_DAMMA ? 2 : pd == DIAC_KASRA ? 3 : 0;
+                }
+            }
+        }
+#endif
+        const bool use_core = neural_irab_.has_core();
+        if (use_core) gather_cores(ctx, sc_buf);
         neural_irab_.forward(sc_buf.v9_in.data(), W, sc_buf.v9_ws);
+#ifdef BARQ_LAB
+        feed_now = (g_feed != nullptr && g_feed_left >= W) ? g_feed : nullptr;
+        if (feed_now) {
+            NeuralIrabWorkspace& nw = sc_buf.v9_ws;
+            for (size_t i = 0; i < W; ++i) {
+                const float* x = feed_now + i * LAB_FEED;
+                float fam[5] = {0, 0, 0, 0, 0}, tan[2] = {0, 0};
+                for (int d = 0; d < 15; ++d) {
+                    nw.end_logp[i * NUM_DIACRITICS + d] = x[d];
+                    const float p = std::exp(x[d]);
+                    fam[diac_family(static_cast<uint8_t>(d))] += p;
+                    tan[diac_is_tanween(static_cast<uint8_t>(d)) ? 1 : 0] += p;
+                }
+                for (int d = 0; d < 5; ++d) nw.fam_logp[i * 5 + d] = std::log(std::max(fam[d], 1e-6f));
+                for (int d = 0; d < 2; ++d) nw.tan_logp[i * 2 + d] = std::log(std::max(tan[d], 1e-6f));
+                for (int d = 0; d < 4; ++d) nw.pron_logp[i * 4 + d] = 0.0f;
+            }
+            g_feed += W * LAB_FEED;
+            g_feed_left -= W;
+        }
+#endif
     }
 
     const bool track_p2_sigs = (dump_out != nullptr) || (is_v7_ && irab2_trees_.valid() && v7_weights_[V7W_IRAB2] != 0);
@@ -7382,6 +8369,40 @@ std::string Diacritizer::diacritize_internal(
         }
     }
 
+    // Readings: the network has already weighed the lexical score, so its verdict replaces that score instead of joining it.
+    if (use_v9_neural && neural_irab_.has_core()) {
+        for (size_t i = 0; i < W; ++i) {
+            const int n = sc_buf.v9_core_n[i];
+            if (n < 2) continue;
+            const Token& t = ctx.toks[i];
+            const uint8_t* of = &sc_buf.v9_core_of[t.cand_begin];
+            float lp[8];
+            int32_t add[8], top[8], mx = NEG_INF;
+            for (int g = 0; g < n; ++g) top[g] = NEG_INF;
+            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                const int32_t e = ctx.cands[t.cand_begin + k].emis;
+                top[of[k]] = std::max(top[of[k]], e);
+                mx = std::max(mx, e);
+            }
+#ifdef BARQ_LAB
+            neural_irab_.score_cores(sc_buf.v9_ws, i, lab_word_number(sc_buf.v9_in[i].word_id), sc_buf.v9_in[i].hashes, &sc_buf.v9_core[i * 8], n, lp);
+#else
+            neural_irab_.score_cores(sc_buf.v9_ws, i, sc_buf.v9_in[i].word_id, sc_buf.v9_in[i].hashes, &sc_buf.v9_core[i * 8], n, lp);
+#endif
+#ifdef BARQ_LAB
+            if (feed_now) for (int g = 0; g < n; ++g) lp[g] = feed_now[i * LAB_FEED + 15 + g];
+#endif
+            for (int g = 0; g < n; ++g) {
+                add[g] = static_cast<int32_t>(std::lrintf(lp[g] * static_cast<float>(core_weight_))) -
+                         static_cast<int32_t>(static_cast<int64_t>(top[g] - mx) * core_replace_ / 1000);
+            }
+            for (uint32_t k = 0; k < t.cand_count; ++k) ctx.cands[t.cand_begin + k].emis += add[of[k]];
+        }
+    }
+    if (use_v9_neural && neural_irab_.has_core() && end_min_ < 0) {
+        for (size_t i = 0; i < W; ++i) add_likely_ending(ctx, i, sc_buf.v9_ws.end_logp.data() + i * NUM_DIACRITICS);
+    }
+
     if (use_v9_neural) {
         const float* end_lp  = sc_buf.v9_ws.end_logp.data();
         const float* fam_lp  = sc_buf.v9_ws.fam_logp.data();
@@ -7393,11 +8414,21 @@ std::string Diacritizer::diacritize_internal(
         const int32_t w_pron = v9_weights_[V9W_NEURAL_PRON];
         const int32_t exp_refund = (weights_[W_EXPAND_PEN] * v9_weights_[V9W_EXP_REFUND]) / 1000;
         const int32_t eos_damp = v9_weights_[V9W_LEX_END_DAMP];
+        constexpr float kLoanSukEnd  = 0.50f;
+        constexpr float kLoanSukFam  = 0.25f;
+        constexpr float kLakinSukEnd = 0.90f;
         for (size_t i = 0; i < W; ++i) {
             Token& t = ctx.toks[i];
             if (t.cand_count == 0) continue;
             const uint8_t* ts = &ctx.syms[t.off];
             const bool is_eos = (i + 1 == W) || (ctx.toks[i + 1].boundary_before && (ctx.toks[i + 1].bkind_mask & BK_HARD));
+            const bool nx_valid = (i + 1 < W) && !ctx.toks[i + 1].boundary_before;
+            const bool lakin_light_ctx = (t.si.particle == PART_LAKIN) && nx_valid &&
+                (ctx.toks[i + 1].top_verb == 1 || ctx.toks[i + 1].si.verb_like == 2 ||
+                 ctx.toks[i + 1].si.has_prep || ctx.toks[i + 1].si.particle == PART_GEN ||
+                 ctx.toks[i + 1].si.particle == PART_LA || ctx.toks[i + 1].si.particle == PART_JAZM ||
+                 ctx.toks[i + 1].si.particle == PART_NASB || ctx.toks[i + 1].si.particle == PART_COND ||
+                 ctx.toks[i + 1].si.particle == PART_QAD);
             int32_t max_raw = NEG_INF;
             if (is_eos && t.cand_count >= 2 && eos_damp < 1000) {
                 for (uint32_t k = 0; k < t.cand_count; ++k) {
@@ -7426,6 +8457,15 @@ std::string Diacritizer::diacritize_internal(
                     uint8_t pd = ck.diac[t.n - 1];
                     uint8_t pcls = (pd == DIAC_FATHA) ? 1 : ((pd == DIAC_DAMMA) ? 2 : ((pd == DIAC_KASRA) ? 3 : 0));
                     nscore += pl[pcls] * static_cast<float>(w_pron);
+                }
+                if (ce == DIAC_SUKUN) {
+                    if ((ck.flags & CF_OOV) ||
+                        (ck.verb_pattern == 0 && t.si.particle == PART_NONE && t.si.al_len == 0 &&
+                         !(ck.flags & CF_EXPANDED) && !(ck.ext_flags & (EF_PAST_TEH_FEM | EF_PLURAL_MEEM)))) {
+                        nscore += kLoanSukEnd * static_cast<float>(w_end) + kLoanSukFam * static_cast<float>(w_fam);
+                    } else if (lakin_light_ctx) {
+                        nscore += kLakinSukEnd * static_cast<float>(w_end);
+                    }
                 }
                 ck.emis += static_cast<int32_t>(std::lrintf(nscore));
             }
@@ -7486,6 +8526,19 @@ std::string Diacritizer::diacritize_internal(
         }
     }
 
+    auto& chosen = sc_buf.chosen;
+    chosen.assign(W, 0);
+    // The network has read the whole sentence. What the scores of neighbouring words add to that is less than nothing, so
+    // they are kept for the older models.
+    const bool by_word = use_v9_neural && neural_irab_.has_core() && !pair_scores_ && dump_out == nullptr && core2_dump_out == nullptr;
+    if (by_word) {
+        for (size_t i = 0; i < W; ++i) {
+            const Token& t = ctx.toks[i];
+            for (uint32_t k = 1; k < t.cand_count; ++k) {
+                if (ctx.cands[t.cand_begin + k].emis > ctx.cands[t.cand_begin + chosen[i]].emis) chosen[i] = k;
+            }
+        }
+    } else {
     auto& dp_off = sc_buf.dp_off;
     auto& dp = sc_buf.dp;
     auto& back = sc_buf.back;
@@ -7662,6 +8715,8 @@ std::string Diacritizer::diacritize_internal(
                         prev_best_idx = static_cast<int>(p);
                     }
                 }
+                // The same for every candidate of this word: starting again from 0 keeps long texts away from the limits of int32.
+                if (prev_best > NEG_INF / 2) prev_best = 0;
             }
             const BigramEntry* bg_v2 = nullptr;
             const BigramEntryV3* bg_v3 = nullptr;
@@ -7877,9 +8932,6 @@ std::string Diacritizer::diacritize_internal(
         }
     }
 
-    auto& chosen = sc_buf.chosen;
-    auto& chosen_pre = sc_buf.chosen_pre;
-    chosen.assign(W, 0);
     {
         int32_t best = NEG_INF;
         for (uint32_t c = 0; c < ctx.toks[W - 1].cand_count; ++c) {
@@ -10167,18 +11219,186 @@ std::string Diacritizer::diacritize_internal(
         }
     }
 
+    }
+
     // Pass-2: Sentence-level Orthographic Register + ArAnaSyn Clause Government + Na't/Atf + Syntactic Laws
     auto& override_idx = sc_buf.override_idx;
     auto& override_cands = sc_buf.override_cands;
     override_idx.assign(W, -1);
     override_cands.clear();
-    chosen_pre = chosen;   // the decoder's own choice, before the pass-2 laws
-    apply_pass2_grammar(ctx, tok_val, chosen, override_idx, override_cands);
+    const bool gate = use_v9_neural && neural_irab_.has_core() && rule_gate_ > 0;
+    if (gate) sc_buf.first_choice.assign(chosen.begin(), chosen.end());
+    apply_pass2_grammar(ctx, tok_val, chosen, override_idx, override_cands, part);
     apply_post_rules(ctx, tok_val, chosen, override_idx, override_cands);
+    if (gate) {   // The rules decide where the network hesitates; where it is sure, its reading stands.
+        auto parse_bq_pron = [](const Token& tk, const uint8_t* s, size_t& out_st, const uint8_t*& out_u, size_t& out_slen) -> bool {
+            if (tk.n < 4) return false;
+            size_t st = 0;
+            if (tk.n >= 5 && (s[0] == S_WAW || s[0] == S_FEH)) ++st;
+            if (tk.n - st >= 5 && (s[st] == S_BEH || s[st] == S_LAM)) ++st;
+            const size_t rem = tk.n - st;
+            const uint8_t* w = s + st;
+            if (rem < 4 || !((w[0] == S_BEH && w[1] == S_AIN && w[2] == S_DAL) ||
+                             (w[0] == S_QAF && w[1] == S_BEH && w[2] == S_LAM))) return false;
+            const uint8_t* u = w + 3;
+            const size_t slen = rem - 3;
+            const bool pron_suf =
+                (slen == 1 && (u[0] == S_HEH || u[0] == S_KAF)) ||
+                (slen == 2 && ((u[0] == S_HEH && (u[1] == S_ALEF || u[1] == S_MEEM || u[1] == S_NOON)) ||
+                               (u[0] == S_NOON && u[1] == S_ALEF) ||
+                               (u[0] == S_KAF && (u[1] == S_MEEM || u[1] == S_NOON)))) ||
+                (slen == 3 && (u[0] == S_HEH || u[0] == S_KAF) && u[1] == S_MEEM && u[2] == S_ALEF);
+            if (!pron_suf) return false;
+            out_st = st;
+            out_u = u;
+            out_slen = slen;
+            return true;
+        };
+        const NeuralIrabWorkspace& ws = sc_buf.v9_ws;
+        for (size_t i = 0; i < W; ++i) {
+            const uint32_t fc = sc_buf.first_choice[i];
+            if (override_idx[i] < 0 && chosen[i] == fc) continue;
+            const Token& t = ctx.toks[i];
+            if (t.cand_count == 0) continue;
+            const Cand& was = ctx.cands[t.cand_begin + fc];
+            int32_t lost;
+            if (override_idx[i] < 0) {
+                const Cand& now = ctx.cands[t.cand_begin + chosen[i]];
+                // لَا تُؤَجِّلْ عَمَلَ الْيَوْمِ: the rule has seen that the noun behind cannot be the subject of تُؤَجَّلُ
+                if (i > 0 && ctx.toks[i - 1].si.particle == PART_LA && ctx.toks[i - 1].boundary_before && !t.boundary_before &&
+                    was.verb_pattern == 1 && (was.ext_flags & EF_PASSIVE) && now.verb_pattern == 1 && !(now.ext_flags & EF_PASSIVE) &&
+                    now.diac[now.case_pos] == DIAC_SUKUN) continue;
+                // Coordinated temporal/locative adverbials: بَعْد/قَبْل + وَمِنْ/فَمِنْ + بَعْد/قَبْل+pronoun
+                size_t bq_st = 0, bq_sl = 0; const uint8_t* bq_u = nullptr;
+                if (i > 0 && i + 1 < W && (t.surf_flags & SF_MAN) && t.n == 3 &&
+                    (ctx.syms[t.off] == S_WAW || ctx.syms[t.off] == S_FEH) &&
+                    !t.boundary_before && !ctx.toks[i + 1].boundary_before &&
+                    was.diac[t.n - 2] == DIAC_FATHA && now.diac[t.n - 2] == DIAC_KASRA &&
+                    parse_bq_pron(ctx.toks[i - 1], &ctx.syms[ctx.toks[i - 1].off], bq_st, bq_u, bq_sl) &&
+                    parse_bq_pron(ctx.toks[i + 1], &ctx.syms[ctx.toks[i + 1].off], bq_st, bq_u, bq_sl)) continue;
+                lost = was.emis - now.emis;
+            } else {
+                const Cand& now = override_cands[override_idx[i]];
+                const uint8_t a = was.diac[was.case_pos], b = now.diac[now.case_pos];
+                if (was.case_pos != now.case_pos || a == b || a >= NUM_DIACRITICS || b >= NUM_DIACRITICS ||
+                    std::memcmp(was.diac, now.diac, was.case_pos) != 0) continue;
+                const float* el = ws.end_logp.data() + i * NUM_DIACRITICS;
+                const float* fl = ws.fam_logp.data() + i * 5;
+                const float* tl = ws.tan_logp.data() + i * 2;
+                const uint8_t fa = diac_family(a), fb = diac_family(b);
+                lost = static_cast<int32_t>(std::lrintf(
+                    (el[a] - el[b]) * static_cast<float>(v9_weights_[V9W_NEURAL_END]) +
+                    (fa < 5 && fb < 5 ? (fl[fa] - fl[fb]) * static_cast<float>(v9_weights_[V9W_NEURAL_FAM]) : 0.0f) +
+                    (tl[diac_is_tanween(a) ? 1 : 0] - tl[diac_is_tanween(b) ? 1 : 0]) * static_cast<float>(v9_weights_[V9W_NEURAL_TAN])));
+            }
+            if (lost > rule_gate_) {
+                chosen[i] = fc;
+                override_idx[i] = -1;
+            }
+        }
+        // Keep بَعْد/قَبْل + pronoun consistent with the final settled preposition decision on token i - 1
+        for (size_t i = 0; i < W; ++i) {
+            const Token& t = ctx.toks[i];
+            if (t.cand_count == 0) continue;
+            const uint8_t* ts = &ctx.syms[t.off];
+            size_t st = 0, slen = 0;
+            const uint8_t* u = nullptr;
+            if (!parse_bq_pron(t, ts, st, u, slen)) continue;
+            const Cand cur = (override_idx[i] >= 0) ? override_cands[override_idx[i]] : ctx.cands[t.cand_begin + chosen[i]];
+            if (cur.diac[st] != DIAC_FATHA || cur.diac[st + 1] != DIAC_SUKUN) continue;
+            const bool has_prep_pref = (st > 0 && (ts[st - 1] == S_BEH || ts[st - 1] == S_LAM));
+            bool after_prep = false;
+            if (i > 0 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_GEN) {
+                const Token& pt = ctx.toks[i - 1];
+                const Cand& pc = (override_idx[i - 1] >= 0) ? override_cands[override_idx[i - 1]] : ctx.cands[pt.cand_begin + chosen[i - 1]];
+                after_prep = !((pt.surf_flags & SF_MAN) && pc.diac[pt.n - 2] == DIAC_FATHA);
+            }
+            const uint8_t cur_fam = diac_family(cur.diac[st + 2]);
+            if (cur_fam == FAM_DAMMA || ((has_prep_pref || after_prep) && cur_fam != FAM_KASRA)) {
+                const uint8_t target_d = (has_prep_pref || after_prep) ? DIAC_KASRA : DIAC_FATHA;
+                const bool has_heh = (u[0] == S_HEH && (slen == 1 || u[1] == S_MEEM || u[1] == S_NOON));
+                const uint8_t target_heh = (target_d == DIAC_KASRA) ? DIAC_KASRA : DIAC_DAMMA;
+                uint32_t best_k = UINT32_MAX;
+                int32_t best_sc = NEG_INF;
+                for (uint32_t k = 0; k < t.cand_count; ++k) {
+                    const Cand& ac = ctx.cands[t.cand_begin + k];
+                    if (ac.diac[st] == DIAC_FATHA && ac.diac[st + 1] == DIAC_SUKUN &&
+                        ac.diac[st + 2] == target_d &&
+                        (!has_heh || ac.diac[st + 3] == target_heh) &&
+                        ac.emis > best_sc) {
+                        best_sc = ac.emis;
+                        best_k = k;
+                    }
+                }
+                if (best_k != UINT32_MAX) {
+                    override_idx[i] = -1;
+                    chosen[i] = best_k;
+                } else {
+                    Cand synth = cur;
+                    synth.diac[st + 2] = target_d;
+                    if (has_heh) synth.diac[st + 3] = target_heh;
+                    override_idx[i] = static_cast<int32_t>(override_cands.size());
+                    override_cands.push_back(synth);
+                }
+            }
+        }
+    }
+    if (neural_irab_.has_core() && case_rules_ != 0) {
+        auto cand_of = [&](size_t i) -> const Cand& {
+            return (override_idx[i] >= 0) ? override_cands[override_idx[i]] : ctx.cands[ctx.toks[i].cand_begin + chosen[i]];
+        };
+        for (size_t i = 0; i + 1 < W; ++i) {
+            const Token& t = ctx.toks[i];
+            const Token& o = ctx.toks[i + 1];
+            if (t.cand_count == 0 || o.cand_count == 0 || o.boundary_before || t.si.particle != PART_NONE || o.si.particle != PART_NONE ||
+                o.si.has_prep || o.si.has_conj || t.n < 3) continue;
+            const bool marked = opts.preserve_input_diac && t.has_user_diac && (case_rules_ & 1) != 0;
+            const bool forbid = (case_rules_ & 2) != 0 && i > 0 && ctx.toks[i - 1].si.particle == PART_LA && !t.boundary_before && ctx.syms[t.off] == S_TEH;
+            if (!marked && !forbid) continue;
+            const Cand v = cand_of(i), c = cand_of(i + 1);
+            if (c.verb_pattern != 0 || (v.flags & CF_SUFFIX) || is_time_adverb_noun(&ctx.syms[o.off], o.n, o.si.al_len)) continue;
+            const uint8_t fam = diac_family(c.diac[c.case_pos]);
+            // كُتِبَ الدَّرْسُ: the network read the verb without the marks of the user
+            if (marked && o.si.al_len > 0 && ctx.syms[t.off] != S_TEH &&
+                (v.pos_tag == POS_VERB_PASS || ((v.verb_pattern != 1 || i == 0 || t.boundary_before) && ctx.syms[t.off] != S_MEEM && v.diac[0] == DIAC_DAMMA && diac_family(v.diac[t.n - 2]) == FAM_KASRA && v.diac[t.n - 1] == DIAC_FATHA)) && (fam == FAM_FATHA || fam == FAM_KASRA)) {
+                enforce_case_fam_impl(ctx, chosen, override_idx, override_cands, i + 1, FAM_DAMMA, -1, 100000, true);
+            // لَا تُؤَجِّلْ عَمَلَ الْيَوْمِ: who is addressed is the subject
+            } else if (forbid && v.verb_pattern == 1 && v.pos_tag != POS_VERB_PASS && v.case_pos == t.n - 1 && v.diac[t.n - 1] == DIAC_SUKUN && fam == FAM_DAMMA) {
+                enforce_case_fam_impl(ctx, chosen, override_idx, override_cands, i + 1, FAM_FATHA, -1, 100000, true);
+            }
+        }
+    }
+
+    if (quran_ && W >= 4) {   // four words in a row as in a verse: its words are read as the Quran has them
+        uint32_t w[4] = {0, 0, 0, 0};
+        for (size_t i = 0; i < W; ++i) {
+            w[i & 3u] = quran_word_hash(&ctx.syms[ctx.toks[i].off], ctx.toks[i].n);
+            if (i < 3) continue;
+            uint32_t h = 0;
+            for (size_t j = i - 3; j <= i; ++j) h = (((h << 7) | (h >> 25)) ^ w[j & 3u]) * 0x9E3779B1u;
+            h ^= h >> 15;
+            for (uint32_t e = QURAN_BUCKETS[h >> 24]; e < QURAN_BUCKETS[(h >> 24) + 1u] && QURAN_KEYS[e] <= h; ++e) {
+                if (QURAN_KEYS[e] != h) continue;
+                const uint8_t* m = &QURAN_MARKS[QURAN_AT[e]];
+                const size_t x = i - 3 + (m[0] & 3u), n = m[0] >> 2;
+                const Token& t = ctx.toks[x];
+                if (t.cand_count == 0 || t.n != n) continue;
+                Cand c = (override_idx[x] >= 0) ? override_cands[override_idx[x]] : ctx.cands[t.cand_begin + chosen[x]];
+                for (size_t k = 0; k < n; ++k) {
+                    const uint8_t d = (m[1 + k / 2] >> ((k & 1u) * 4u)) & 15u;
+                    if (d != 15u) c.diac[k] = d;
+                }
+                override_idx[x] = static_cast<int32_t>(override_cands.size());
+                override_cands.push_back(c);
+            }
+        }
+    }
 
     std::string out;
-    out.reserve(len * 2 + 16);
-    for (const auto& sp : spans) {
+    out.reserve((part ? part->to - part->from : len) * 2 + 16);
+    span_to = std::min(span_to, spans.size());
+    for (size_t si = span_from; si < span_to; ++si) {
+        const Span& sp = spans[si];
         if (!sp.is_word) {
             out.append(raw_pool, sp.a, sp.b - sp.a);
             continue;
@@ -10188,18 +11408,7 @@ std::string Diacritizer::diacritize_internal(
             for (size_t k = 0; k < t.n; ++k) utf8_append(out, ctx.cps[t.off + k]);
             continue;
         }
-        const Cand& cur = (override_idx[sp.a] >= 0) ? override_cands[override_idx[sp.a]]
-                                                    : ctx.cands[t.cand_begin + chosen[sp.a]];
-        const Cand* pick = &cur;
-        if (core_only_overrides_) {
-            const Cand& pre = ctx.cands[t.cand_begin + chosen_pre[sp.a]];
-            bool same_but_last = (pre.case_pos == cur.case_pos);
-            for (size_t k = 0; same_but_last && k + 1 < t.n; ++k) {
-                if (pre.diac[k] != cur.diac[k]) same_but_last = false;
-            }
-            if (same_but_last && pre.diac[t.n - 1] != cur.diac[t.n - 1]) pick = &pre;
-        }
-        Cand c = *pick;
+        Cand c = (override_idx[sp.a] >= 0) ? override_cands[override_idx[sp.a]] : ctx.cands[t.cand_begin + chosen[sp.a]];
         {
             const uint8_t* ts_em = &ctx.syms[t.off];
             auto strip_shadda = [](uint8_t d) -> uint8_t {
@@ -10235,6 +11444,42 @@ std::string Diacritizer::diacritize_internal(
                 c.diac[t.n - 2] = DIAC_KASRA;
             }
         }
+#ifdef BARQ_LAB
+        if (g_lab && sp.a < g_lab->size()) {
+            LabTok& r = (*g_lab)[sp.a];
+            std::memcpy(r.fin, c.diac, 24);
+            const uint8_t lam_skip = (t.si.al_len >= 2) ? t.si.al_lam_pos : 255;
+            const uint16_t h = compute_core_hash(&ctx.syms[t.off], c.diac, c.case_pos, lam_skip);
+            for (int q = 0; q < r.ngrp; ++q) if (r.g[q].core_h == h) r.sel_grp = static_cast<uint8_t>(q);
+        }
+#endif
+        {   // Two marks that Arabic leaves no choice about, though sources often omit them.
+            const uint8_t* ts = &ctx.syms[t.off];
+            // The hamza below the alif is always read with kasra (إِلَى).
+            for (size_t k = 0; k < t.n; ++k) {
+                if (ts[k] == S_ALEF_HAMZA_B && c.diac[k] == DIAC_NONE) c.diac[k] = DIAC_KASRA;
+            }
+            // Two silent letters never meet: مِنَ الْبَيْتِ، عَنِ الْعَمَلِ، قَالَتِ الْأُمُّ، هُمُ الَّذِينَ
+            const Token* nxt = sp.a + 1 < ctx.toks.size() ? &ctx.toks[sp.a + 1] : nullptr;
+            if (nxt && !nxt->boundary_before && nxt->cand_count != 0 && t.n >= 2 && ctx.syms[nxt->off] == S_ALEF) {
+                const Cand& nc = (override_idx[sp.a + 1] >= 0) ? override_cands[override_idx[sp.a + 1]] : ctx.cands[nxt->cand_begin + chosen[sp.a + 1]];
+                const size_t e = t.n - 1;
+                const bool article = nxt->si.al_len > 0 && !nxt->si.has_prep && !nxt->si.has_conj;
+                const bool wasl = (nxt->surf_flags & SF_WASL) != 0 && nc.repl_pos != 0 && nc.diac[0] == DIAC_NONE &&
+                                  !(nxt->n >= 2 && ctx.syms[nxt->off + 1] == S_NOON && diac_has_shadda(nc.diac[1]));   // انّ: a hamza left out
+                const bool from_word = (t.surf_flags & SF_MAN) != 0 && c.diac[e - 1] == DIAC_KASRA;
+                const bool an_prep = (t.xflags & XF_IS_AN_PREP) != 0 && c.diac[e - 1] == DIAC_FATHA;
+                if (wasl && (opts.style_flags & 16u) != 0u) {
+                    if ((from_word && c.diac[e] == DIAC_FATHA) || (an_prep && c.diac[e] == DIAC_KASRA)) c.diac[e] = DIAC_SUKUN;
+                } else if (wasl && c.diac[e] == DIAC_SUKUN) {
+                    const bool pronoun = is_plural_meem_pron(ts, t.n) || (t.n == 2 && ts[0] == S_HEH && ts[1] == S_MEEM);
+                    if (from_word) c.diac[e] = article ? DIAC_FATHA : DIAC_KASRA;
+                    else if (pronoun && c.diac[e - 1] == DIAC_DAMMA) c.diac[e] = DIAC_DAMMA;
+                    else if (pronoun && c.diac[e - 1] == DIAC_KASRA && ((c.flags & CF_SUFFIX) || t.si.particle != PART_NONE)) c.diac[e] = DIAC_DAMMA;
+                    else if (t.si.particle != PART_NONE || (t.n == 2 && ts[0] == S_ALEF_HAMZA_A && ts[1] == S_YEH) || c.verb_pattern != 0 || (c.ext_flags & EF_PAST_TEH_FEM)) c.diac[e] = DIAC_KASRA;
+                }
+            }
+        }
         if (opts.preserve_input_diac && t.has_user_diac && ctx.user_diac.size() >= t.off + t.n) {
             const uint8_t* ts = &ctx.syms[t.off];
             const uint8_t* ud = &ctx.user_diac[t.off];
@@ -10262,29 +11507,6 @@ std::string Diacritizer::diacritize_internal(
                 c.diac[t.si.al_lam_pos] = DIAC_SUKUN;
             }
         }
-        if (opts.style_flags != 0u) {
-            const uint8_t* ts = &ctx.syms[t.off];
-            if ((opts.style_flags & 4u) != 0u) {
-                for (size_t k = 0; k < t.n; ++k) {
-                    if (ts[k] == S_ALEF_HAMZA_B && c.diac[k] == DIAC_NONE) {
-                        c.diac[k] = DIAC_KASRA;
-                    }
-                }
-            }
-            if ((opts.style_flags & (8u | 16u)) != 0u && sp.a + 1 < ctx.toks.size()) {
-                const Token& nxt = ctx.toks[sp.a + 1];
-                if (!nxt.boundary_before && (nxt.surf_flags & SF_WASL) && t.n >= 2) {
-                    const bool msa_vow = (opts.style_flags & 8u) != 0u;
-                    if ((t.surf_flags & SF_MAN) && c.diac[t.n - 2] == DIAC_KASRA &&
-                        (c.diac[t.n - 1] == DIAC_SUKUN || c.diac[t.n - 1] == DIAC_FATHA)) {
-                        c.diac[t.n - 1] = msa_vow ? DIAC_FATHA : DIAC_SUKUN;
-                    } else if ((t.xflags & XF_IS_AN_PREP) && c.diac[t.n - 2] == DIAC_FATHA &&
-                               (c.diac[t.n - 1] == DIAC_SUKUN || c.diac[t.n - 1] == DIAC_KASRA)) {
-                        c.diac[t.n - 1] = msa_vow ? DIAC_KASRA : DIAC_SUKUN;
-                    }
-                }
-            }
-        }
         for (size_t k = 0; k < t.n; ++k) {
             uint32_t cp = ctx.cps[t.off + k];
             if (c.repl_pos == k) cp = sym_to_cp(c.repl_sym);
@@ -10297,8 +11519,10 @@ std::string Diacritizer::diacritize_internal(
 
 #if defined(_MSC_VER)
 #define BARQ_NOINLINE __declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-#define BARQ_NOINLINE __attribute__((noinline))
+#elif defined(__clang__)
+#define BARQ_NOINLINE __attribute__((noinline, cold, minsize))
+#elif defined(__GNUC__)
+#define BARQ_NOINLINE __attribute__((noinline, cold, optimize("Os")))
 #else
 #define BARQ_NOINLINE
 #endif
@@ -10307,7 +11531,7 @@ bool Diacritizer::enforce_case_fam_impl(const Ctx& ctx, std::vector<uint32_t>& c
                                         std::vector<int32_t>& override_idx, std::vector<Cand>& override_cands,
                                         size_t i, uint8_t target_fam, int8_t tan_mode,
                                         int32_t max_emis_gap, bool force_synth) const {
-    auto get_cand = [&](size_t idx) -> const Cand& {
+    auto get_cand = [&](size_t idx) -> Cand {      // a copy: override_cands grows while the rules run
         return (override_idx[idx] >= 0) ? override_cands[override_idx[idx]] : ctx.cands[ctx.toks[idx].cand_begin + chosen[idx]];
     };
             const Token& t = ctx.toks[i];
@@ -10380,16 +11604,20 @@ bool Diacritizer::enforce_case_fam_impl(const Ctx& ctx, std::vector<uint32_t>& c
 BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::vector<ValencyInfo>& tok_val,
                                                     std::vector<uint32_t>& chosen,
                                                     std::vector<int32_t>& override_idx,
-                                                    std::vector<Cand>& override_cands) const {
+                                                    std::vector<Cand>& override_cands,
+                                                    TextPart* part) const {
     const size_t W = ctx.toks.size();
-    auto get_cand = [&](size_t idx) -> const Cand& {
+    const bool use_legacy_p2_case = !(is_v9_ && neural_irab_.valid());
+    auto get_cand = [&](size_t idx) -> Cand {      // a copy: override_cands grows while the rules run
         return (override_idx[idx] >= 0) ? override_cands[override_idx[idx]] : ctx.cands[ctx.toks[idx].cand_begin + chosen[idx]];
     };
     auto enforce_case_fam = [&](size_t i, uint8_t target_fam, int8_t tan_mode, int32_t max_emis_gap, bool force_synth) -> bool {
         return enforce_case_fam_impl(ctx, chosen, override_idx, override_cands, i, target_fam, tan_mode, max_emis_gap, force_synth);
     };
+        const size_t vote_from = part ? part->tok_from : 0u;
+        const size_t vote_to = part ? part->tok_to : W;
         int al_sukun_vote = 0;
-        for (size_t i = 0; i < W; ++i) {
+        for (size_t i = vote_from; i < vote_to; ++i) {
             const Token& t = ctx.toks[i];
             if (t.cand_count == 0) continue;
             const Cand& c = ctx.cands[t.cand_begin + chosen[i]];
@@ -10397,25 +11625,39 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                 al_sukun_vote += (c.ext_flags & EF_LAM_SUKUN) ? 1 : -1;
             }
         }
-        if (al_sukun_vote != 0) {
-            bool want_suk = al_sukun_vote > 0;
-            for (size_t i = 0; i < W; ++i) {
-                const Token& t = ctx.toks[i];
-                if (t.cand_count < 2 || t.si.al_len < 2 || (t.xflags & XF_AL_SUN)) continue;
-                const Cand& cur = ctx.cands[t.cand_begin + chosen[i]];
-                if (((cur.ext_flags & EF_LAM_SUKUN) != 0) == want_suk) continue;
-                const size_t lp = t.si.al_lam_pos;
-                for (uint32_t k = 0; k < t.cand_count; ++k) {
-                    if (k == chosen[i]) continue;
-                    const Cand& alt = ctx.cands[t.cand_begin + k];
-                    if (((alt.ext_flags & EF_LAM_SUKUN) != 0) != want_suk) continue;
-                    if (alt.emis + 1200 < cur.emis) continue;
-                    bool same_rest = true;
-                    for (size_t p = 0; p < t.n; ++p) {
-                        if (p != lp && alt.diac[p] != cur.diac[p]) { same_rest = false; break; }
-                    }
-                    if (same_rest) { chosen[i] = k; break; }
+        // The candidate that differs from the chosen one only in the sukun the majority wants, or UINT32_MAX.
+        auto other_lam = [&](size_t i, bool want_suk) -> uint32_t {
+            const Token& t = ctx.toks[i];
+            if (t.cand_count < 2 || t.si.al_len < 2 || (t.xflags & XF_AL_SUN)) return UINT32_MAX;
+            const Cand& cur = ctx.cands[t.cand_begin + chosen[i]];
+            if (((cur.ext_flags & EF_LAM_SUKUN) != 0) == want_suk) return UINT32_MAX;
+            const size_t lp = t.si.al_lam_pos;
+            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                if (k == chosen[i]) continue;
+                const Cand& alt = ctx.cands[t.cand_begin + k];
+                if (((alt.ext_flags & EF_LAM_SUKUN) != 0) != want_suk) continue;
+                if (alt.emis + 1200 < cur.emis) continue;
+                bool same_rest = true;
+                for (size_t p = 0; p < t.n; ++p) {
+                    if (p != lp && alt.diac[p] != cur.diac[p]) { same_rest = false; break; }
                 }
+                if (same_rest) return k;
+            }
+            return UINT32_MAX;
+        };
+        if (part) {
+            for (size_t i = 0; i < W; ++i) {
+                if (other_lam(i, false) != UINT32_MAX) part->touched[0] = true;
+                if (other_lam(i, true) != UINT32_MAX) part->touched[1] = true;
+            }
+            part->votes = al_sukun_vote;
+            al_sukun_vote = (part->fixed_sign != 2) ? part->fixed_sign : part->votes_before + al_sukun_vote;
+            part->used_sign = al_sukun_vote > 0 ? 1 : (al_sukun_vote < 0 ? -1 : 0);
+        }
+        if (al_sukun_vote != 0) {
+            for (size_t i = 0; i < W; ++i) {
+                const uint32_t k = other_lam(i, al_sukun_vote > 0);
+                if (k != UINT32_MAX) chosen[i] = k;
             }
         }
 
@@ -10600,7 +11842,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
             if (nx2_fem) continue;
             const Cand& nxc = get_cand(i + 1);
             if (nxc.verb_pattern != 1 || !(nxc.ext_flags & EF_PASSIVE)) continue;
-            if (nxc.diac[nxc.case_pos] != DIAC_DAMMA) continue;
+            if (nxc.diac[nxc.case_pos] != DIAC_DAMMA && nxc.diac[nxc.case_pos] != DIAC_SUKUN) continue;
             int32_t best_sc = NEG_INF;
             uint32_t best_k = UINT32_MAX;
             for (uint32_t k = 0; k < nxt.cand_count; ++k) {
@@ -10675,7 +11917,9 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
 
             {
                 const Token* pt = (!t.boundary_before && i >= 1) ? &ctx.toks[i - 1] : nullptr;
-                const Cand* pc = pt ? &get_cand(i - 1) : nullptr;
+                Cand pc_copy;
+                const Cand* pc = nullptr;
+                if (pt) { pc_copy = get_cand(i - 1); pc = &pc_copy; }
                 const Token* nx = (i + 1 < W && !ctx.toks[i + 1].boundary_before) ? &ctx.toks[i + 1] : nullptr;
                 const uint8_t* ts = &ctx.syms[t.off];
 
@@ -10688,6 +11932,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                 };
 
                 // Guard مَنْ vs مِنْ before non-verb nouns & idafa heads (مِنْ كُلِّ، مِنْ أَفْضَلِ، مِنَ الْمُحَادَثَاتِ)
+                if (use_legacy_p2_case) {
                 const bool prev2_is_awwal = (pt && !pt->boundary_before && pt->n == 2 && i >= 2 && is_awwal_tok(ctx.toks[i - 2]));
                 if (pt && !prev2_is_awwal && (pt->surf_flags & SF_MAN) && pc->diac[pt->n - 2] == DIAC_FATHA &&
                     !(t.surf_flags & SF_THEMMA)) {
@@ -10723,9 +11968,11 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                         if (best_k != UINT32_MAX) {
                             override_idx[i - 1] = -1;
                             chosen[i - 1] = best_k;
-                            pc = &get_cand(i - 1);
+                            pc_copy = get_cand(i - 1);
+                            pc = &pc_copy;
                         }
                     }
+                }
                 }
 
                 // Guard مِنْ -> مَنْ before unambiguous finite verbs / jussive conditional / negation (لَمْ / لَا / كَانَ / لَيْسَ)
@@ -10857,7 +12104,9 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                         !(cur_imp2.ext_flags & (EF_PAST_TEH_FEM | EF_PLURAL_MEEM)) &&
                         (cur_imp2.verb_pattern == 1 ||
                          (t.boundary_before && (ts[0] == S_ALEF || ts[0] == S_ALEF_HAMZA_A ||
-                          (t.n >= 4 && ts[0] == S_TEH && cur_imp2.diac[t.n - 2] == DIAC_SHADDA_FATHA)))) &&
+                          (t.n >= 4 && ts[0] == S_TEH && cur_imp2.diac[t.n - 2] == DIAC_SHADDA_FATHA))) ||
+                         (!t.si.al_len && !t.si.has_prep && t.n >= 4 && ts[0] == S_ALEF &&
+                          ts[t.n - 1] != S_TEH && cur_imp2.diac[1] == DIAC_SUKUN)) &&
                         nx->si.al_len > 0 && !nx->si.has_prep && !nx->si.has_conj &&
                         ts[t.n - 1] != S_ALEF && ts[t.n - 1] != S_WAW && ts[t.n - 1] != S_YEH && ts[t.n - 1] != S_ALEF_MAKSURA) {
                         uint32_t best_k = UINT32_MAX; int32_t best_sc = NEG_INF;
@@ -11330,7 +12579,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                                              (pt->si.particle == PART_NASB ||
                                               ((pt->si.particle == PART_AN || pt->si.particle == PART_LI_AN) && pc->morph_class != MC_PART_SHADDA));
                     enforce_case_fam(i, FAM_FATHA, 0, direct_nasb ? 3500 : 2600, direct_nasb);
-                } else if (f.clause_verb_mood == FAM_NONE &&
+                } else if (use_legacy_p2_case && f.clause_verb_mood == FAM_NONE &&
                            (cur_j.verb_pattern == 1 || t.si.particle == PART_KANA) &&
                            (t.xflags & XF_STARTS_IMPERF) && !c_al && !(cur_j.flags & (CF_SUFFIX | CF_LAM_NASB)) &&
                            cur_j.case_pos == t.n - 1 && ts[cur_j.case_pos] == S_YEH &&
@@ -11363,7 +12612,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                             const Cand& ac = ctx.cands[t.cand_begin + k];
                             if (ac.diac[st_um2] == DIAC_DAMMA && ac.diac[st_um2 + 1] == DIAC_SUKUN &&
                                 !diac_is_tanween(ac.diac[ac.case_pos])) {
-                                int32_t sc = ac.emis + ((diac_family(ac.diac[ac.case_pos]) == want_um_f) ? 2000 : 0);
+                                int32_t sc = ac.emis + ((diac_family(ac.diac[ac.case_pos]) == want_um_f) ? 20000 : 0);
                                 if (sc > best_sc) { best_sc = sc; best_k = k; }
                             }
                         }
@@ -11371,14 +12620,15 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                     }
                 }
                 const bool is_akhir_construct = (t.n == 3 && ts[0] == S_ALEF_MADDA && ts[1] == S_KHAH && ts[2] == S_REH && cur.diac[1] == DIAC_KASRA);
-                const bool pt_is_mudaf_gen = pt && (pt->si.particle == PART_NONE || is_ali_proper_cand(*pt, *pc)) &&
-                                             (pc->verb_pattern == 0 || pc->verb_pattern == 2) && !(pc->flags & CF_HAS_AL) &&
-                                             !diac_is_tanween(pc->diac[pc->case_pos]) &&
-                                             diac_family(pc->diac[pc->case_pos]) == FAM_KASRA;
                 const bool kunya_fem_proper = pt && !c_al && ts[t.n - 1] == S_TEH_MARBUTA &&
                                               is_kunya_dip_head(&ctx.syms[pt->off], pt->n);
                 const bool eff_diptote = !is_umar_age_pass2 && !is_akhir_construct &&
                                          ((cur.ext_flags & EF_DIPTOTE) || (t.is_diptote_lex == 2) || kunya_fem_proper);
+                if (use_legacy_p2_case) {
+                const bool pt_is_mudaf_gen = pt && (pt->si.particle == PART_NONE || is_ali_proper_cand(*pt, *pc)) &&
+                                             (pc->verb_pattern == 0 || pc->verb_pattern == 2) && !(pc->flags & CF_HAS_AL) &&
+                                             !diac_is_tanween(pc->diac[pc->case_pos]) &&
+                                             diac_family(pc->diac[pc->case_pos]) == FAM_KASRA;
                 const bool dip_noun = (cur.verb_pattern != 1 && !c_part_non_noun && !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur)) &&
                                       !(cur.flags & CF_SUFFIX) &&
                                       (!c_gen || eff_diptote) &&
@@ -11396,7 +12646,9 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                                             (classify_diptote_stem(&ctx.syms[t.off], t.n, t.si.al_len, cur.diac) == 2);
                     const size_t afal_st = t.si.al_len + ((t.si.al_len == 0 && (t.si.has_prep || t.si.has_conj)) ? 1 : 0);
                     const bool afal_super = (t.n == afal_st + 4 && ctx.syms[t.off + afal_st] == S_ALEF_HAMZA_A);
-                    const Cand* nxc_p = nx ? &get_cand(i + 1) : nullptr;
+                    Cand nxc_copy;
+                    const Cand* nxc_p = nullptr;
+                    if (nx) { nxc_copy = get_cand(i + 1); nxc_p = &nxc_copy; }
                     const bool nx_is_mudaf_noun = nx && nxc_p && nx->si.particle == PART_NONE && !nx->is_ibn && !nx->si.has_prep &&
                                                   (nxc_p->verb_pattern != 1 || (afal_super && nx->has_noun_lex));
                     const bool nx_coord_super = afal_super && nx &&
@@ -11420,6 +12672,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                            diac_is_tanween(cur.diac[cur.case_pos]) &&
                            !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur)) {
                     enforce_case_fam(i, cf, 0, 4000, true);
+                }
                 }
 
                 if (t.xflags & XF_IS_HAYTHU) {
@@ -11553,7 +12806,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                                (pt->n == 4 && pts[0] == S_TAH && pts[1] == S_ALEF && pts[2] == S_LAM && pts[3] == S_BEH))));
                         const bool i_kunya_dip = !i_al && is_kunya_dip_head(pts, pt->n) &&
                             (ts[t.n - 1] == S_TEH_MARBUTA || (t.n >= 4 && ts[t.n - 2] == S_ALEF && ts[t.n - 1] == S_NOON));
-                        if ((pt_loc || pt_five) && !(pt_loc && !i_al && icf == FAM_FATHA && is_num_scale_word(ts, t.n)) &&
+                        if (use_legacy_p2_case && (pt_loc || pt_five) && !(pt_loc && !i_al && icf == FAM_FATHA && is_num_scale_word(ts, t.n)) &&
                             icf != FAM_KASRA && icf != FAM_NONE && icf != FAM_SUKUN) {
                             const bool t_dip = i_kunya_dip || (!i_al && !(icur.flags & CF_SUFFIX) && ((icur.ext_flags & EF_DIPTOTE) || t.is_diptote_lex == 2));
                             enforce_case_fam(i, t_dip ? FAM_FATHA : FAM_KASRA, (i_al || t_dip) ? 0 : -1, 3500, true);
@@ -11575,7 +12828,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                 const bool c_idafa_or_loc = is_declinable_prep_noun(ts, t.n) ||
                                             (t.si.particle == PART_IDAFA_NOUN && !(t.surf_flags & SF_FIVE_NOUN) &&
                                              ts[t.n - 1] != S_ALEF_MAKSURA && ts[t.n - 1] != S_ALEF);
-                if ((c_noun_any || (cur.verb_pattern == 0 && c_idafa_or_loc)) && !is_al_aan &&
+                if (use_legacy_p2_case && (c_noun_any || (cur.verb_pattern == 0 && c_idafa_or_loc)) && !is_al_aan &&
                     !comp_num_tok && !eff_diptote && !(t.xflags & XF_IS_HAYTHU) &&
                     !(cur.ext_flags & (EF_DUAL_NOON | EF_MASC_PL_NOON)) &&
                     !(t.surf_flags & (SF_BAAD_QABL | SF_AMS | SF_INNA_PRON)) &&
@@ -11667,6 +12920,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                 }
 
                 // Law D: Clause Government corrections on bare nouns (not governed by prep/idafa)
+                if (use_legacy_p2_case) {
                 const bool pt_is_ada_exc = pt && pt->n == 3 &&
                                            ((ctx.syms[pt->off] == S_AIN && ctx.syms[pt->off + 1] == S_DAL && ctx.syms[pt->off + 2] == S_ALEF) ||
                                             (ctx.syms[pt->off] == S_KHAH && ctx.syms[pt->off + 1] == S_LAM && ctx.syms[pt->off + 2] == S_ALEF));
@@ -11734,6 +12988,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                         enforce_case_fam(i, FAM_DAMMA, -1, 3000, true);
                     }
                 }
+                }
                 // Stack-Aware Clause Laws (S1-S3): Delayed Ism across PP & Inna/Kana Khabar
                 if (f.pp_depth == 0 && !is_invar_long_vowel_end(ts, t.n, cur.case_pos, cur) && !comp_num_tok) {
                     const Cand& s_cur = get_cand(i);
@@ -11791,6 +13046,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                 }
 
                 // Law G1: Proper diptote name at BOS or after active past verb followed by بن -> DAMMA (عُمَرُ بْنُ الخَطَّابِ)
+                if (use_legacy_p2_case) {
                 if ((t.boundary_before || (pt && pt->top_pos == POS_VERB_PAST_3SG)) &&
                     (t.is_diptote_lex == 2 || classify_diptote_stem(&ctx.syms[t.off], t.n, t.si.al_len, cur.diac) == 2) &&
                     c_noun && nx && (nx->surf_flags & SF_IBN)) {
@@ -11874,10 +13130,11 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                         enforce_case_fam(i, want_b, (cur.ext_flags & EF_DIPTOTE) ? 0 : -1, 3000, true);
                     }
                 }
+                }
             }
 
             // Law H: Multi-word Na't chain + attached-conjunction agreement + Gender-Symmetric Late Na't
-            {
+            if (use_legacy_p2_case) {
                 const Cand& cur = get_cand(i);
                 const uint8_t cf = diac_family(cur.diac[cur.case_pos]);
                 const bool c_al = (cur.flags & CF_HAS_AL) || t.si.al_len > 0;
@@ -11953,7 +13210,7 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
             }
 
             // Law T: Indefinite Noun Tanween vs Mudaf Non-Tanween Disambiguation
-            {
+            if (use_legacy_p2_case) {
                 const Cand& cur = get_cand(i);
                 const uint8_t* ts = &ctx.syms[t.off];
                 const uint8_t cur_d = cur.diac[cur.case_pos];
@@ -12327,7 +13584,7 @@ BARQ_NOINLINE void Diacritizer::apply_post_rules(const Ctx& ctx, const std::vect
                                                  std::vector<int32_t>& override_idx,
                                                  std::vector<Cand>& override_cands) const {
     const size_t W = ctx.toks.size();
-    auto get_cand = [&](size_t idx) -> const Cand& {
+    auto get_cand = [&](size_t idx) -> Cand {      // a copy: override_cands grows while the rules run
         return (override_idx[idx] >= 0) ? override_cands[override_idx[idx]] : ctx.cands[ctx.toks[idx].cand_begin + chosen[idx]];
     };
     auto enforce_case_fam = [&](size_t i, uint8_t target_fam, int8_t tan_mode, int32_t max_emis_gap, bool force_synth) -> bool {
@@ -12421,10 +13678,61 @@ BARQ_NOINLINE void Diacritizer::apply_post_rules(const Ctx& ctx, const std::vect
                         (slen == 3 && (u[0] == S_HEH || u[0] == S_KAF) && u[1] == S_MEEM && u[2] == S_ALEF);
                     if (pron_suf) {
                         const Cand& cur = get_cand(i);
-                        if (cur.diac[st] == DIAC_FATHA && cur.diac[st + 1] == DIAC_SUKUN &&
-                            diac_family(cur.diac[st + 2]) == FAM_DAMMA) {
+                        if (cur.diac[st] == DIAC_FATHA && cur.diac[st + 1] == DIAC_SUKUN) {
                             const bool has_prep_pref = (st > 0 && (ts[st - 1] == S_BEH || ts[st - 1] == S_LAM));
-                            const bool after_prep = (i > 0 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_GEN);
+                            bool after_prep = false;
+                            if (i > 0 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_GEN) {
+                                const Token& pt_bq = ctx.toks[i - 1];
+                                const Cand& pc_bq = get_cand(i - 1);
+                                if ((pt_bq.surf_flags & SF_MAN) && pc_bq.diac[pt_bq.n - 2] == DIAC_FATHA) {
+                                    // Only flip مَنْ -> مِنْ when coordinated (وَمِنْ/فَمِنْ) directly after another بَعْد/قَبْل+pronoun adverbial.
+                                    bool coord_bq = false;
+                                    if (i >= 2 && !pt_bq.boundary_before && pt_bq.n == 3 &&
+                                        (ctx.syms[pt_bq.off] == S_WAW || ctx.syms[pt_bq.off] == S_FEH)) {
+                                        const Token& p2 = ctx.toks[i - 2];
+                                        const uint8_t* p2s = &ctx.syms[p2.off];
+                                        if (p2.n >= 4) {
+                                            size_t st2 = 0;
+                                            if (p2.n >= 5 && (p2s[0] == S_WAW || p2s[0] == S_FEH)) ++st2;
+                                            if (p2.n - st2 >= 5 && (p2s[st2] == S_BEH || p2s[st2] == S_LAM)) ++st2;
+                                            const size_t rem2 = p2.n - st2;
+                                            const uint8_t* w2 = p2s + st2;
+                                            if (rem2 >= 4 &&
+                                                ((w2[0] == S_BEH && w2[1] == S_AIN && w2[2] == S_DAL) ||
+                                                 (w2[0] == S_QAF && w2[1] == S_BEH && w2[2] == S_LAM))) {
+                                                const uint8_t* u2 = w2 + 3;
+                                                const size_t sl2 = rem2 - 3;
+                                                coord_bq =
+                                                    (sl2 == 1 && (u2[0] == S_HEH || u2[0] == S_KAF)) ||
+                                                    (sl2 == 2 && ((u2[0] == S_HEH && (u2[1] == S_ALEF || u2[1] == S_MEEM || u2[1] == S_NOON)) ||
+                                                                  (u2[0] == S_NOON && u2[1] == S_ALEF) ||
+                                                                  (u2[0] == S_KAF && (u2[1] == S_MEEM || u2[1] == S_NOON)))) ||
+                                                    (sl2 == 3 && (u2[0] == S_HEH || u2[0] == S_KAF) && u2[1] == S_MEEM && u2[2] == S_ALEF);
+                                            }
+                                        }
+                                    }
+                                    if (coord_bq) {
+                                        int32_t bsc = NEG_INF;
+                                        uint32_t bk = UINT32_MAX;
+                                        for (uint32_t k = 0; k < pt_bq.cand_count; ++k) {
+                                            const Cand& ac = ctx.cands[pt_bq.cand_begin + k];
+                                            if (ac.diac[pt_bq.n - 2] == DIAC_KASRA && ac.diac[pt_bq.n - 1] == DIAC_SUKUN && ac.emis > bsc) {
+                                                bsc = ac.emis;
+                                                bk = k;
+                                            }
+                                        }
+                                        if (bk != UINT32_MAX) {
+                                            override_idx[i - 1] = -1;
+                                            chosen[i - 1] = bk;
+                                            after_prep = true;
+                                        }
+                                    }
+                                } else {
+                                    after_prep = true;
+                                }
+                            }
+                            const uint8_t cur_bq_fam = diac_family(cur.diac[st + 2]);
+                            if (cur_bq_fam == FAM_DAMMA || ((has_prep_pref || after_prep) && cur_bq_fam != FAM_KASRA)) {
                             const uint8_t target_d = (has_prep_pref || after_prep) ? DIAC_KASRA : DIAC_FATHA;
                             const bool has_heh = (u[0] == S_HEH && (slen == 1 || u[1] == S_MEEM || u[1] == S_NOON));
                             const uint8_t target_heh = (target_d == DIAC_KASRA) ? DIAC_KASRA : DIAC_DAMMA;
@@ -12451,6 +13759,7 @@ BARQ_NOINLINE void Diacritizer::apply_post_rules(const Ctx& ctx, const std::vect
                                 override_cands.push_back(synth);
                             }
                             continue;
+                            }
                         }
                     }
                 }
@@ -12580,6 +13889,190 @@ BARQ_NOINLINE void Diacritizer::apply_post_rules(const Ctx& ctx, const std::vect
                             override_cands.push_back(synth);
                         }
                         continue;
+                    }
+                }
+            }
+
+            // Post-Rule 0E2: Oath وَاللَّهِ before oath-response markers (لَا / مَا / إِنَّ... / لَقَدْ / لَنْ / لَئِنْ / وَاللَّهِ / لَأَ...)
+            if (t.n == 5 && last_s == S_HEH && ts[0] == S_WAW && ts[1] == S_ALEF &&
+                ts[2] == S_LAM && ts[3] == S_LAM && i + 1 < W && !ctx.toks[i + 1].boundary_before) {
+                const Cand& cur = get_cand(i);
+                if (cur.diac[4] != DIAC_KASRA) {
+                    const Token& nx = ctx.toks[i + 1];
+                    const uint8_t* nxs = &ctx.syms[nx.off];
+                    const bool is_oath_resp =
+                        (nx.n == 2 && ((nxs[0] == S_LAM && (nxs[1] == S_ALEF || nxs[1] == S_NOON)) ||
+                                       (nxs[0] == S_MEEM && nxs[1] == S_ALEF) ||
+                                       (nxs[0] == S_ALEF_HAMZA_B && nxs[1] == S_NOON))) ||
+                        (nx.n == 3 && ((nxs[0] == S_ALEF_HAMZA_B && nxs[1] == S_NOON &&
+                                        (nxs[2] == S_YEH || nxs[2] == S_ALEF || nxs[2] == S_HEH)) ||
+                                       (nxs[0] == S_LAM && nxs[1] == S_QAF && nxs[2] == S_DAL) ||
+                                       (nxs[0] == S_LAM && nxs[1] == S_YEH_HAMZA && nxs[2] == S_NOON))) ||
+                        (nx.n == 4 && nxs[0] == S_ALEF_HAMZA_B && nxs[1] == S_NOON && nxs[2] == S_NOON &&
+                         (nxs[3] == S_YEH || nxs[3] == S_ALEF)) ||
+                        (nx.n == 5 && nxs[0] == S_WAW && nxs[1] == S_ALEF && nxs[2] == S_LAM &&
+                         nxs[3] == S_LAM && nxs[4] == S_HEH) ||
+                        (nx.n >= 3 && nxs[0] == S_LAM && nxs[1] == S_ALEF_HAMZA_A);
+                    if (is_oath_resp) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[4] == DIAC_KASRA && std::memcmp(ac.diac, cur.diac, 4) == 0 && ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[4] = DIAC_KASRA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 0E3: Classical nominal discourse openers (وَالظَّاهِرُ / وَالْمُرَادُ / وَالْأَصَحُّ ...) -> nominative before أن/به/من/في/هو/لا/ما/عدم
+            if (t.n >= 6 && t.n <= 8 && ts[0] == S_WAW && ts[1] == S_ALEF && ts[2] == S_LAM &&
+                i + 1 < W && !ctx.toks[i + 1].boundary_before) {
+                const Cand& cur = get_cand(i);
+                if (diac_family(cur.diac[t.n - 1]) == FAM_KASRA && !diac_is_tanween(cur.diac[t.n - 1])) {
+                    const uint8_t* w = ts + 3;
+                    const size_t wl = t.n - 3;
+                    bool is_disc = false;
+                    if (wl == 3) {
+                        is_disc = (w[0] == S_ALEF_HAMZA_A && ((w[1] == S_SAD && (w[2] == S_LAM || w[2] == S_HAH))));
+                    } else if (wl == 4) {
+                        is_disc =
+                            (w[0] == S_ZAH && w[1] == S_ALEF && w[2] == S_HEH && w[3] == S_REH) ||
+                            (w[0] == S_MEEM && w[1] == S_REH && w[2] == S_ALEF && w[3] == S_DAL) ||
+                            (w[0] == S_SAD && w[1] == S_HAH && w[2] == S_YEH && w[3] == S_HAH) ||
+                            (w[0] == S_JEEM && w[1] == S_WAW && w[2] == S_ALEF && w[3] == S_BEH) ||
+                            (w[0] == S_HAH && w[1] == S_ALEF && w[2] == S_SAD && w[3] == S_LAM) ||
+                            (w[0] == S_ALEF_HAMZA_A && ((w[1] == S_ZAH && w[2] == S_HEH && w[3] == S_REH) ||
+                                                        (w[1] == S_QAF && w[2] == S_REH && w[3] == S_BEH))) ||
+                            (w[0] == S_REH && w[1] == S_ALEF && w[2] == S_JEEM && w[3] == S_HAH) ||
+                            (w[0] == S_SAD && w[1] == S_WAW && w[2] == S_ALEF && w[3] == S_BEH);
+                    } else if (wl == 5) {
+                        is_disc =
+                            (w[0] == S_MEEM && w[1] == S_SHEEN && w[2] == S_HEH && w[3] == S_WAW && w[4] == S_REH) ||
+                            (w[0] == S_MEEM && w[1] == S_NOON && w[2] == S_SAD && w[3] == S_WAW && w[4] == S_REH);
+                    }
+                    if (is_disc) {
+                        const Token& nx = ctx.toks[i + 1];
+                        const uint8_t* nxs = &ctx.syms[nx.off];
+                        const bool is_disc_nx =
+                            (nx.n == 2 && ((nxs[0] == S_ALEF_HAMZA_A && nxs[1] == S_NOON) ||
+                                           (nxs[0] == S_BEH && nxs[1] == S_HEH) ||
+                                           (nxs[0] == S_MEEM && nxs[1] == S_NOON) ||
+                                           (nxs[0] == S_FEH && nxs[1] == S_YEH) ||
+                                           (nxs[0] == S_HEH && (nxs[1] == S_WAW || nxs[1] == S_YEH)) ||
+                                           (nxs[0] == S_LAM && nxs[1] == S_ALEF) ||
+                                           (nxs[0] == S_MEEM && nxs[1] == S_ALEF))) ||
+                            (nx.n == 3 && ((nxs[0] == S_ALEF_HAMZA_A && nxs[1] == S_NOON && nxs[2] == S_HEH) ||
+                                           (nxs[0] == S_BEH && nxs[1] == S_HEH && (nxs[2] == S_ALEF || nxs[2] == S_MEEM)) ||
+                                           (nxs[0] == S_MEEM && nxs[1] == S_NOON && nxs[2] == S_HEH) ||
+                                           (nxs[0] == S_AIN && nxs[1] == S_DAL && nxs[2] == S_MEEM))) ||
+                            (nx.n == 4 && ((nxs[0] == S_ALEF_HAMZA_A && nxs[1] == S_NOON && nxs[2] == S_HEH &&
+                                            (nxs[3] == S_ALEF || nxs[3] == S_MEEM)) ||
+                                           (nxs[0] == S_MEEM && nxs[1] == S_NOON && nxs[2] == S_HEH && nxs[3] == S_ALEF))) ||
+                            (nx.n == 5 && nxs[0] == S_ALEF_HAMZA_A && nxs[1] == S_NOON && nxs[2] == S_HEH &&
+                             nxs[3] == S_MEEM && nxs[4] == S_ALEF);
+                        if (is_disc_nx) {
+                            const uint8_t target_d = diac_has_shadda(cur.diac[t.n - 1]) ? DIAC_SHADDA_DAMMA : DIAC_DAMMA;
+                            uint32_t best_k = UINT32_MAX;
+                            int32_t best_sc = NEG_INF;
+                            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                const Cand& ac = ctx.cands[t.cand_begin + k];
+                                if (ac.diac[t.n - 1] == target_d && std::memcmp(ac.diac, cur.diac, t.n - 1) == 0 && ac.emis > best_sc) {
+                                    best_sc = ac.emis;
+                                    best_k = k;
+                                }
+                            }
+                            if (best_k != UINT32_MAX) {
+                                override_idx[i] = -1;
+                                chosen[i] = best_k;
+                            } else {
+                                Cand synth = cur;
+                                synth.diac[t.n - 1] = target_d;
+                                override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                override_cands.push_back(synth);
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Post-Rule 0E4: Diminutive time/place adverbs قُبَيْلَ / بُعَيْدَ / وَقُبَيْلَ / وَبُعَيْدَ
+            if ((t.n == 4 || (t.n == 5 && ts[0] == S_WAW)) && (last_s == S_LAM || last_s == S_DAL)) {
+                const size_t st = (t.n == 5) ? 1u : 0u;
+                const uint8_t* w = ts + st;
+                const bool is_qb =
+                    (w[0] == S_QAF && w[1] == S_BEH && w[2] == S_YEH && w[3] == S_LAM) ||
+                    (w[0] == S_BEH && w[1] == S_AIN && w[2] == S_YEH && w[3] == S_DAL);
+                if (is_qb && !(i > 0 && !t.boundary_before && ctx.toks[i - 1].si.particle == PART_GEN)) {
+                    const Cand& cur = get_cand(i);
+                    if (cur.diac[st] == DIAC_DAMMA && cur.diac[t.n - 1] == DIAC_DAMMA) {
+                        uint32_t best_k = UINT32_MAX;
+                        int32_t best_sc = NEG_INF;
+                        for (uint32_t k = 0; k < t.cand_count; ++k) {
+                            const Cand& ac = ctx.cands[t.cand_begin + k];
+                            if (ac.diac[t.n - 1] == DIAC_FATHA && std::memcmp(ac.diac, cur.diac, t.n - 1) == 0 && ac.emis > best_sc) {
+                                best_sc = ac.emis;
+                                best_k = k;
+                            }
+                        }
+                        if (best_k != UINT32_MAX) {
+                            override_idx[i] = -1;
+                            chosen[i] = best_k;
+                        } else {
+                            Cand synth = cur;
+                            synth.diac[t.n - 1] = DIAC_FATHA;
+                            override_idx[i] = static_cast<int32_t>(override_cands.size());
+                            override_cands.push_back(synth);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Post-Rule 0E5: Direct quote opener after بِقَوْلِهِ / لِقَوْلِهِ
+            if (i > 0 && !t.boundary_before && t.si.al_len > 0 && !t.si.has_prep) {
+                const Token& pt = ctx.toks[i - 1];
+                if (pt.n == 5) {
+                    const uint8_t* pts = &ctx.syms[pt.off];
+                    if ((pts[0] == S_BEH || pts[0] == S_LAM) && pts[1] == S_QAF &&
+                        pts[2] == S_WAW && pts[3] == S_LAM && pts[4] == S_HEH) {
+                        const Cand& cur = get_cand(i);
+                        if (cur.verb_pattern == 0 && diac_family(cur.diac[t.n - 1]) == FAM_KASRA &&
+                            !diac_is_tanween(cur.diac[t.n - 1])) {
+                            const uint8_t target_d = diac_has_shadda(cur.diac[t.n - 1]) ? DIAC_SHADDA_DAMMA : DIAC_DAMMA;
+                            uint32_t best_k = UINT32_MAX;
+                            int32_t best_sc = NEG_INF;
+                            for (uint32_t k = 0; k < t.cand_count; ++k) {
+                                const Cand& ac = ctx.cands[t.cand_begin + k];
+                                if (ac.diac[t.n - 1] == target_d && std::memcmp(ac.diac, cur.diac, t.n - 1) == 0 && ac.emis > best_sc) {
+                                    best_sc = ac.emis;
+                                    best_k = k;
+                                }
+                            }
+                            if (best_k != UINT32_MAX) {
+                                override_idx[i] = -1;
+                                chosen[i] = best_k;
+                            } else {
+                                Cand synth = cur;
+                                synth.diac[t.n - 1] = target_d;
+                                override_idx[i] = static_cast<int32_t>(override_cands.size());
+                                override_cands.push_back(synth);
+                            }
+                            continue;
+                        }
                     }
                 }
             }
@@ -13391,6 +14884,9 @@ void Diacritizer::dump_v9_sentence(const char* gold_utf8, size_t len, std::vecto
         }
     }
     if (gold_diacs.empty()) return;
+    #ifdef BARQ_LAB
+    if (g_lab) { diacritize_internal(plain.data(), plain.size(), default_run_options(), nullptr, &gold_diacs, nullptr, nullptr, nullptr); return; }
+#endif
     diacritize_internal(plain.data(), plain.size(), default_run_options(), nullptr, &gold_diacs, nullptr, nullptr, &out);
 }
 

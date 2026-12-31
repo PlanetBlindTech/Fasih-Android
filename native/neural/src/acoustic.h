@@ -8,6 +8,8 @@ struct Request {
   int count;
   int speaker;
   float pace, pitch_mul, pitch_add;
+  int32_t held{-1};                          // this token lasts `longer` times as long, and at least `least` frames
+  float longer{1.0f}, least{0.0f};
 };
 class Acoustic {
  public:

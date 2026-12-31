@@ -35,12 +35,16 @@ final class PhononText {
     }
 
     static String name(Context context, PhononCatalog.Pack p) {
-        return context.getString(R.string.phonon_name, VoiceCatalog.getLocalizedLanguageName(context, p.language));
+        String own = p.more == null ? "" : p.more.words.name(context);
+        return !own.isEmpty() ? own : context.getString(R.string.phonon_name, VoiceCatalog.getLocalizedLanguageName(context, p.language));
     }
 
     static String description(Context context, PhononCatalog.Pack p) {
-        String voices;
-        if ("ar".equals(p.code)) {
+        String voices = p.more == null ? "" : p.more.words.description(context);
+        if (!voices.isEmpty()) {
+            return context.getString(R.string.phonon_about) + " " + voices;
+        }
+        if ("ar".equals(p.code) && p.more == null) {
             voices = context.getString(R.string.phonon_voices_ar);
         } else {
             int women = 0;

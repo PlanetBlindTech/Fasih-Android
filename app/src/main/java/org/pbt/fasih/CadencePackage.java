@@ -233,7 +233,8 @@ final class CadencePackage {
                     return p;
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w("Fasih.CadencePackage", "The catalog could not be read", t);
         }
         return null;
     }

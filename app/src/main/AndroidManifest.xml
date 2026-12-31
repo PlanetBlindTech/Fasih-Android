@@ -257,6 +257,28 @@
                 <data android:pathPattern=".*\\..*\\..*\\.safetensors" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.safetensors" />
             </intent-filter>
+            <!-- NVDA's speech dictionaries (.dic): with whatever type a file manager gives them, or none. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.dic" />
+                <data android:pathPattern=".*\\..*\\.dic" />
+                <data android:pathPattern=".*\\..*\\..*\\.dic" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.dic" />
+                <data android:pathPattern=".*\\..*\\.dic" />
+                <data android:pathPattern=".*\\..*\\..*\\.dic" />
+            </intent-filter>
         </activity>
 
         <activity

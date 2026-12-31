@@ -714,6 +714,9 @@ final class ArabicCountHelper {
             if (PAT_TIME_UNIT_AFTER.matcher(after).find()) {
                 continue;                                      // "3:45 دقيقة": the writer named the unit
             }
+            if (threeParts && a <= 23 && AddonNumbers.clockBeforeBattery(text, start, end)) {
+                continue;                                      // "12:45:11 مستوى البطارية": the time of day
+            }
             String before = wordBefore(text, start);
             boolean duration;
             if (threeParts) {
@@ -724,7 +727,7 @@ final class ArabicCountHelper {
                 duration = isDurationContext(text, start, false) || m.group(1).equals("0")
                         && (!(before != null && CLOCK_WORDS.contains(bare(before)))
                                 || !out.isEmpty() && start - out.get(out.size() - 1).end <= 8)      // "0:04 من 0:12"
-                        && !after.matches("(?s)\\s*[-\u2013]\\s*\\d.*");
+                        && !RegexCache.of("(?s)\\s*[-\u2013]\\s*\\d.*").matcher(after).matches();
             }
             if (!duration) {
                 continue;

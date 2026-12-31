@@ -148,7 +148,7 @@ final class NeuralPhrasing {
     /** {@code own}: the voice finds the vowels itself, so it knows best how a ة is said in its place («حملة تطعيم»). */
     static List<String> phononParts(String text, boolean own) {
         List<String> out = new ArrayList<>();
-        for (String part : phonon(breathing(own ? text : taMarbuta(text))).split("(?<=،)\\s*(?=\\S)")) {
+        for (String part : RegexCache.of("(?<=،)\\s*(?=\\S)").split(phonon(breathing(own ? text : taMarbuta(text))))) {
             if (!part.trim().isEmpty()) {
                 out.add(own ? part.trim() : taMarbuta(part.trim()));           // also one that has just lost its vowel before a pause
             }
@@ -220,7 +220,7 @@ final class NeuralPhrasing {
      * cuts anything longer in its middle, and each half was read as a sentence of its own (يستطيع قراءة الرسائل التي | يتم
      * إرسالها). So a text longer than that, without a mark, gets its pause where a reader would take one.
      */
-    private static final int ONE_BREATH = 260;
+    static final int ONE_BREATH = 260;
 
     private static String breathing(String text) {
         if (text.length() <= ONE_BREATH) {
@@ -234,6 +234,22 @@ final class NeuralPhrasing {
             pos = m.end();
         }
         return out.append(cut(text.substring(pos))).toString();
+    }
+
+    /**
+     * {@code text} with a pause (،) put in its first part, so that no more than {@code share} of that is before it; null when
+     * there is no good place, or either side would be shorter than {@code shortest} characters.
+     */
+    static String sooner(String text, double share, int shortest) {
+        Matcher m = INNER_MARK.matcher(text);
+        int length = m.find() ? m.start() : text.length();
+        int most = Math.min((int) (length * share), length - shortest);
+        most = Math.max(most, Math.min(shortest + 20, length - shortest));
+        if (most < shortest) {
+            return null;
+        }
+        int end = AddonText.bestBreak(text.substring(0, length), Math.max(shortest, most / 2), most);
+        return end <= 0 ? null : text.substring(0, end) + "،" + text.substring(end);
     }
 
     private static String cut(String part) {
@@ -264,7 +280,7 @@ final class NeuralPhrasing {
                 continue;
             }
             String part = lighter(out.substring(from));
-            part = AddonText.sukoonAtAutomaticPause() ? AddonText.pausalEnding(part, true) : lastVowelWritten(part);
+            part = lastVowelWritten(AddonText.sukoonAtAutomaticPause() ? AddonText.pausalEnding(part, true) : part);
             out.setLength(from);
             out.append(part).append('،');
             from = out.length();
@@ -275,7 +291,7 @@ final class NeuralPhrasing {
             return all;
         }
         // most often it is a word that did not pass through the pauses, as the name of a sign (نُقْطَةٌ)
-        return endingsWanted() ? lastVowelWritten(all) : AddonText.pausalEnding(all, true);
+        return lastVowelWritten(endingsWanted() ? all : AddonText.pausalEnding(all, true));   // still there: the writer typed it
     }
 
     /**

@@ -1,0 +1,8 @@
+{
+  global:
+    barq_*;
+    tashkeel_*;
+    Java_com_planetblindtech_barq_*;
+  local:
+    *;
+};

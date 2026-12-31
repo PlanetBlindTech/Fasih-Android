@@ -1740,7 +1740,7 @@ static void MatchRule(Translator *tr, char *word[], char *word_start, int group_
 						syllable_count += 1; // number of syllables to match
 					}
 					vowel = 0;
-					while (letter_w != RULE_SPACE) {
+					while (letter_w != RULE_SPACE && letter_w != 0) {
 						if ((vowel == 0) && IsLetter(tr, letter_w, LETTERGP_VOWEL2)) {
 							// this is counting vowels which are separated by non-vowel letters
 							vowel_count++;
@@ -1757,7 +1757,7 @@ static void MatchRule(Translator *tr, char *word[], char *word_start, int group_
 				case RULE_NOVOWELS:
 				{
 					char *p = post_ptr + letter_xbytes;
-					while (letter_w != RULE_SPACE) {
+					while (letter_w != RULE_SPACE && letter_w != 0) {
 						if (IsLetter(tr, letter_w, LETTERGP_VOWEL2)) {
 							failed = 1;
 							break;
@@ -1932,7 +1932,7 @@ static void MatchRule(Translator *tr, char *word[], char *word_start, int group_
 				case RULE_NOVOWELS:
 				{
 					char *p = pre_ptr - letter_xbytes;
-					while (letter_w != RULE_SPACE) {
+					while (letter_w != RULE_SPACE && letter_w != 0) {
 						if (IsLetter(tr, letter_w, LETTERGP_VOWEL2)) {
 							failed = 1;
 							break;
@@ -3011,6 +3011,8 @@ static void DollarRule(char *word[], char *word_start, int consumed, int group_l
 	// $list or $p_alt
 	// make a copy of the word up to the post-match characters
 	int ix = *word - word_start + consumed + group_length + 1;
+	if (ix > N_WORD_BYTES-2)
+		ix = N_WORD_BYTES-2; // Fasih: a word longer than the buffer
 	memcpy(word_buf, word_start-1, ix);
 	word_buf[ix] = ' ';
 	word_buf[ix+1] = 0;

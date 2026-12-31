@@ -172,7 +172,7 @@ final class LatinTextNormalizer {
     /** Singular after {@code number}? English, Spanish, Portuguese: exactly one. French: below two. */
     private static boolean singular(String number, int lang) {
         if (lang == FR) {
-            return number.matches("[01](?:,\\d+)?");
+            return RegexCache.of("[01](?:,\\d+)?").matcher(number).matches();
         }
         return "1".equals(number);
     }
@@ -189,7 +189,7 @@ final class LatinTextNormalizer {
      * in French); null when the digits are read right as they are.
      */
     static String agreeing(int lang, String number, boolean feminine) {
-        if (!number.matches("[1-9]\\d?")) {
+        if (!RegexCache.of("[1-9]\\d?").matcher(number).matches()) {
             return null;
         }
         int n = Integer.parseInt(number);
@@ -306,7 +306,7 @@ final class LatinTextNormalizer {
             "(?<![\\d.,])\\d{1,3}(?:\\.\\d{3})+(?![\\d]|[.,]\\d)");
 
     private static String joinThousands(String text, int lang) {
-        String t = replace(THOUSANDS_NBSP, text, m -> m.group().replaceAll("[\\u00A0\\u202F\\u2009]", ""));
+        String t = replace(THOUSANDS_NBSP, text, m -> RegexCache.of("[\\u00A0\\u202F\\u2009]").matcher(m.group()).replaceAll(""));
         if (lang == FR) {
             t = replace(THOUSANDS_SPACE_FR, t, m -> m.group().replace(" ", ""));
             t = replace(THOUSANDS_DOT_FR, t, m -> m.group().replace(".", ""));
@@ -475,7 +475,7 @@ final class LatinTextNormalizer {
         if (sep > 0 && amount.length() - sep - 1 == 2 && minor != null) {
             String whole = amount.substring(0, sep);
             String cents = stripZeros(amount.substring(sep + 1));
-            boolean noWhole = whole.matches("0+");
+            boolean noWhole = RegexCache.of("0+").matcher(whole).matches();
             boolean noCents = cents.equals("0");
             if (noWhole && noCents) {
                 return count("0", major, lang);
@@ -1365,7 +1365,7 @@ final class LatinTextNormalizer {
         if (hasDigit(t)) {
             t = replace(NUMBER_PATTERNS[lang], t,
                     m -> capitalizedLike(m.group(1), BEFORE_NUMBER.get(lang).get(m.group(1))) + " ");
-            t = t.replaceAll("(?<=\\p{L}) {2}(?=\\d)", " ");
+            t = RegexCache.of("(?<=\\p{L}) {2}(?=\\d)").matcher(t).replaceAll(" ");
         }
         return t;
     }

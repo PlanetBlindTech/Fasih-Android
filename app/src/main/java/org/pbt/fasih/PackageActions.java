@@ -17,10 +17,10 @@ import java.util.List;
 
 /**
  * What a long press on a voice package's row offers, as on a voice, and TalkBack's actions menu by name: "Download the
- * package" (or "Cancel the download" while it downloads), or, once downloaded, "Delete the package" and "Export the package".
+ * package" (or "Cancel the download" while it downloads), or, once downloaded, "Update the package" when the catalogue has a newer one, "Delete the package" and "Export the package".
  */
 final class PackageActions {
-    private static final int[] IDS = {R.id.action_cadence_package_1, R.id.action_cadence_package_2};
+    private static final int[] IDS = {R.id.action_cadence_package_1, R.id.action_cadence_package_2, R.id.action_cadence_package_3};
 
     private final Activity activity;
     private final VoicePackage pack;
@@ -88,25 +88,38 @@ final class PackageActions {
             labels.add(activity.getString(R.string.cadence_cancel_download));
             runs.add(() -> PackageDownloadService.cancel(activity, pack));
         } else if (pack.isInstalled(activity)) {
+            if (pack.hasUpdate(activity)) {
+                labels.add(activity.getString(R.string.package_update));
+                runs.add(this::download);
+            }
             labels.add(activity.getString(R.string.cadence_delete));
             runs.add(this::confirmDelete);
             labels.add(activity.getString(R.string.cadence_export));
             runs.add(() -> VoicePackUi.export(activity, Collections.singletonList(pack.asItem(activity))));
         } else {
             labels.add(activity.getString(R.string.cadence_download));
-            runs.add(() -> {
-                if (!VoiceCatalog.isNetworkAvailable(activity)) {
-                    Toast.makeText(activity, R.string.voice_internet_required, Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                pack.download(activity);
-                PackageDownloadService.sendToBackground(activity, pack);     // it has no page of its own here
-                started.run();
-            });
+            runs.add(this::download);
         }
     }
 
+    private void download() {
+        if (!VoiceCatalog.isNetworkAvailable(activity)) {
+            Toast.makeText(activity, R.string.voice_internet_required, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pack.download(activity);
+        PackageDownloadService.sendToBackground(activity, pack);             // it has no page of its own here
+        started.run();
+    }
+
     private void confirmDelete() {
+        if (VoiceManagerHelper.isLastArabic(activity, pack)) {
+            new AlertDialog.Builder(activity)
+                    .setMessage(R.string.voice_delete_last_arabic_error)
+                    .setPositiveButton(R.string.ok, null)
+                    .show();
+            return;
+        }
         new AlertDialog.Builder(activity)
                 .setTitle(R.string.cadence_delete)
                 .setMessage(pack.deleteQuestion(activity))

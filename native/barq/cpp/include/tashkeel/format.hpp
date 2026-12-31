@@ -3,6 +3,15 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define TASH_PREFETCH(p) __builtin_prefetch((p), 0, 1)
+#elif defined(_MSC_VER) && defined(_M_X64)
+#include <xmmintrin.h>
+#define TASH_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T2)
+#else
+#define TASH_PREFETCH(p) ((void)(p))
+#endif
+
 namespace tashkeel {
 
 constexpr uint32_t TASH_MAGIC = 0x48534154;
@@ -11,6 +20,7 @@ constexpr uint16_t TASH_COMP_DEFLATE = 1;
 constexpr uint16_t TASH_COMP_DEFLATE_PF = 2; // raw DEFLATE + TPF2 lossless structural pre-filter
 constexpr uint16_t TASH_COMP_DEFLATE_PF_MT = 3; // multi-chunk parallel raw DEFLATE + TPF2
 constexpr uint16_t TASH_COMP_DEFLATE_PF_PAR = 4; // low-peak-RAM parallel chunk inflate+unfilter into final buffer
+constexpr uint16_t TASH_COMP_COLUMNS        = 6;     // structure-derived byte columns (tash_columns.hpp)
 constexpr uint32_t TASH_PF_MAGIC = 0x32465054u; // "TPF2"
 constexpr uint16_t TASH_VERSION_2 = 2;
 constexpr uint16_t TASH_VERSION_3 = 3;
@@ -43,6 +53,11 @@ constexpr uint32_t V9F_COMPACT_META = 1u << 4;
 constexpr uint32_t V9F_COMPACT_META_3B = 1u << 5;
 constexpr uint32_t NEURAL_IRAB_MAGIC = 0x4241524Eu; // "NRAB"
 constexpr uint16_t NRAB_FLAG_SPARSE_W2R = 1u;
+constexpr uint16_t NRAB_FLAG_CORE = 2u;   // the network also scores the readings of a word
+constexpr uint16_t NRAB_FLAG_LETTERS = 8u; // rows of the readings are picked by the letters of the word, not by its number
+constexpr uint16_t NRAB_FLAG_LAYERS = 4u; // layers of unequal parts: from byte 32 on one u16 per layer (up to 16), see below
+constexpr size_t   NRAB_LAYERS_AT = 32;
+constexpr uint16_t NRAB_LAYER_NO_CONV = 0x8000u;   // the layer has no convolution; the low bits are its own width d_ff, 0 = none
 
 enum DiacriticId : uint8_t {
     DIAC_NONE = 0,
@@ -169,6 +184,13 @@ constexpr uint8_t CORE_DIR_RIGHT = 1;
 constexpr uint8_t CORE_DIR_CTR3 = 2;
 
 #pragma pack(push, 1)
+// Behind an unpacked image written by Diacritizer::save_unpacked(): CRC-32 of the image before it.
+constexpr uint32_t TASH_RAW_TRAILER_MAGIC = 0x43524354;      // "TCRC"
+struct RawImageTrailer {
+    uint32_t magic;
+    uint32_t crc32;
+};
+
 struct CompressedFileHeader {
     uint32_t magic;             // TASH_COMP_MAGIC
     uint16_t method;            // TASH_COMP_DEFLATE (1 = raw RFC-1951 DEFLATE)

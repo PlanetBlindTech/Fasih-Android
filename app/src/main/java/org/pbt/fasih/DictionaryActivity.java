@@ -192,10 +192,7 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
     private void openImportPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/json");
-        // Also accept octet-stream for files that aren't recognized as JSON
-        String[] mimeTypes = {"application/json", "application/octet-stream", "text/plain"};
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
+        intent.setType("*/*");                               // no phone knows a type for NVDA's .dic; the content decides
         try {
             importLauncher.launch(intent);
         } catch (Exception e) {
@@ -209,11 +206,12 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
         final DictionaryManager.UserDict target = dictionary;
         new Thread(() -> {
             int added = -1;
+            final int[] left = {0};
             try (InputStream is = app.getContentResolver().openInputStream(uri)) {
                 if (is != null) {
                     byte[] text = DictionaryManager.readUtf8(is, DictionaryManager.MAX_IMPORT_BYTES)
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    added = target.importEntries(new java.io.ByteArrayInputStream(text));
+                    added = target.importEntries(new java.io.ByteArrayInputStream(text), left);
                 }
             } catch (Exception | OutOfMemoryError e) {
                 Log.e(TAG, "Import failed", e);
@@ -226,8 +224,11 @@ public class DictionaryActivity extends AppCompatActivity implements DictionaryI
                         refreshList();
                     }
                 }
-                Toast.makeText(app, count < 0 ? R.string.dict_import_fail : R.string.dict_import_success,
-                        count < 0 ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+                String said = app.getString(count < 0 ? R.string.dict_import_fail : R.string.dict_import_success);
+                if (count >= 0 && left[0] > 0) {
+                    said += ". " + app.getString(R.string.dict_import_left, left[0]);
+                }
+                Toast.makeText(app, said, count < 0 || left[0] > 0 ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
             });
         }, "fasih-dict-import").start();
     }

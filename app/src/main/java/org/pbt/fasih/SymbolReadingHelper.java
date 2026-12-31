@@ -73,8 +73,8 @@ public final class SymbolReadingHelper {
         if (!m.find()) {
             return text;
         }
-        boolean key = m.group(1).matches("(?s).*[2-9\u0662-\u0669].*");
-        if (!key && (text.substring(m.end()).matches("(?s).*[A-Za-z].*") || Character.isLowerCase(m.group(2).charAt(0)))) {
+        boolean key = RegexCache.of("(?s).*[2-9\u0662-\u0669].*").matcher(m.group(1)).matches();
+        if (!key && (RegexCache.of("(?s).*[A-Za-z].*").matcher(text.substring(m.end())).matches() || Character.isLowerCase(m.group(2).charAt(0)))) {
             return text;                                // «DEF CON», "def main": text, not a key
         }
         StringBuilder b = new StringBuilder(m.group(1));
@@ -135,7 +135,7 @@ public final class SymbolReadingHelper {
         if (foreign && text != null && (text.indexOf('²') >= 0 || text.indexOf('³') >= 0)
                 && "en".equals(SymbolNames.code(SymbolNames.foreignLanguage(context)))) {
             // x² in an Arabic sentence is read by the voice that reads the x
-            text = POWER.matcher(text).replaceAll("$1 squared ").replaceAll("(?<![\\p{L}\\p{N}])(?<!\\d )([A-Za-z])³(?![\\p{L}\\p{N}])", "$1 cubed ");
+            text = RegexCache.of("(?<![\\p{L}\\p{N}])(?<!\\d )([A-Za-z])³(?![\\p{L}\\p{N}])").matcher(POWER.matcher(text).replaceAll("$1 squared ")).replaceAll("$1 cubed ");
         }
         String language = foreign ? SymbolNames.foreignLanguage(context) : "English";
         int none = foreign ? interfaceScript : BilingualSegmenter.SCRIPT_ARABIC;
@@ -180,9 +180,22 @@ public final class SymbolReadingHelper {
 
     /** For a text that a foreign voice of {@code language} reads whole. */
     static String applyForeign(Context context, String text, String language) {
+        return applyForeign(context, text, language, null);
+    }
+
+    /** The same at the level chosen for {@code voice}: its own, the secondary voice's, or the general one. */
+    static String applyForeign(Context context, String text, String language, String voice) {
         int level = LEVEL_SOME;
         try {
-            level = levelOf(PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_LEVEL, DEFAULT_LEVEL));
+            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+            if (voice != null && VoiceSettings.isEnabled(context)) {
+                level = levelOf(VoiceSettings.getString(context, VoiceSettings.idOf(context, voice), VoiceSettings.PUNCTUATION));
+            } else {
+                boolean secondary = voice != null && prefs.getBoolean("use_bilingual", true)
+                        && prefs.getBoolean("separate_secondary_settings", false)
+                        && voice.equalsIgnoreCase(VoiceSelectorHelper.resolveSecondaryVoice(context));
+                level = levelOf(prefs.getString(secondary ? PREF_SECONDARY_LEVEL : PREF_LEVEL, DEFAULT_LEVEL));
+            }
         } catch (Throwable ignored) {
         }
         return apply(text, new Levels(level, level, true, language, BilingualSegmenter.SCRIPT_SECONDARY, 0));

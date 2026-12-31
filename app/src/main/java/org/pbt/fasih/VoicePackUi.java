@@ -983,7 +983,8 @@ final class VoicePackUi {
             List<String> names = new ArrayList<>();
             try {
                 names = VoicePackHelper.installLanguages(app, analysis);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("Fasih.VoicePackUi", "The languages were not installed", t);
             }
             busy.close();
             final List<String> installed = names;

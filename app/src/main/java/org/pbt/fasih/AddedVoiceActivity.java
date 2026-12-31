@@ -152,7 +152,7 @@ public class AddedVoiceActivity extends AppCompatActivity {
     private void chooseLanguages() {
         final List<String> codes = new ArrayList<>();
         List<String> others = new ArrayList<>();
-        for (String code : PhononCatalog.PACKS.keySet()) {
+        for (String code : NeuralPackage.languagesForAdded()) {
             (isHere(code) ? codes : others).add(code);
         }
         codes.addAll(others);
@@ -174,7 +174,7 @@ public class AddedVoiceActivity extends AppCompatActivity {
                 .setPositiveButton(R.string.added_voice_done, (d, w) -> {
                     chosen.clear();
                     // in the catalogue's order, whichever was ticked first
-                    for (String code : PhononCatalog.PACKS.keySet()) {
+                    for (String code : NeuralPackage.languagesForAdded()) {
                         if (ticked[codes.indexOf(code)]) {
                             chosen.add(code);
                         }

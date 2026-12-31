@@ -427,7 +427,7 @@ public final class FasihCache {
             if (context != null && name != null
                     && ("zayd".equalsIgnoreCase(name.trim()) || VoiceCatalog.BUNDLED_ZAYD_SYSTEM_NAME.equalsIgnoreCase(name.trim())
                     || VoiceCatalog.BUNDLED_ENGLISH_NAME.equalsIgnoreCase(name.trim()))
-                    && CadenceVoices.engineVoiceCount(VoiceCatalog.getInstalledArabicVoices(context)) == 0
+                    && VoiceCatalog.getInstalledArabicVoices(context).isEmpty()
                     && bundledZaydAvailable(context)) {
                 return 0;
             }

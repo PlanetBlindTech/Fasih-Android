@@ -54,6 +54,13 @@ final class TinyArabic {
             this.symbols = symbols;
         }
 
+        /** The sounds from {@code from} to {@code to} as a piece of their own. */
+        Piece part(int from, int to) {
+            List<String> some = new ArrayList<>(sounds.subList(from, to));
+            return levels != null ? new Piece(some, Arrays.copyOfRange(levels, from, Math.max(from, Math.min(to, levels.length))), symbols)
+                    : new Piece(some, stress >= from && stress < to ? stress - from : -1);
+        }
+
         int level(int i) {
             return levels != null ? levels[i] : i == stress ? 1 : 0;
         }
@@ -257,7 +264,7 @@ final class TinyArabic {
                 continue;
             }
             int b = g.get(i).m;
-            if (i == last && pause && (a & (SHORT | TAN_U | TAN_I)) != 0) {
+            if (i == last && pause && (a & (SHORT | TAN_U | TAN_I)) != 0 && !AddonText.writerEnds(typed)) {
                 a &= SHADDA;                               // the end of a phrase is said without its case ending, as everywhere
                 if (a == 0) {
                     continue;
@@ -275,6 +282,37 @@ final class TinyArabic {
             }
         }
         return write(g, true) + (tell ? TYPED + (end ? String.valueOf(TYPED_END) : "") : "");
+    }
+
+    /**
+     * {@code given} with the marks of {@code typed}, the same word, where it has others or none; the word itself when they
+     * agree. An alif and its hamza keep their vowel, which their spelling says (أِ cannot be said), and a sukoon on the last
+     * letter is not asked for: before «ال» it gives way.
+     */
+    static String own(String typed, String given) {
+        List<Unit> t = letters(typed);
+        List<Unit> g = letters(given);
+        if (t.size() != g.size()) {
+            return given;
+        }
+        boolean changed = false;
+        for (int i = 0; i < t.size(); i++) {
+            int a = t.get(i).m & (SHORT | TAN_A | TAN_U | TAN_I | SHADDA | (i < t.size() - 1 ? SUKUN : 0));
+            int b = g.get(i).m;
+            char c = g.get(i).c;
+            if (a == 0 || c == 'ا' || c == 'أ' || c == 'إ' || c == 'آ' || c == 'ٱ' || c == 'ى' || (a & b) == a) {
+                continue;
+            }
+            if ((a & SUKUN) != 0 && (b & (SHORT | TAN_A | TAN_U | TAN_I)) == 0) {
+                continue;                                  // no vowel either: said the same
+            }
+            boolean sun = i > 0 && g.get(i - 1).c == 'ل' && SUN.indexOf(c) >= 0;
+            // a shadda that the writer left out is not taken away: few write them all
+            int own = (a & ~SHADDA) == 0 ? b | SHADDA : sun || (a & SUKUN) == 0 ? a | b & SHADDA : a;
+            g.set(i, new Unit(c, own));
+            changed = true;
+        }
+        return changed ? write(g, true) : given;
     }
 
     /** Which words that the person did not vowel lose the marks they were given: by the skeleton of the word. */

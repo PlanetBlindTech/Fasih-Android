@@ -69,6 +69,7 @@ jobs:
           patch -p1 < ../patches/rhvoice-release-voice.patch
           patch -p1 < ../patches/rhvoice-hts-bounds.patch
           patch -p1 < ../patches/rhvoice-h-onset.patch
+          patch -p1 < ../patches/rhvoice-ta-marbuta-long.patch
           cp ../arabic_lang/arabic.hpp src/include/core/arabic.hpp
           cp ../arabic_lang/arabic.cpp src/core/arabic.cpp
           cp ../unit/us_core.hpp src/include/core/us_core.hpp

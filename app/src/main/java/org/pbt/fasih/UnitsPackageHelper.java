@@ -47,7 +47,8 @@ public final class UnitsPackageHelper {
     private static final String LEGACY_CACHE_FILE = "unified_catalog.json";
     private static final String BUNDLED_CATALOG_ASSET = "catalog/voices.json";
     private static final AtomicBoolean REFRESH_IN_FLIGHT = new AtomicBoolean(false);
-    private static final Map<String, String> LANG_TAG_MAP = new HashMap<>();
+    private static final Map<String, String> LANG_TAG_MAP = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<String, String> ADDED_CODES = new java.util.concurrent.ConcurrentHashMap<>();
 
     static {
         LANG_TAG_MAP.put("arabic", "ar");
@@ -99,9 +100,51 @@ public final class UnitsPackageHelper {
         LANG_TAG_MAP.put("greek", "el");
         LANG_TAG_MAP.put("persian", "fa");
         LANG_TAG_MAP.put("urdu", "ur");
+        LANG_TAG_MAP.put("kurdish-sorani", "ckb");
+        LANG_TAG_MAP.put("kurdish-badini", "ku");
+        LANG_TAG_MAP.put("hebrew", "he");
     }
 
     private UnitsPackageHelper() {
+    }
+
+    /** A language that the online catalogue brought ("Icelandic", "is"); those the app knows stay as they are. */
+    static void addLanguage(String langId, String tag) {
+        if (!LANG_TAG_MAP.containsKey(langId.toLowerCase(Locale.ROOT))) {
+            LANG_TAG_MAP.put(langId.toLowerCase(Locale.ROOT), tag);
+            int dash = tag.indexOf('-');
+            ADDED_CODES.put(langId.toLowerCase(Locale.ROOT), dash < 0 ? tag : tag.substring(0, dash));
+        }
+    }
+
+    /** The code of a language that the online catalogue brought ("icelandic" → "is"), else null. */
+    static String addedCode(String langId) {
+        return ADDED_CODES.get(langId.toLowerCase(Locale.ROOT));
+    }
+
+    /** The names of signs and emoji that the package of an installed language of {@code code} has in signs.tsv, or null. */
+    static String languageSigns(Context context, String code) {
+        File root = VoiceCatalog.getDataDir(context);
+        File[] languages = root == null ? null : new File(root, "languages").listFiles();
+        if (languages != null) {
+            for (File language : languages) {
+                File signs = new File(language, "signs.tsv");
+                if (signs.isFile() && signs.length() < 4 << 20 && code.equals(addedCode(language.getName()))) {
+                    try (java.io.DataInputStream in = new java.io.DataInputStream(new FileInputStream(signs))) {
+                        byte[] all = new byte[(int) signs.length()];
+                        in.readFully(all);
+                        return new String(all, StandardCharsets.UTF_8);
+                    } catch (IOException e) {
+                        Log.w(TAG, "No names of signs in " + language, e);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    static boolean isAddedCode(String code) {
+        return ADDED_CODES.containsValue(code);
     }
 
     /** The locale of a voice language folder ("English" → en, "Brazilian-Portuguese" → pt-BR), or null. */
@@ -479,7 +522,21 @@ public final class UnitsPackageHelper {
             }
         }
         String key = langId.trim().toLowerCase(Locale.ROOT);
+        String own = context == null ? "" : PublishedVoices.ofLanguage(key).words.name(context);
+        if (!own.isEmpty()) {
+            return own;
+        }
         String tag = LANG_TAG_MAP.get(key);
+        if (key.startsWith("kurdish-")) {
+            // two languages to Android, or one, by its version: here always the two by their names
+            boolean sorani = key.endsWith("sorani");
+            if (VoiceCatalog.isArabicLocale(context)) {
+                return sorani ? "الكردية السورانية" : "الكردية البادينية";
+            }
+            String kurdish = new Locale("ku").getDisplayLanguage(getAppLocale(context));
+            kurdish = TextUtils.isEmpty(kurdish) || kurdish.equalsIgnoreCase("ku") ? "Kurdish" : kurdish;
+            return Character.toUpperCase(kurdish.charAt(0)) + kurdish.substring(1) + (sorani ? " (Sorani)" : " (Badini)");
+        }
         if (tag != null && tag.startsWith("en-")) {
             tag = "en";                                   // every English voice is shown as English (Arthur too)
         }
@@ -534,7 +591,8 @@ public final class UnitsPackageHelper {
         if (f.isFile() && f.length() >= 20) {
             try (FileInputStream in = new FileInputStream(f)) {
                 return new String(readAll(in), StandardCharsets.UTF_8);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w("Fasih.UnitsPackageHelper", "The downloaded catalog could not be read", t);
             }
         }
         return readBundledCatalog(context);
@@ -543,7 +601,8 @@ public final class UnitsPackageHelper {
     private static String readBundledCatalog(Context context) {
         try (java.io.InputStream in = context.getAssets().open(BUNDLED_CATALOG_ASSET)) {
             return new String(readAll(in), StandardCharsets.UTF_8);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w("Fasih.UnitsPackageHelper", "The catalog of the app could not be read", t);
         }
         return null;
     }
@@ -765,6 +824,7 @@ public final class UnitsPackageHelper {
                 tmp.renameTo(target);
             }
             FasihCache.invalidate();                        // it is not looked for on the disk each time
+            PublishedVoices.refresh(context);
             return parsed;
         } catch (Throwable t) {
             Log.w(TAG, "Failed fetching unified catalog", t);

@@ -88,8 +88,25 @@ static void k_elu(float* x, int n) {
   each(x, n, [](V v) { const V z = V::set(0.0f); return poly_exp(V::min(v, z)) - V::set(1.0f) + V::max(v, z); });
 }
 
+// Four rows at a time, so that no sum waits for the one before it; each is added up as if it were alone.
 static void k_look(const float* q, const float* K, int n, int H, float* p) {
-  for (int j = 0; j < n; ++j, K += H) {
+  int j = 0;
+  for (; j + 4 <= n; j += 4, K += 4 * ptrdiff_t(H)) {
+    V a[4], b[4];
+    for (int l = 0; l < 4; ++l) a[l] = b[l] = V::zero();
+    int i = 0;
+    for (; i + 2 * V::N <= H; i += 2 * V::N) {
+      const V x = V::load(q + i), z = V::load(q + i + V::N);
+      for (int l = 0; l < 4; ++l) {
+        const float* k = K + ptrdiff_t(l) * H + i;
+        a[l] = V::fma(x, V::load(k), a[l]);
+        b[l] = V::fma(z, V::load(k + V::N), b[l]);
+      }
+    }
+    for (; i < H; i += V::N) for (int l = 0; l < 4; ++l) a[l] = V::fma(V::load(q + i), V::load(K + ptrdiff_t(l) * H + i), a[l]);
+    for (int l = 0; l < 4; ++l) p[j + l] = V::sum(a[l] + b[l]);
+  }
+  for (; j < n; ++j, K += H) {
     V a = V::zero(), b = V::zero();
     int i = 0;
     for (; i + 2 * V::N <= H; i += 2 * V::N) {
@@ -101,13 +118,23 @@ static void k_look(const float* q, const float* K, int n, int H, float* p) {
   }
 }
 
-static void k_blend(const float* p, const float* W, int n, int H, float* y) {
-  for (int i = 0; i < H; ++i) y[i] = 0.0f;
+// The sums stay in registers from the first row to the last.
+template <int P>
+static inline void blend_part(const float* p, const float* W, int n, int H, float* y) {
+  V r[P];
+  for (int l = 0; l < P; ++l) r[l] = V::load(y + l * V::N);
   for (int j = 0; j < n; ++j, W += H) {
     if (p[j] < 1e-12f) continue;
     const V v = V::set(p[j]);
-    for (int i = 0; i < H; i += V::N) V::store(y + i, V::fma(v, V::load(W + i), V::load(y + i)));
+    for (int l = 0; l < P; ++l) r[l] = V::fma(v, V::load(W + l * V::N), r[l]);
   }
+  for (int l = 0; l < P; ++l) V::store(y + l * V::N, r[l]);
+}
+static void k_blend(const float* p, const float* W, int n, int H, bool first, float* y) {
+  if (first) for (int i = 0; i < H; ++i) y[i] = 0.0f;
+  int i = 0;
+  for (; i + 8 * V::N <= H; i += 8 * V::N) blend_part<8>(p, W + i, n, H, y + i);
+  for (; i < H; i += V::N) blend_part<1>(p, W + i, n, H, y + i);
 }
 
 // One panel of 8 outputs for M rows. A single row is done four steps at a time, so that it does not wait for itself.

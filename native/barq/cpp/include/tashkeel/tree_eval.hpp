@@ -13,7 +13,7 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__ARM_NEON) || defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #endif
 
@@ -92,6 +92,11 @@ public:
         nodes_v2_ = nullptr;
         nodes_v3_ = nullptr;
         nodes_v5_ = nullptr;
+        drop_fast();
+    }
+
+    void drop_fast() {
+        fast_kind_ = 0;
         bfs6_trees_.clear();
         bfs7_one_trees_.clear();
         bfs8_trees_.clear();
@@ -136,7 +141,13 @@ public:
         if (!valid_ || mode_ != 2 || fast_built_.load(std::memory_order_acquire) != 0) return;
         std::lock_guard<std::mutex> lk(fast_mu_);
         if (fast_built_.load(std::memory_order_relaxed) == 0) {
-            const_cast<FlatTreeEnsemble*>(this)->build_fast_v5();
+            FlatTreeEnsemble* const self = const_cast<FlatTreeEnsemble*>(this);
+            try {
+                self->build_fast_v5();
+            } catch (...) {
+                self->drop_fast();           // out of memory: the next call starts afresh
+                throw;
+            }
             fast_built_.store(1, std::memory_order_release);
         }
     }
@@ -972,7 +983,7 @@ private:
 #undef TASHKEEL_TARGET_AVX2
 #endif
 
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__ARM_NEON) || defined(__aarch64__) || defined(_M_ARM64)
     template <typename TreeT, int DEPTH, uint32_t LEAF_OFF, uint32_t TILE, size_t F8_STRIDE, int SIGN>
     static void eval_bfs_one_neon(const TreeT* __restrict ts, uint32_t tb_all, uint32_t te_all,
                                   const std::array<int8_t, F8_STRIDE>* f8_buf, const uint32_t* indices, size_t count,
@@ -1244,7 +1255,7 @@ private:
                 default: break;
             }
         }
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#elif defined(__ARM_NEON) || defined(__aarch64__) || defined(_M_ARM64)
         if (count >= 6u) {
             switch (fast_kind_) {
                 case 1: eval_bfs_one_neon<Bfs6One, 6, 64u, 64u, F8_STRIDE, SIGN>(bfs6_trees_.data(), tb, te, f8_buf, indices, count, out_flat, out_stride, out_col, used_feats_); return;

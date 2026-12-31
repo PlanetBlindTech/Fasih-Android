@@ -35,8 +35,6 @@ public final class NumberRoutingHelper {
     private static final String OF = " مِنْ ";
     private static final String MORNING = "صَبَاحًا";
     private static final String EVENING = "مَسَاءً";
-    private static final String NOON = "ظُهْرًا";
-    private static final String MIDNIGHT = "مُنْتَصَفِ اللَّيْلِ";
     private static final String PERCENT = " بِالْمِئَةِ";
     private static final String PER_MILLE = " بِالْأَلْفِ";
     private static final String POINT = " نُقْطَةٌ ";
@@ -44,7 +42,7 @@ public final class NumberRoutingHelper {
     private static final String DECIMAL_ZERO = " فَاصِلَة صِفْرٌ";
 
     private static final String TIME_SUFFIX = "(صباحاً|صباحا|مساءً|مساء|a\\.m\\.|p\\.m\\.|am|pm|ص\\.|م\\."
-            + "|ص(?!\\w|[\\u0621-\\u064A\\u0670\\u0671])|م(?!\\w|[\\u0621-\\u064A\\u0670\\u0671]))";
+            + "|ص(?!\\w|[\\u0621-\\u0652\\u0670\\u0671])|م(?!\\w|[\\u0621-\\u0652\\u0670\\u0671]))";
 
     /** "الواحدة" .. "الثانية عشرة", indexed by hour 1..12. */
     private static final String[] DIAC_ORDINAL_HOURS = {
@@ -238,7 +236,8 @@ public final class NumberRoutingHelper {
                     markUsed(used, start, end);
                     spans.add(new SpanRep(start, end, rule.replacement));
                 }
-            } catch (Exception ignored) {
+            } catch (Exception t) {
+                android.util.Log.w("Fasih.NumberRoutingHelper", "A dictionary rule failed", t);
                 // A broken rule must not stop the others.
             }
         }
@@ -284,19 +283,6 @@ public final class NumberRoutingHelper {
      * @param diacritize      diacritize the written-out numbers
      * @param pausalEnding    use a pausal ending on a number that ends the text
      */
-    /**
-     * An English (Latin) text, with no Arabic letter in it, keeps its numbers in English even when a
-     * separate Arabic voice reads numbers: "wait 4 seconds", "45%" are read by the voice of that text, not by the
-     * Arabic number voice. A text without letters ("50%") counts as English when the text around it is.
-     */
-    public static boolean latinContext(String text) {
-        if (text == null || BilingualSegmenter.hasArabic(text)) {
-            return false;
-        }
-        return BilingualSegmenter.hasLatin(text)
-                || BilingualSegmenter.getContextScript() == BilingualSegmenter.SCRIPT_SECONDARY;
-    }
-
     public static String routeNumbers(RHVoiceService service, String text, String voice,
                                       boolean voiceIsArabic, boolean diacritize, boolean pausalEnding) {
         if (text == null || text.isEmpty() || voice == null || voice.isEmpty() || AUTO.equalsIgnoreCase(voice)) {
@@ -305,21 +291,31 @@ public final class NumberRoutingHelper {
         if (!BilingualHelper.hasDigit(text)) {
             return text;
         }
-        // A Latin sentence keeps its numbers when the number voice is not Arabic.
+        // A Latin sentence stays whole when its own voice reads the numbers. Another voice takes them out of it, with
+        // the signs that belong to them ("Battery 50%" with a French voice for numbers: "cinquante pour cent").
         if (!voiceIsArabic && !BilingualHelper.hasArabic(text) && BilingualHelper.hasLatin(text)) {
-            return text;
+            if (voice.equalsIgnoreCase(VoiceSelectorHelper.resolveSecondaryVoice(service))) {
+                return text;
+            }
+            Router router = new Router(service, text, voice, false, diacritize, pausalEnding);
+            router.markProtected();
+            router.routeCurrencies();
+            router.routePercentages();
+            return applySpans(text, router.spans);
         }
         // Fasih Android: a piece without letters (a slider's "50%", or "50%" between commas in an English
-        // sentence) whose surroundings are not Arabic goes whole to that voice: "fifty percent", not "fifty" and
-        // an Arabic «بالمئة» from the Arabic voice.
-        if (!voiceIsArabic && !hasLetter(text) && !hasArabicIndicDigit(text)
-                && BilingualSegmenter.getContextScript() == BilingualSegmenter.SCRIPT_SECONDARY) {
+        // sentence) goes whole to that voice: "fifty percent", not "fifty" and an Arabic «بالمئة» from the Arabic voice.
+        if (!voiceIsArabic && !hasLetter(text) && (NUMBER_ALONE.matcher(text).matches() || !hasArabicIndicDigit(text)
+                && BilingualSegmenter.getContextScript() == BilingualSegmenter.SCRIPT_SECONDARY)) {
             String trimmed = text.trim();
             int lead = text.indexOf(trimmed);
-            return text.substring(0, lead) + allocateSlot(trimmed.replace('\u066A', '%'), voice, false)
+            return text.substring(0, lead) + allocateSlot(BilingualSegmenter.toAsciiDigits(trimmed).replace('\u066A', '%'), voice, false)
                     + text.substring(lead + trimmed.length());
         }
         text = ArabicCountHelper.expandUnits(text);
+        if (!voiceIsArabic) {
+            text = signsApart(text);
+        }
         Router router = new Router(service, text, voice, voiceIsArabic, diacritize, pausalEnding);
         router.markProtected();
         if (voiceIsArabic) {
@@ -359,6 +355,10 @@ public final class NumberRoutingHelper {
         }
         return false;
     }
+
+    /** One number with its own signs and nothing else: "50%", "$25", "8:28", "٥٠٪". */
+    private static final Pattern NUMBER_ALONE = Pattern.compile(
+            "\\s*[-+]?[$\u20AC\u00A3]?\\s?[0-9\u0660-\u0669]+(?:[.,:/\u066B\u066C][0-9\u0660-\u0669]+)*\\s?[%\u066A$\u20AC\u00A3]?[.,\u060C]?\\s*");
 
     /** State of one {@link #routeNumbers} call. */
     private static final class Router {
@@ -468,21 +468,26 @@ public final class NumberRoutingHelper {
                 String label = m.group(1);
                 String rawSuffix = m.group(5);
                 String suffix = classifyArabicTimeSuffix(rawSuffix);
-                if (hour == 0) {
+                // 12:45:11 before the battery may be of the day or of the night: nothing in the text says which
+                final boolean unsaid = !PhoneClock.is24() && second >= 0 && hour > 0 && hour <= 12 && suffix.isEmpty()
+                        && AddonNumbers.clockBeforeBattery(digits, m.start(), m.end());
+                if (unsaid) {
+                    suffix = "";
+                } else if (hour == 0) {
                     if (suffix.isEmpty() && arabic) {
-                        suffix = MIDNIGHT;
+                        suffix = MORNING;
                     }
                     hour = 12;
                 } else if (hour == 12) {
-                    if (suffix.isEmpty() && arabic) {
-                        suffix = NOON;
+                    if (suffix.isEmpty() && arabic && PhoneClock.is24()) {
+                        suffix = EVENING;
                     }
                 } else if (hour > 12) {
                     hour -= 12;
                     if (suffix.isEmpty() && arabic) {
                         suffix = EVENING;
                     }
-                } else if (suffix.isEmpty() && arabic && m.group(2).startsWith("0")) {
+                } else if (suffix.isEmpty() && arabic && (m.group(2).startsWith("0") || PhoneClock.is24()) && !AddonNumbers.dayPartFollows(digits, m.end())) {
                     suffix = MORNING;
                 }
 
@@ -504,6 +509,9 @@ public final class NumberRoutingHelper {
                     sb.append(allocateSlot(piece(words.toString(), atEnd), voice, true));
                     if (!suffix.isEmpty()) {
                         sb.append(' ').append(suffix);
+                        if (m.end() < len && Character.isWhitespace(digits.charAt(m.end() - 1))) {
+                            sb.append(' ');            // the blank taken with the time: «مساء مستوى», not one word
+                        }
                     }
                 } else {
                     String time = m.group(2) + ":" + m.group(3) + (m.group(4) != null ? ":" + m.group(4) : "");
@@ -528,13 +536,9 @@ public final class NumberRoutingHelper {
                 String suffix = classifyArabicTimeSuffix(rawSuffix);
                 if (hour == 24) {
                     if (suffix.isEmpty() && arabic) {
-                        suffix = MIDNIGHT;
+                        suffix = MORNING;
                     }
                     hour = 12;
-                } else if (hour == 12) {
-                    if (suffix.isEmpty() && arabic) {
-                        suffix = NOON;
-                    }
                 } else if (hour > 12) {
                     hour -= 12;
                     if (suffix.isEmpty() && arabic) {
@@ -579,7 +583,7 @@ public final class NumberRoutingHelper {
         }
 
         String dateWords(int day, int month, int year) {
-            return ArabicTextNormalizer.ArNorm.ordinalDefinite(day, false) + OF + MONTHS[month] + " "
+            return ArabicTextNormalizer.ArNorm.ordinalDefinite(day, false) + OF + MonthNames.of(month) + " "
                     + ArabicTextNormalizer.ArNorm.cardinal(year);
         }
 
@@ -676,6 +680,9 @@ public final class NumberRoutingHelper {
                             sb.append(allocateSlot(piece(cents, false), voice, true));
                         }
                     }
+                } else if (!hasLetter(text.substring(match.start, match.end))) {
+                    // "$25": the sign is the number voice's as well; a currency written out («25 دولار») is the text's
+                    sb.append(allocateSlot(digits.substring(match.start, match.end).trim(), voice, false));
                 } else {
                     sb.append(allocateSlot(cleanAmountForSecondary(match.amountRaw), voice, false));
                     sb.append(' ').append(match.unitArabic);
@@ -697,10 +704,11 @@ public final class NumberRoutingHelper {
                     continue;
                 }
                 String amount = m.group(1);
-                String content = arabic
-                        ? piece(decimalWordsArabic(amount), false)
-                        : cleanAmountForSecondary(amount);
-                add(m.start(), m.end(), slot(content) + unit);
+                if (arabic) {
+                    add(m.start(), m.end(), slot(piece(decimalWordsArabic(amount), false)) + unit);
+                } else {
+                    add(m.start(), m.end(), String.valueOf(slot(cleanAmountForSecondary(amount) + (unit.equals(PERCENT) ? "%" : "\u2030"))));
+                }
             }
         }
 
@@ -724,7 +732,8 @@ public final class NumberRoutingHelper {
             m = PAT_ORDINAL_AL.matcher(digits);
             while (m.find()) {
                 if (free(m)) {
-                    addArabicNumber(m, ArabicTextNormalizer.ArNorm.ordinalDefinite(Integer.parseInt(m.group(1)), false));
+                    String definite = AddonNumbers.definiteAt(digits, m.start(1));      // الـ24 ساعة, الدول الـ7, المركز الـ3
+                    addArabicNumber(m, definite != null ? definite : ArabicTextNormalizer.ArNorm.ordinalDefinite(Integer.parseInt(m.group(1)), false));
                 }
             }
             m = PAT_THOUSANDS_FULL.matcher(digits);
@@ -835,7 +844,7 @@ public final class NumberRoutingHelper {
             wholePart = plain.substring(0, dot);
             fraction = plain.substring(dot + 1);
         } else {
-            String[] parts = ascii.split("[.,\\u060c\\u066b]", 2);
+            String[] parts = RegexCache.of("[.,\\u060c\\u066b]").split(ascii, 2);
             if (parts.length != 2) {
                 return LeadingZeroHelper.formatCardinalPreservingLeadingZeros(ascii);
             }
@@ -932,5 +941,17 @@ public final class NumberRoutingHelper {
         }
         sb.append(text, last, len);
         return sb.toString();
+    }
+
+    /** {@link AddonNumbers#signsSaid} outside of addresses: "2-3" in a link stays as it is written. */
+    private static String signsApart(String text) {
+        Matcher address = PAT_PROTECTED_URL_EMAIL.matcher(text);
+        StringBuilder out = new StringBuilder(text.length() + 16);
+        int from = 0;
+        while (address.find()) {
+            out.append(AddonNumbers.signsSaid(text.substring(from, address.start()))).append(address.group());
+            from = address.end();
+        }
+        return from == 0 ? AddonNumbers.signsSaid(text) : out.append(AddonNumbers.signsSaid(text.substring(from))).toString();
     }
 }

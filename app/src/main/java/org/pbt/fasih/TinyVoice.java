@@ -26,6 +26,22 @@ final class TinyVoice {
 
     /** The reader of a voice file; {@code engine} gives eSpeak's sounds of other languages (null when tested without them). */
     static TinyText open(File file, TinyText.Reader reader) throws IOException {
+        return open(file, reader, null);
+    }
+
+    /** {@code letters}: the engine's reader of Hebrew letters. */
+    static TinyText open(File file, TinyText.Reader reader, TinyHebrew.Letters letters) throws IOException {
+        return read(file, reader, letters, null);
+    }
+
+    /** The names of signs and emoji in the voice's language, "sign tab name" lines; null in a file without them. */
+    static String signs(File file) throws IOException {
+        String[] signs = new String[1];
+        read(file, null, null, signs);
+        return signs[0];
+    }
+
+    private static TinyText read(File file, TinyText.Reader reader, TinyHebrew.Letters letters, String[] signs) throws IOException {
         try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
             byte[] head = new byte[32];
             in.readFully(head);
@@ -42,6 +58,10 @@ final class TinyVoice {
                 String key = text(b);
                 meta.put(key, text(b));
             }
+            if (signs != null) {
+                signs[0] = meta.get("signs");
+                return null;
+            }
             Map<String, ByteBuffer> words = new HashMap<>();
             for (int n = b.getInt(); n > 0; n--) {
                 String name = text(b);
@@ -52,13 +72,14 @@ final class TinyVoice {
                     words.put(name.substring(6), in.getChannel().map(FileChannel.MapMode.READ_ONLY, data + at, size));
                 }
             }
-            return make(meta, words, reader);
+            return make(meta, words, reader, letters);
         } catch (RuntimeException e) {
             throw new IOException("a wrong voice file", e);
         }
     }
 
-    private static TinyText make(Map<String, String> meta, Map<String, ByteBuffer> words, TinyText.Reader reader) throws IOException {
+    private static TinyText make(Map<String, String> meta, Map<String, ByteBuffer> words, TinyText.Reader reader,
+                                 TinyHebrew.Letters letters) throws IOException {
         String symbols = meta.get("symbols");
         String language = meta.get("language");
         if (symbols == null || language == null) {
@@ -71,7 +92,15 @@ final class TinyVoice {
                     list(words, "arz"), list(words, "msa"), list(words, "apc"));
         }
         List<String> names = Arrays.asList(symbols.split("\n"));
-        return new TinyText(names, language, meta.get("reader"), dialect, meta.containsKey("pinyin") ? pairs(meta.get("pinyin")) : null, reader);
+        TinyText text = new TinyText(names, language, meta.get("reader"), dialect, meta.containsKey("pinyin") ? pairs(meta.get("pinyin")) : null, reader);
+        if (meta.containsKey("rules")) {
+            String ground = meta.get("ground");
+            text.setRules(new TinyRules(meta.get("rules"), meta.get("marks"), reader), meta.get("aliases"), ground == null ? 0 : Integer.parseInt(ground));
+        }
+        if (meta.containsKey("letters.alphabet")) {
+            text.setHebrew(new TinyHebrew(meta, letters, reader));
+        }
+        return text;
     }
 
     private static TinyArabic.Words list(Map<String, ByteBuffer> words, String name) {

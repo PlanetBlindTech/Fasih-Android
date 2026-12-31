@@ -238,7 +238,7 @@ static int CountVowelPosition(PHONEME_LIST *plist)
 	for (;;) {
 		if (plist->ph->type == phVOWEL)
 			count++;
-		if (plist->sourceix != 0)
+		if (plist->sourceix != 0 || plist == phoneme_list) // Fasih: nothing is before the first
 			break;
 		plist--;
 	}
@@ -333,6 +333,8 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
 			plist = &plist[3];
 			break;
 		case 10: // prev2PhW
+			if (plist >= phoneme_list && plist < phoneme_list + 2) // Fasih: nothing is before the first
+				return false;
 			if ((plist[0].sourceix) || (plist[-1].sourceix))
 				return false;
 			plist -= 2;
@@ -341,7 +343,7 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
 		}
 
 		if ((which == 0) || (which == 5)) {
-			if (plist->phcode == 1) {
+			if (plist->phcode == 1 && plist != phoneme_list) {
 				// This is a NULL phoneme, a phoneme has been deleted so look at the previous phoneme
 				plist--;
 			}
@@ -394,6 +396,8 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
 				if (plist->sourceix != 0)
 					return false;
 				do {
+					if (plist == phoneme_list) // Fasih: nothing is before the first
+						return false;
 					plist--;
 					if ((plist->stresslevel & 0xf) >= 4)
 						return true;
